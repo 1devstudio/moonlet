@@ -1406,7 +1406,7 @@ impl WorkerLink {
                 let more = got.more && !got.changes.is_empty();
                 moonlet_core::account::seen_through(&mut version, &got.changes);
                 self.sessions.apply_account(got.changes);
-                if got.account.is_some() && self.sessions.set_central_account(got.account) {
+                if got.account.is_some() && self.sessions.central_account_named(got.account, got.now_ms) {
                     (self.emit)(Message::event(m::EV_ACCOUNT_INFO, self.account_info()));
                 }
                 if !more {

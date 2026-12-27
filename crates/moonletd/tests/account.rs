@@ -2596,3 +2596,131 @@ async fn a_mac_made_the_central_host_before_its_new_one_answered_keeps_what_the_
     let _: Value = book.call("team.set_files", json!({ "workspace": ws, "enabled": false })).await;
     assert_eq!(team_files(&book, &ws).await, json!(false));
 }
+
+/// Project `shop` on `d`: a clone of the repository `origin` whose config
+/// lists `pnpm check` as its heavy command. Gives its id.
+async fn shop_on(d: &Daemon, origin: &std::path::Path) -> String {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+        let ok = std::process::Command::new("git").args(who).args(args).current_dir(dir).env("GIT_CONFIG_GLOBAL", "/dev/null").status().unwrap().success();
+        assert!(ok, "git {args:?}");
+    };
+    if !origin.join(".git").exists() {
+        git(origin, &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("package.json"), "{}\n").unwrap();
+        git(origin, &["add", "."]);
+        git(origin, &["commit", "-q", "-m", "shop"]);
+    }
+    let src = d.home.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    git(&src, &["clone", "-q", origin.to_str().unwrap(), "shop"]);
+    let checkout = src.join("shop");
+    git(&checkout, &["remote", "set-url", "origin", "https://git.invalid/acme/shop.git"]);
+    lists_heavy(d, r#"["pnpm check"]"#);
+    d.call::<Value>("project.add", json!({ "path": checkout })).await["id"].as_str().unwrap().to_string()
+}
+
+/// The default mode of a new Claude session on `d`.
+async fn mode(d: &Daemon) -> Value {
+    d.call::<Value>("claude.defaults", json!({})).await["mode"].clone()
+}
+
+/// Makes `commands` the heavy commands of `d`'s checkout of `shop`.
+fn lists_heavy(d: &Daemon, commands: &str) {
+    let dir = d.home.path().join("src/shop/.moonlet");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), format!("[heavy]\ncommands = {commands}\n")).unwrap();
+}
+
+/// The heavy commands of `project` that count as approved on `d`.
+async fn approved(d: &Daemon, project: &str) -> Value {
+    d.call::<Value>("heavy.get", json!({ "project": project })).await["approved"]["commands"].clone()
+}
+
+/// The page `team/<page>` of workspace `ws`'s wiki on `d`.
+fn wiki_page(d: &Daemon, ws: &str, page: &str) -> std::path::PathBuf {
+    let team = d.home.path().join("team/.shared").join(ws).join("wiki/team");
+    std::fs::create_dir_all(&team).unwrap();
+    team.join(page)
+}
+
+/// X89: the MacBook's clock and its central host's are four hours ahead,
+/// the new central host's is right: what its app sets there after the link
+/// counts on the MacBook at once, across a restart too.
+#[tokio::test]
+async fn a_mode_set_on_a_new_central_host_counts_at_once_on_a_mac_whose_clock_is_ahead() {
+    const AHEAD: &[(&str, &str)] = &[("MOONLET_TEST_ACCOUNT_CLOCK_MS", "14400000")];
+    let ((mini, mini_addr), (max, max_addr)) = tokio::join!(central_env(|_| {}, "200", AHEAD), central());
+    let mut book = mac_with(BOOK, "Alex's MacBook Pro", AHEAD).await;
+    link(&book, &mini, &mini_addr, "Alex's MacBook Pro").await;
+    within(Duration::from_secs(15), "the MacBook under studio-mini", || async { mini.names().await.len() == 2 }).await;
+    let _: Value = mini.call("claude.set_defaults", json!({ "mode": "auto" })).await;
+    within(Duration::from_secs(10), "studio-mini's mode on the MacBook", || async { mode(&book).await == "auto" }).await;
+    link(&book, &max, &max_addr, "Alex's MacBook Pro").await;
+    within(Duration::from_secs(15), "the MacBook under studio-max", || async { max.names().await.len() == 2 && account(&book).await["account"] == account(&max).await["account"] }).await;
+    assert_eq!(mode(&book).await, "auto");
+    let _: Value = max.call("claude.set_defaults", json!({ "mode": "plan" })).await;
+    within(Duration::from_secs(10), "studio-max's mode on the MacBook", || async { mode(&book).await == "plan" }).await;
+    book.stop();
+    book.restart().await;
+    assert_eq!(mode(&book).await, "plan");
+}
+
+/// X89, X142: both Macs keep the settings their central host had set when
+/// they link to another. The MacBook keeps a purge it knows, across a
+/// restart too, and the rest of the wiki goes round.
+#[tokio::test]
+async fn settings_withdrawn_and_a_page_purged_stay_so_when_the_central_host_changes() {
+    const FAST: &[(&str, &str)] = &[("MOONLET_TEST_TEAM_WATCH_MS", "200"), ("MOONLET_TEST_WIKI_EVERY_MS", "200"), ("MOONLET_TEST_WIKI_GAP_MS", "0")];
+    let ((mini, mini_addr), (max, max_addr)) = tokio::join!(central_env(|_| {}, "200", FAST), central_env(|_| {}, "200", FAST));
+    let mut book = mac_with(BOOK, "Alex's MacBook Pro", FAST).await;
+    let air = mac_with(AIR, "Alex's MacBook Air", FAST).await;
+    // The MacBook's own workspace, which it brings to either central host.
+    let ws = book.workspaces().await[0].id.clone();
+    link(&book, &mini, &mini_addr, "Alex's MacBook Pro").await;
+    link(&air, &mini, &mini_addr, "Alex's MacBook Air").await;
+    within(Duration::from_secs(15), "the MacBook's workspace on every Mac", || async {
+        mini.workspaces().await.iter().any(|w| w.id == ws) && air.workspaces().await.iter().any(|w| w.id == ws)
+    })
+    .await;
+    let repo = tempfile::tempdir().unwrap();
+    let mut shops = vec![];
+    for d in [&mini, &book, &air, &max] {
+        shops.push(shop_on(d, repo.path()).await);
+    }
+    let [on_mini, on_book, on_air, on_max] = &shops[..] else { unreachable!() };
+    let _: Value = book.call("heavy.approve", json!({ "project": on_book, "commands": ["pnpm check"], "env": [] })).await;
+    let _: Value = book.call("claude.set_defaults", json!({ "mode": "auto" })).await;
+    within(Duration::from_secs(10), "both taken over by studio-mini", || async { approved(&air, on_air).await == json!(["pnpm check"]) && mode(&air).await == "auto" }).await;
+    lists_heavy(&mini, "[]");
+    let _: Value = mini.call("heavy.approve", json!({ "project": on_mini, "commands": [], "env": [] })).await;
+    let _: Value = mini.call("claude.set_defaults", json!({ "mode": "plan" })).await;
+    let _: Value = mini.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
+    std::fs::write(wiki_page(&air, &ws, "page.md"), "# Page\n").unwrap();
+    within(Duration::from_secs(30), "the page and both settings on both Macs", || async {
+        wiki_page(&book, &ws, "page.md").exists() && approved(&book, on_book).await == json!([]) && approved(&air, on_air).await == json!([]) && mode(&book).await == "plan" && mode(&air).await == "plan"
+    })
+    .await;
+
+    // The Air goes first, so it never hears of the purge.
+    link(&air, &max, &max_addr, "Alex's MacBook Air").await;
+    within(Duration::from_secs(15), "the Air under studio-max", || async { max.names().await.len() == 2 }).await;
+    let _: Value = mini.call("team.purge_folder", json!({ "workspace": ws, "path": "team/page.md" })).await;
+    within(Duration::from_secs(30), "the purge on the MacBook", || async { !wiki_page(&book, &ws, "page.md").exists() }).await;
+
+    link(&book, &max, &max_addr, "Alex's MacBook Pro").await;
+    within(Duration::from_secs(15), "the MacBook's workspace on studio-max", || async { max.workspaces().await.iter().any(|w| w.id == ws) }).await;
+    let _: Value = max.call("team.set_files", json!({ "workspace": ws, "enabled": true })).await;
+    within(Duration::from_secs(30), "the Air's page on studio-max", || async { wiki_page(&max, &ws, "page.md").exists() }).await;
+    for page in ["first.md", "second.md"] {
+        std::fs::write(wiki_page(&air, &ws, page), "# From the Air\n").unwrap();
+        within(Duration::from_secs(30), "a new page on the MacBook", || async { wiki_page(&book, &ws, page).exists() }).await;
+        assert!(!wiki_page(&book, &ws, "page.md").exists(), "with {page}");
+        assert_eq!((approved(&book, on_book).await, mode(&book).await), (json!([]), json!("plan")), "with {page}");
+        book.stop();
+        book.restart().await;
+    }
+    assert_eq!((approved(&air, on_air).await, mode(&air).await), (json!([]), json!("plan")));
+    assert_eq!((approved(&max, on_max).await, mode(&max).await), (Value::Null, Value::Null), "neither is asked of studio-max");
+    assert!(wiki_page(&max, &ws, "page.md").exists() && wiki_page(&air, &ws, "page.md").exists(), "the member sends no delete");
+}

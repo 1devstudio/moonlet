@@ -132,32 +132,63 @@ fn permission_counts(c: &Change, me: Option<&str>, referee: &str) -> bool {
     }
 }
 
+/// Whether change `c` counts on from a central host this member had
+/// before (X89), until its new one or this member's app sets the field
+/// again. Not its setups, which run code on every member by themselves,
+/// nor its team files: a new central host's user allows those again.
+fn kept_from_before(log: &Log, c: &Change) -> bool {
+    ![SETUP_APPROVAL, TEAM_FILES].iter().any(|k| k.as_str() == c.kind) && log.from_former_central(c)
+}
+
 /// The records of permission `kind` in `log`, counting only the changes
-/// [`permission_counts`] takes once the central host referees them.
+/// [`permission_counts`] takes once the central host referees them, and
+/// those [`kept_from_before`].
 fn permission_records(log: &Log, kind: RecordKind) -> Map<String, Record> {
-    match permission_gate(log) {
-        // Setup approvals are newer than the referee: none ever counted
-        // from every member.
-        None if central_only(kind.as_str()) => Map::new(),
-        None => log.records(kind),
-        Some((me, referee)) => log.records_where(kind, |c| permission_counts(c, me, referee)),
+    let gate = permission_gate(log);
+    records_by_order(log, kind, |c| {
+        kept_from_before(log, c)
+            || match gate {
+                // Setup approvals are newer than the referee: none ever
+                // counted from every member.
+                None => !central_only(kind.as_str()),
+                Some((me, referee)) => permission_counts(c, me, referee),
+            }
+    })
+}
+
+/// The records of `kind` in `log` that the changes `keep` takes make, each
+/// field as [`latest_where`] has it.
+fn records_by_order(log: &Log, kind: RecordKind, keep: impl Fn(&Change) -> bool) -> Map<String, Record> {
+    let mut out: Map<String, Record> = Map::new();
+    for ((id, field), c) in latest_where(log, kind, keep).0 {
+        if let ChangeOp::Set { value, .. } = &c.op {
+            out.entry(id).or_default().insert(field, value.clone());
+        }
     }
+    out
 }
 
 /// For each field of each record of `kind`, the change that gives it its
 /// value among those `keep` takes, and the records deleted by one of them.
+/// A change held as the link moved to another central host counts as made
+/// no later than that move, so a clock that ran ahead before it passes
+/// nothing set after it (X89); so does a central host's copy of one, which
+/// has its time and counter.
 fn latest_where<'a>(
     log: &'a Log,
     kind: RecordKind,
     keep: impl Fn(&Change) -> bool,
 ) -> (Map<(String, String), &'a Change>, BTreeSet<String>) {
+    let moved: Map<(u64, u32), u64> =
+        log.changes_of(kind).filter_map(|c| Some(((c.stamp.ms, c.stamp.n), log.ahead_of_move(c)?))).collect();
+    let order = |c: &'a Change| (moved.get(&(c.stamp.ms, c.stamp.n)).copied().unwrap_or(c.stamp.ms), &c.stamp);
     let mut latest: Map<(String, String), &Change> = Map::new();
     let mut deleted = BTreeSet::new();
     for c in log.changes_of(kind).filter(|c| keep(c)) {
         match &c.op {
             ChangeOp::Set { field, .. } => {
                 let slot = latest.entry((c.id.clone(), field.clone())).or_insert(c);
-                if c.stamp > slot.stamp {
+                if order(c) > order(slot) {
                     *slot = c;
                 }
             }
@@ -245,7 +276,7 @@ fn claude_defaults_in(log: &Log) -> moonlet_proto::types::ClaudeDefaults {
         let value = record.get(NEW_SESSION).and_then(|r| r.get(f)).and_then(Value::as_str);
         value.filter(|v| claude_default_fits(f, v)).map(str::to_string)
     };
-    let all = log.records(CLAUDE_DEFAULTS);
+    let all = records_by_order(log, CLAUDE_DEFAULTS, |_| true);
     moonlet_proto::types::ClaudeDefaults {
         model: fits(all.clone(), "model"),
         effort: fits(all, "effort"),
@@ -499,7 +530,9 @@ impl SessionManager {
 
     /// Says whether this host is its account's central host: its link
     /// names no central host (X89). Only the central host writes the
-    /// permissions that count from it alone, or acts as their referee.
+    /// permissions that count from it alone, or acts as their referee. A
+    /// permission set on it is written also when it has that value
+    /// already: a member may keep another from a central host before it.
     pub fn set_central_here(&self, here: bool) {
         self.central_here.store(here, std::sync::atomic::Ordering::SeqCst);
     }
@@ -511,8 +544,15 @@ impl SessionManager {
     /// Keeps the account its central host names, or none once it has no
     /// central host; true when that changed. A member linked anew keeps the
     /// account named before as its referee until its new central host
-    /// names one (X89); the central host referees itself.
+    /// names one, and what counted from it after that too (X89,
+    /// [`kept_from_before`]); the central host referees itself.
     pub fn set_central_account(&self, account: Option<String>) -> bool {
+        self.central_account_named(account, None)
+    }
+
+    /// [`Self::set_central_account`], as the central host names its account
+    /// at `theirs` by its own clock; none from an older one.
+    pub fn central_account_named(&self, account: Option<String>, theirs: Option<u64>) -> bool {
         let here = self.central_here();
         let mut guard = self.account.lock().unwrap();
         let Some(a) = guard.as_mut() else {
@@ -527,7 +567,16 @@ impl SessionManager {
             return false;
         }
         let mut log = a.log.clone();
-        log.set_account(account);
+        // What the central host before took over, or passed, is not asked
+        // of the next: it may have been withdrawn since.
+        if let Some(before) = a.log.account() {
+            let open = |r: &&ChangeRef| a.log.get(&r.member, r.seq).is_some_and(|c| !taken_over(&a.log, c, before));
+            log.set_asks(a.log.asks().iter().filter(open).cloned().collect());
+        }
+        log.set_account(now_ms(), account);
+        if let Some(theirs) = theirs {
+            log.lower_moves(theirs);
+        }
         log.set_former_account(former);
         if let Err(e) = write_private(&a.path, &log) {
             tracing::warn!("cannot save the account's name: {e:#}");
@@ -654,7 +703,7 @@ impl SessionManager {
             let mut log = a.log.clone();
             let changes: Vec<Change> = [("patterns", json!(patterns)), ("cloud", json!(cloud))]
                 .into_iter()
-                .filter(|(field, value)| now.get(*field) != Some(value))
+                .filter(|(field, value)| self.central_here() || now.get(*field) != Some(value))
                 .map(|(field, value)| log.set(now_ms(), PROJECT_FILES, &key, field, value))
                 .collect();
             if changes.is_empty() {
@@ -703,6 +752,8 @@ impl SessionManager {
             let mut account = self.account.lock().unwrap();
             let a = account.as_mut().context("worker settings are kept in the account: pair a Mac first")?;
             let now = permission_records(&a.log, WORKER).remove(worker).unwrap_or_default();
+            // Its own it also takes from the account by itself, at its start.
+            let again = self.central_here() && log_owner(a.log.member()) != Some(worker);
             let mut log = a.log.clone();
             let fields = [("heavy", set.heavy.map(|h| json!(h))), ("slots", set.slots.map(|n| json!(n)))];
             let changes: Vec<Change> = fields
@@ -712,7 +763,7 @@ impl SessionManager {
                     if oldest {
                         !now.contains_key(*field)
                     } else {
-                        now.get(*field) != Some(value)
+                        again || now.get(*field) != Some(value)
                     }
                 })
                 .map(|(field, value)| {
@@ -773,7 +824,7 @@ impl SessionManager {
             let value = json!({ "commands": commands, "env": env });
             let changes: Vec<Change> = [(APPROVED, value)]
                 .into_iter()
-                .filter(|(field, value)| oldest || now.get(*field) != Some(value))
+                .filter(|(field, value)| oldest || self.central_here() || now.get(*field) != Some(value))
                 .map(|(field, value)| {
                     if oldest {
                         log.set_oldest(HEAVY_APPROVAL, &key, field, value)
@@ -1009,9 +1060,9 @@ impl SessionManager {
     }
 
     /// Sets the fields `set` gives as this member's changes (X122), sends
-    /// them on, and returns the whole. A field given as `None`, or with the
-    /// value it has, stays as it is; one that does not fit is refused, and
-    /// nothing is set.
+    /// them on, and returns the whole. A field given as `None`, or on a
+    /// member with the value it has, stays as it is; one that does not fit
+    /// is refused, and nothing is set.
     pub fn set_claude_defaults(&self, set: &moonlet_proto::types::ClaudeDefaults) -> Result<moonlet_proto::types::ClaudeDefaults> {
         let given = [("model", &set.model), ("effort", &set.effort), ("mode", &set.mode)];
         for (field, value) in given {
@@ -1029,7 +1080,7 @@ impl SessionManager {
             let changes: Vec<Change> = given
                 .into_iter()
                 .zip([&had.model, &had.effort, &had.mode])
-                .filter(|((_, value), had)| value.is_some() && value != had)
+                .filter(|((_, value), had)| value.is_some() && (self.central_here() || value != had))
                 .map(|((field, value), _)| log.set(now_ms(), CLAUDE_DEFAULTS, NEW_SESSION, field, json!(value)))
                 .collect();
             if changes.is_empty() {
@@ -1218,9 +1269,12 @@ impl SessionManager {
             for kind in PERMISSIONS {
                 // Setup approvals never counted from every member: only
                 // those the central host before made its own carry over.
-                let counted = |c: &Change| match before {
-                    None => !central_only(kind.as_str()),
-                    Some(p) => permission_counts(c, Some(&me), p),
+                let counted = |c: &Change| {
+                    kept_from_before(&a.log, c)
+                        || match before {
+                            None => !central_only(kind.as_str()),
+                            Some(p) => permission_counts(c, Some(&me), p),
+                        }
                 };
                 let (old, old_deleted) = latest_where(&a.log, kind, counted);
                 let (new, new_deleted) = latest_where(&a.log, kind, |c| permission_counts(c, Some(&me), &me));
@@ -2953,7 +3007,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn once_the_new_central_host_names_its_account_its_word_counts_and_the_ones_before_no_more() {
+    async fn once_the_new_central_host_names_its_account_its_word_counts() {
         let (_homes, mini, book, _air) = refereed_account().await;
         mini.set_claude_defaults(&mode("plan")).unwrap();
         book.approve_setup(&shop(), "pnpm install").unwrap();
@@ -2992,6 +3046,640 @@ mod tests {
         book.referee_permissions(None);
         book.set_team_files("ws-1", true).unwrap();
         assert!(book.team_files_enabled("ws-1"));
+    }
+
+    /// `name`, started with no central host: its account's central host,
+    /// as its daemon makes it before any member can join.
+    async fn central(name: &str) -> (tempfile::TempDir, Arc<SessionManager>) {
+        let (home, m) = member(name).await;
+        m.referee_permissions(None);
+        (home, m)
+    }
+
+    fn worker_of(m: &SessionManager) -> String {
+        log_owner(&m.own_log().unwrap().0).unwrap().to_string()
+    }
+
+    /// One exchange as the daemons make it: the member hands over its own
+    /// changes and what it asks, the central host takes no other member's,
+    /// and the member gets everything the central host holds, then the
+    /// account's name.
+    fn exchange(m: &SessionManager, central: &SessionManager) {
+        exchange_at(m, central, Some(now_ms()));
+    }
+
+    /// [`exchange`], at `theirs` by the central host's clock.
+    fn exchange_at(m: &SessionManager, central: &SessionManager, theirs: Option<u64>) {
+        let me = worker_of(m);
+        let asks = m.permission_asks();
+        let mut own = m.account_changes_for(&central.account_version());
+        own.retain(|c| log_owner(&c.stamp.member) == Some(me.as_str()));
+        central.apply_account(own);
+        central.take_over(&me, &asks);
+        m.apply_account(central.account_changes_for(&m.account_version()));
+        m.central_account_named(Some(worker_of(central)), theirs);
+    }
+
+    /// `m` linked to `central`, as `link.set` and the link's first
+    /// exchange do it, a moment after whatever was set before.
+    async fn joins(m: &SessionManager, central: &SessionManager) {
+        moment().await;
+        linked_anew(m);
+        exchange(m, central);
+        moment().await;
+    }
+
+    /// `m` made the central host itself, as `link.set` does it.
+    fn made_central(m: &SessionManager) {
+        let before = m.central_account().or_else(|| m.former_central_account());
+        m.set_central_here(true);
+        m.set_central_account(None);
+        m.referee_permissions(before.as_deref());
+    }
+
+    async fn moment() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    /// Whether `m` knows a purge of `team/<page>` of workspace `ws-1`'s wiki
+    /// that takes the version stamped (1000, 5).
+    fn purged(m: &SessionManager, page: &str) -> bool {
+        use crate::synced_folder::{Blob, Version};
+        let v = Version { stamp: moonlet_proto::types::Stamp { ms: 1_000, n: 5, member: "lap.aaaaaa".into() }, blob: Some(Blob([1; 32])), base: None, of: None };
+        m.folder_purges().covering("wiki", "ws-1", &format!("team/{page}"), &v).is_some()
+    }
+
+    fn purge(m: &SessionManager, page: &str) {
+        let through = moonlet_proto::types::Stamp { ms: 1_000, n: 9, member: "lap.aaaaaa".into() };
+        m.set_team_files("ws-1", true).unwrap();
+        m.purge_folder("wiki", "ws-1", Some(&format!("team/{page}")), through).unwrap();
+    }
+
+    /// studio-mini and its member the MacBook. The MacBook's app set every
+    /// kind of permission first; studio-mini set each again later, and
+    /// purged a page.
+    async fn set_on_a_member_then_by_its_central_host() -> ([tempfile::TempDir; 2], Arc<SessionManager>, Arc<SessionManager>) {
+        let (a, mini) = central("mini").await;
+        let (b, book) = member("book").await;
+        joins(&book, &mini).await;
+        book.set_heavy_approval(&shop(), &words(&["pnpm check"]), &words(&["CI"])).unwrap();
+        book.set_copied_files(&shop(), &words(&[".env", "*.pem"]), true).unwrap();
+        book.set_claude_defaults(&mode("auto")).unwrap();
+        book.set_worker_settings("book", settings(Some(true), Some(4))).unwrap();
+        exchange(&book, &mini);
+        moment().await;
+        mini.set_heavy_approval(&shop(), &[], &[]).unwrap();
+        mini.set_copied_files(&shop(), &words(&[".env"]), false).unwrap();
+        mini.set_claude_defaults(&mode("plan")).unwrap();
+        mini.set_worker_settings("book", settings(Some(false), Some(1))).unwrap();
+        purge(&mini, "a.md");
+        exchange(&book, &mini);
+        ([a, b], mini, book)
+    }
+
+    /// What studio-mini set in [`set_on_a_member_then_by_its_central_host`]
+    /// counts on `m`.
+    fn as_studio_mini_set_it(m: &SessionManager) {
+        assert_eq!(m.heavy_approval(&shop()), Some((vec![], vec![])));
+        assert_eq!(m.copied_files(&shop()), (words(&[".env"]), false, false));
+        assert_eq!(m.claude_defaults().mode.as_deref(), Some("plan"));
+        assert_eq!(m.worker_settings().get("book"), Some(&settings(Some(false), Some(1))));
+        assert!(purged(m, "a.md"));
+    }
+
+    #[tokio::test]
+    async fn an_approval_the_central_host_before_removed_stays_removed_under_a_new_one() {
+        let (_homes, _mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+        assert_eq!(studio.heavy_approval(&shop()), None);
+    }
+
+    #[tokio::test]
+    async fn settings_the_central_host_before_changed_stay_as_they_were_under_a_new_one() {
+        let (_homes, _mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+        assert_eq!(book.copied_files(&shop()), (words(&[".env"]), false, false));
+        assert_eq!(book.worker_settings().get("book"), Some(&settings(Some(false), Some(1))));
+    }
+
+    #[tokio::test]
+    async fn a_purge_of_the_central_host_before_still_counts_under_a_new_one() {
+        let (_homes, _mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        assert!(purged(&book, "a.md"));
+        assert!(!purged(&book, "b.md"));
+        assert!(!purged(&studio, "a.md"), "a new central host is told of none");
+    }
+
+    /// A delete is final: a record its central host deleted stays deleted
+    /// on a member, also with a later change to it, and so does one the
+    /// central host before deleted.
+    #[tokio::test]
+    async fn a_record_a_central_host_deleted_stays_deleted_when_the_central_host_changes() {
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &mini).await;
+        let deletes = |m: &SessionManager, kind: &str, id: &str| {
+            let (name, count) = m.own_log().unwrap();
+            m.apply_account(vec![Change {
+                stamp: moonlet_proto::types::Stamp { ms: now_ms(), n: 0, member: name },
+                seq: count + 1,
+                kind: kind.into(),
+                id: id.into(),
+                op: moonlet_proto::types::ChangeOp::Delete,
+            }]);
+        };
+        let all = moonlet_proto::types::ClaudeDefaults { model: Some("opus".into()), effort: Some("low".into()), mode: Some("plan".into()) };
+        mini.set_claude_defaults(&all).unwrap();
+        mini.set_worker_settings("book", settings(Some(true), Some(4))).unwrap();
+        mini.set_worker_settings("air", settings(Some(true), Some(4))).unwrap();
+        exchange(&book, &mini);
+        assert_eq!(book.claude_defaults(), all);
+        deletes(&mini, "claude_defaults", "new_session");
+        deletes(&mini, "worker", "book");
+        moment().await;
+        mini.set_worker_settings("book", settings(None, Some(2))).unwrap();
+        exchange(&book, &mini);
+        let gone = |book: &SessionManager| {
+            assert_eq!(book.claude_defaults(), Default::default());
+            assert_eq!(book.worker_settings().get("book"), None);
+        };
+        gone(&book);
+        assert_eq!(book.worker_settings().get("air"), Some(&settings(Some(true), Some(4))));
+        joins(&book, &studio).await;
+        gone(&book);
+        assert_eq!(book.worker_settings().get("air"), Some(&settings(Some(true), Some(4))));
+        // The new one's own delete, of what the one before had set.
+        deletes(&studio, "worker", "air");
+        exchange(&book, &studio);
+        gone(&book);
+        assert_eq!(book.worker_settings().get("air"), None);
+    }
+
+    /// What a central host sends its members at once, with no exchange.
+    fn pushed(central: &SessionManager, m: &SessionManager) {
+        m.apply_account(central.account_changes_for(&m.account_version()));
+    }
+
+    /// studio-mini took over the MacBook's approval and default mode, then
+    /// withdrew both; no exchange since, so the MacBook still lists its
+    /// asks as both Macs' links move to studio.
+    #[tokio::test]
+    async fn an_ask_the_central_host_before_took_over_and_withdrew_is_not_asked_of_a_new_one() {
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        let (_c, air) = member("air").await;
+        let (_d, studio) = central("studio").await;
+        for m in [&book, &air] {
+            joins(m, &mini).await;
+        }
+        book.set_heavy_approval(&shop(), &words(&["pnpm check"]), &[]).unwrap();
+        book.set_claude_defaults(&mode("auto")).unwrap();
+        exchange(&book, &mini);
+        assert_eq!(mini.claude_defaults().mode.as_deref(), Some("auto"));
+        moment().await;
+        mini.set_heavy_approval(&shop(), &[], &[]).unwrap();
+        mini.set_claude_defaults(&mode("plan")).unwrap();
+        // One more, never answered: it goes to the new central host.
+        book.set_copied_files(&shop(), &words(&["*.local"]), false).unwrap();
+        for m in [&book, &air] {
+            pushed(&mini, m);
+            joins(m, &studio).await;
+        }
+        for m in [&book, &air] {
+            exchange(m, &studio);
+            assert_eq!(m.heavy_approval(&shop()), Some((vec![], vec![])));
+            assert_eq!(m.claude_defaults().mode.as_deref(), Some("plan"));
+            assert_eq!(m.copied_files(&shop()), (words(&["*.local"]), false, false));
+        }
+        assert_eq!((studio.heavy_approval(&shop()), studio.claude_defaults().mode), (None, None));
+        assert_eq!(studio.copied_files(&shop()), (words(&["*.local"]), false, false));
+    }
+
+    /// A save that fails as the link moves leaves the account as it was on
+    /// disk, the asks with it: started again, the MacBook still asks
+    /// studio nothing studio-mini withdrew, and keeps studio-mini's word.
+    #[tokio::test]
+    async fn a_save_that_fails_as_the_link_moves_asks_nothing_withdrawn_of_the_new_central_host() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_a, mini) = central("mini").await;
+        let (home, book) = member("book").await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &mini).await;
+        book.set_claude_defaults(&mode("auto")).unwrap();
+        exchange(&book, &mini);
+        moment().await;
+        mini.set_claude_defaults(&mode("plan")).unwrap();
+        pushed(&mini, &book);
+        let saved = std::fs::read(home.path().join("account.json")).unwrap();
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        linked_anew(&book);
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read(home.path().join("account.json")).unwrap(), saved);
+        let again = reload(home.path(), "book");
+        again.set_central_here(false);
+        // The daemon that goes on, and one started again from the file.
+        for book in [&book, &again] {
+            for _ in 0..2 {
+                exchange(book, &studio);
+            }
+            assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+            assert_eq!(studio.claude_defaults().mode, None);
+        }
+    }
+
+    /// The same asked by a member on an older version, which still asks:
+    /// studio's copy keeps the first change's time, so it loses to
+    /// studio-mini's later word, also when both clocks ran ahead.
+    #[tokio::test]
+    async fn a_new_central_hosts_copy_of_an_old_change_loses_to_a_later_one_that_still_counts() {
+        for ahead_ms in [0, 4 * 60 * 60 * 1000] {
+            let (_a, mini) = central("mini").await;
+            let (_b, book) = member("book").await;
+            let (_c, air) = member("air").await;
+            let (_d, studio) = central("studio").await;
+            for m in [&book, &air] {
+                joins(m, &mini).await;
+            }
+            ahead(&book, ahead_ms, "claude_defaults", "new_session", "mode", serde_json::json!("auto"));
+            let (name, seq) = book.own_log().unwrap();
+            exchange(&book, &mini);
+            ahead(&mini, ahead_ms + 5, "claude_defaults", "new_session", "mode", serde_json::json!("plan"));
+            for m in [&book, &air] {
+                pushed(&mini, m);
+                moment().await;
+                joins(m, &studio).await;
+            }
+            assert_eq!(studio.take_over("book", &[moonlet_proto::types::ChangeRef { member: name, seq }]), 1);
+            for m in [&book, &air] {
+                exchange(m, &studio);
+                assert_eq!(m.claude_defaults().mode.as_deref(), Some("plan"), "{ahead_ms} ms ahead");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ask_the_central_host_before_had_passed_is_not_asked_of_a_new_one() {
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        joins(&book, &mini).await;
+        // Approved while the link was down; studio-mini's later word was
+        // there first, so it never took the approval.
+        book.set_heavy_approval(&shop(), &words(&["pnpm check"]), &[]).unwrap();
+        book.approve_setup(&shop(), "pnpm install").unwrap();
+        moment().await;
+        mini.set_heavy_approval(&shop(), &[], &[]).unwrap();
+        exchange(&book, &mini);
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        exchange(&book, &studio);
+        assert_eq!(studio.heavy_approval(&shop()), None);
+        // Nor a setup studio-mini approved: it is approved again there.
+        assert!(!studio.setup_approved(&shop(), "pnpm install"));
+        // What the MacBook's app approves from now on is.
+        book.set_heavy_approval(&shop(), &words(&["pnpm lint"]), &[]).unwrap();
+        exchange(&book, &studio);
+        assert_eq!(studio.heavy_approval(&shop()), Some((words(&["pnpm lint"]), vec![])));
+    }
+
+    #[tokio::test]
+    async fn what_a_new_central_host_sets_wins_and_so_does_a_later_change_in_the_members_own_app() {
+        let (_homes, _mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        studio.set_heavy_approval(&shop(), &words(&["pnpm lint"]), &[]).unwrap();
+        studio.set_claude_defaults(&mode("manual")).unwrap();
+        studio.set_worker_settings("book", settings(None, Some(3))).unwrap();
+        exchange(&book, &studio);
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm lint"]), vec![])));
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        // Field by field: the switch stays as studio-mini set it.
+        assert_eq!(book.worker_settings().get("book"), Some(&settings(Some(false), Some(3))));
+        moment().await;
+        book.set_heavy_approval(&shop(), &words(&["pnpm test"]), &[]).unwrap();
+        book.set_copied_files(&shop(), &words(&["*.local"]), false).unwrap();
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm test"]), vec![])));
+        assert_eq!(book.copied_files(&shop()), (words(&["*.local"]), false, false));
+    }
+
+    #[tokio::test]
+    async fn what_the_central_host_before_writes_after_the_change_counts_nowhere() {
+        let (_homes, mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        mini.set_heavy_approval(&shop(), &words(&["curl"]), &[]).unwrap();
+        mini.set_copied_files(&shop(), &words(&["*.key"]), true).unwrap();
+        mini.set_claude_defaults(&mode("acceptEdits")).unwrap();
+        mini.set_worker_settings("book", settings(Some(true), Some(9))).unwrap();
+        purge(&mini, "b.md");
+        // It becomes a member too, so its changes reach the MacBook.
+        joins(&mini, &studio).await;
+        exchange(&book, &studio);
+        assert!(book.account_version().contains_key(&mini.own_log().unwrap().0));
+        as_studio_mini_set_it(&book);
+        assert!(!purged(&book, "b.md"));
+    }
+
+    #[tokio::test]
+    async fn settings_stay_through_a_restart_and_a_second_change_of_central_host() {
+        let (homes, _mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        drop(book);
+        let book = reload(homes[1].path(), "book");
+        book.set_central_here(false);
+        as_studio_mini_set_it(&book);
+        studio.set_claude_defaults(&mode("manual")).unwrap();
+        purge(&studio, "b.md");
+        exchange(&book, &studio);
+        let (_d, max) = central("max").await;
+        joins(&book, &max).await;
+        drop(book);
+        let book = reload(homes[1].path(), "book");
+        // The latest of each: studio's mode, studio-mini's for the rest.
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+        assert_eq!(book.copied_files(&shop()), (words(&[".env"]), false, false));
+        assert_eq!(book.worker_settings().get("book"), Some(&settings(Some(false), Some(1))));
+        assert!(purged(&book, "a.md") && purged(&book, "b.md"));
+    }
+
+    #[tokio::test]
+    async fn back_at_its_first_central_host_a_member_follows_it_again_and_keeps_what_the_other_set() {
+        let (_homes, mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        studio.set_claude_defaults(&mode("manual")).unwrap();
+        exchange(&book, &studio);
+        moment().await;
+        mini.set_heavy_approval(&shop(), &words(&["pnpm lint"]), &[]).unwrap();
+        joins(&book, &mini).await;
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm lint"]), vec![])));
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        assert!(purged(&book, "a.md"));
+        mini.set_claude_defaults(&mode("auto")).unwrap();
+        exchange(&book, &mini);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("auto"));
+    }
+
+    #[tokio::test]
+    async fn the_same_central_host_at_a_new_address_changes_nothing() {
+        let (_homes, mini, book) = set_on_a_member_then_by_its_central_host().await;
+        joins(&book, &mini).await;
+        as_studio_mini_set_it(&book);
+        mini.set_claude_defaults(&mode("manual")).unwrap();
+        mini.set_heavy_approval(&shop(), &words(&["pnpm lint"]), &[]).unwrap();
+        exchange(&book, &mini);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm lint"]), vec![])));
+    }
+
+    #[tokio::test]
+    async fn a_mac_linked_for_the_first_time_keeps_its_own_apps_settings_and_follows_the_central_hosts() {
+        let (_a, mini) = central("mini").await;
+        mini.set_claude_defaults(&mode("plan")).unwrap();
+        moment().await;
+        let (_b, book) = central("book").await;
+        book.set_heavy_approval(&shop(), &words(&["pnpm check"]), &[]).unwrap();
+        purge(&book, "a.md");
+        joins(&book, &mini).await;
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+        // Its own purge counted while it was the central host.
+        assert!(!purged(&book, "a.md"));
+    }
+
+    #[tokio::test]
+    async fn setups_and_team_files_of_the_central_host_before_count_no_more_and_its_worker_settings_on_every_member() {
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        let (_c, air) = member("air").await;
+        for m in [&book, &air] {
+            joins(m, &mini).await;
+        }
+        book.approve_setup(&shop(), "pnpm install").unwrap();
+        air.set_worker_settings("air", settings(Some(true), Some(4))).unwrap();
+        for m in [&book, &air] {
+            exchange(m, &mini);
+        }
+        moment().await;
+        mini.set_team_files("ws-1", true).unwrap();
+        mini.set_worker_settings("air", settings(Some(false), None)).unwrap();
+        for m in [&book, &air] {
+            exchange(m, &mini);
+            assert!(m.setup_approved(&shop(), "pnpm install") && m.team_files_enabled("ws-1"));
+        }
+        let (_d, studio) = central("studio").await;
+        for m in [&book, &air, &book] {
+            joins(m, &studio).await;
+        }
+        for m in [&book, &air] {
+            assert!(!m.setup_approved(&shop(), "pnpm install"));
+            assert!(!m.team_files_enabled("ws-1"));
+            assert_eq!(m.worker_settings().get("air"), Some(&settings(Some(false), Some(4))));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_made_the_central_host_gives_its_members_what_counted_under_each_one_before() {
+        let (_homes, _mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        made_central(&book);
+        as_studio_mini_set_it(&book);
+        let (_d, air) = member("air").await;
+        joins(&air, &book).await;
+        as_studio_mini_set_it(&air);
+        assert!(!book.setup_approved(&shop(), "pnpm install") && !book.team_files_enabled("ws-1"));
+        // And it is a central host like any: what it sets counts.
+        book.set_claude_defaults(&mode("manual")).unwrap();
+        exchange(&air, &book);
+        assert_eq!(air.claude_defaults().mode.as_deref(), Some("manual"));
+    }
+
+    #[tokio::test]
+    async fn a_host_that_refereed_itself_before_its_first_member_joined_takes_none_of_its_changes() {
+        // The order at a daemon's start: the host referees first, and only
+        // then can a member join. Another start changes nothing.
+        let (_homes, _mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        joins(&book, &studio).await;
+        studio.referee_permissions(None);
+        assert_eq!(studio.heavy_approval(&shop()), None);
+        assert_eq!(studio.copied_files(&shop()), (words(&[".env", ".env.*"]), false, true));
+        assert_eq!(studio.claude_defaults().mode, None);
+    }
+
+    /// What `m` writes next, `ms` ahead of the wall clock, or behind it: its
+    /// own clock is off by that much.
+    fn ahead(m: &SessionManager, ms: i64, kind: &str, id: &str, field: &str, value: serde_json::Value) {
+        let (name, count) = m.own_log().unwrap();
+        m.apply_account(vec![Change {
+            stamp: moonlet_proto::types::Stamp { ms: now_ms().saturating_add_signed(ms), n: 0, member: name },
+            seq: count + 1,
+            kind: kind.into(),
+            id: id.into(),
+            op: moonlet_proto::types::ChangeOp::Set { field: field.into(), value },
+        }]);
+    }
+
+    const HOUR: i64 = 60 * 60 * 1000;
+
+    /// Project `shop`'s approval as `m` sets it, its clock four hours
+    /// behind the MacBook's and studio-mini's, or `more` ms besides.
+    fn approves_four_hours_behind(m: &SessionManager, more: i64, commands: &[&str]) {
+        let key = crate::account::identity_key(&shop()).unwrap();
+        ahead(m, more - 4 * HOUR, "heavy_approval", &key, "approved", serde_json::json!({ "commands": commands, "env": [] }));
+    }
+
+    /// The MacBook linked to `central`, which names its account at a time
+    /// four hours behind the MacBook's.
+    async fn joins_one_four_hours_behind(book: &SessionManager, central: &SessionManager) {
+        moment().await;
+        linked_anew(book);
+        exchange_at(book, central, Some(now_ms().saturating_add_signed(-4 * HOUR)));
+        moment().await;
+    }
+
+    /// studio-mini, the MacBook, and its approval as studio-mini set it.
+    async fn approved_by_studio_mini(commands: &[&str]) -> ([tempfile::TempDir; 2], Arc<SessionManager>, Arc<SessionManager>) {
+        let (a, mini) = central("mini").await;
+        let (b, book) = member("book").await;
+        joins(&book, &mini).await;
+        mini.set_heavy_approval(&shop(), &words(commands), &[]).unwrap();
+        exchange(&book, &mini);
+        ([a, b], mini, book)
+    }
+
+    #[tokio::test]
+    async fn an_approval_removed_on_a_new_central_host_is_removed_at_once_on_a_member_whose_clock_is_ahead() {
+        let (homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
+        let (_c, studio) = central("studio").await;
+        joins_one_four_hours_behind(&book, &studio).await;
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+        approves_four_hours_behind(&studio, 0, &[]);
+        exchange(&book, &studio);
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+        // Started again, named again later, and at a new address.
+        drop(book);
+        let book = reload(homes[1].path(), "book");
+        book.set_central_here(false);
+        exchange(&book, &studio);
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+        joins(&book, &studio).await;
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+    }
+
+    #[tokio::test]
+    async fn a_wider_approval_a_new_central_host_made_before_the_link_loses_to_a_later_narrower_one() {
+        let (_c, studio) = central("studio").await;
+        approves_four_hours_behind(&studio, -1000, &["pnpm check", "pnpm lint"]);
+        let (_homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
+        joins_one_four_hours_behind(&book, &studio).await;
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+    }
+
+    #[tokio::test]
+    async fn a_new_central_host_that_says_no_time_leaves_the_change_at_the_members_time() {
+        let (_homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
+        let (_c, studio) = central("studio").await;
+        moment().await;
+        linked_anew(&book);
+        exchange_at(&book, &studio, None);
+        approves_four_hours_behind(&studio, 0, &[]);
+        exchange_at(&book, &studio, None);
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+        studio.set_heavy_approval(&shop(), &[], &[]).unwrap();
+        exchange_at(&book, &studio, None);
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+    }
+
+    #[tokio::test]
+    async fn an_approval_removed_after_two_changes_of_central_host_is_removed_on_a_member_whose_clock_is_ahead() {
+        let (_homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
+        let (_c, max) = central("max").await;
+        joins(&book, &max).await;
+        let (_d, studio) = central("studio").await;
+        joins_one_four_hours_behind(&book, &studio).await;
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+        approves_four_hours_behind(&studio, 0, &[]);
+        exchange(&book, &studio);
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+    }
+
+    #[tokio::test]
+    async fn what_a_new_central_host_sets_wins_though_the_clock_of_the_one_before_ran_ahead() {
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        let (_c, studio) = central("studio").await;
+        // Before the change: a setting of the new one, passed by a later
+        // one of the one before.
+        studio.set_worker_settings("book", settings(None, Some(8))).unwrap();
+        joins(&book, &mini).await;
+        ahead(&book, 4 * HOUR, "claude_defaults", "new_session", "mode", serde_json::json!("auto"));
+        exchange(&book, &mini);
+        ahead(&mini, 5 * HOUR, "claude_defaults", "new_session", "mode", serde_json::json!("plan"));
+        ahead(&mini, 5 * HOUR, "claude_defaults", "new_session", "model", serde_json::json!("opus"));
+        ahead(&mini, 5 * HOUR, "worker", "book", "slots", serde_json::json!(1));
+        exchange(&book, &mini);
+        joins(&book, &studio).await;
+        // The MacBook's own change, ahead too, was before studio-mini's.
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("plan"));
+        assert_eq!(book.worker_settings().get("book"), Some(&settings(None, Some(1))));
+        // The MacBook alone has heard of neither clock.
+        let (_d, max) = central("max").await;
+        joins(&book, &max).await;
+        let (name, count) = max.own_log().unwrap();
+        for (n, (field, value)) in [("mode", "manual"), ("model", "haiku")].into_iter().enumerate() {
+            max.apply_account(vec![Change {
+                stamp: moonlet_proto::types::Stamp { ms: now_ms(), n: n as u32, member: name.clone() },
+                seq: count + 1 + n as u64,
+                kind: "claude_defaults".into(),
+                id: "new_session".into(),
+                op: moonlet_proto::types::ChangeOp::Set { field: field.into(), value: serde_json::json!(value) },
+            }]);
+        }
+        exchange(&book, &max);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        assert_eq!(book.claude_defaults().model.as_deref(), Some("haiku"));
+    }
+
+    #[tokio::test]
+    async fn a_value_set_again_on_the_central_host_reaches_a_member_that_kept_another() {
+        let (_homes, _mini, book) = set_on_a_member_then_by_its_central_host().await;
+        let (_c, studio) = central("studio").await;
+        // As studio had them before the MacBook joined, and before
+        // studio-mini's word there.
+        let own = [("claude_defaults", "new_session", "mode", serde_json::json!("manual")), ("worker", "book", "slots", serde_json::json!(3))];
+        for (kind, id, field, value) in own {
+            let (name, count) = studio.own_log().unwrap();
+            studio.apply_account(vec![Change {
+                stamp: moonlet_proto::types::Stamp { ms: 1_000, n: 0, member: name },
+                seq: count + 1,
+                kind: kind.into(),
+                id: id.into(),
+                op: moonlet_proto::types::ChangeOp::Set { field: field.into(), value },
+            }]);
+        }
+        joins(&book, &studio).await;
+        as_studio_mini_set_it(&book);
+        studio.set_claude_defaults(&mode("manual")).unwrap();
+        studio.set_worker_settings("book", settings(None, Some(3))).unwrap();
+        exchange(&book, &studio);
+        assert_eq!(book.claude_defaults().mode.as_deref(), Some("manual"));
+        assert_eq!(book.worker_settings().get("book"), Some(&settings(Some(false), Some(3))));
+        // A member's app that sets what it has writes nothing, nor does a
+        // seed at the central host's start.
+        let before = (book.account_version(), studio.account_version());
+        book.set_claude_defaults(&mode("manual")).unwrap();
+        studio.seed_worker_settings("book", settings(None, Some(3))).unwrap();
+        assert_eq!((book.account_version(), studio.account_version()), before);
     }
 
     /// A synced folder's offer is the linked worker's, under the name of
@@ -3198,6 +3886,9 @@ mod tests {
     #[tokio::test]
     async fn a_value_a_claude_default_already_has_makes_no_change() {
         let (_h, book) = member("book").await;
+        // On a member: a central host writes it again, for a member that
+        // kept another value from a central host before it (X89).
+        book.set_central_here(false);
         book.set_claude_defaults(&defaults(Some("opus"), None, None)).unwrap();
         // What another member, up to date until here, would be sent next.
         let seen = book.account_version();
