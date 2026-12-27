@@ -130,7 +130,7 @@ export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, se
   const gits = useStore(useShallow((s) => Object.fromEntries(all.filter((x) => x.channel === id).map((x) => [x.id, s.git[sesKey(host, x.id)]]))));
   const team = useTeam((s) => teamOf(s, host));
   const changes = channelChanges(all, id, projects, (sid) => gits[sid]);
-  const agents = channelAgents(team, row?.teammates ?? [], all, id, (sid) => states[sid] ?? null);
+  const agents = channelAgents(team, row?.teammates ?? [], all, id, (sid) => states[sid] ?? null, row?.chats);
   const diffBadge = (sid: string) => {
     const git = gits[sid];
     return badge(git ? diffText(git) : "");

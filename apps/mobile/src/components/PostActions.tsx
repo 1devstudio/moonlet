@@ -66,7 +66,7 @@ export function PostActions({ host, p, archived, run }: { host: string; p: Post;
 }
 
 /** What one of a channel's sessions asks to use, to approve or reject. */
-export function AskActions({ host, terminal, ask, onOpen }: { host: string; terminal: number; ask: PermissionAsk; onOpen: () => void }) {
+export function AskActions({ host, terminal, ask, onOpen }: { host: string; terminal: number; ask: PermissionAsk; /** Absent for a chat without a session. */ onOpen?: () => void }) {
   const { busy, error, run } = useBusy();
   const answer = (d: "allow" | "deny") => void run(() => answerAsk(host, terminal, ask.id, d));
   return (
@@ -80,9 +80,11 @@ export function AskActions({ host, terminal, ask, onOpen }: { host: string; term
         <Btn disabled={busy} onClick={() => answer("deny")}>
           Reject
         </Btn>
-        <Btn tone="ghost" className="!px-1" onClick={onOpen}>
-          Open session
-        </Btn>
+        {onOpen && (
+          <Btn tone="ghost" className="!px-1" onClick={onOpen}>
+            Open session
+          </Btn>
+        )}
       </div>
       {error && (
         <span role="alert" className="text-[12.5px] text-error">
