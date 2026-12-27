@@ -113,7 +113,7 @@ A routine is something a teammate does on its own: at a time of day, when a task
 
 ## Data and config
 
-None. Routines are kept as before.
+None. Routines are kept as before. While team sync is locked (X127), nothing of them goes on the account log. (`a_routine_an_agent_sets_up_says_nothing_of_the_team_on_the_account_log` in `moonletd/tests/team_locked.rs`)
 
 ## Security considerations
 

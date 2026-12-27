@@ -333,6 +333,41 @@ async fn nobody_turns_team_sync_on_while_it_is_locked() {
     assert_eq!((&list["team_sync"], &list["team_sync_available"]), (&json!(false), &json!(false)));
 }
 
+/// X127 (the lock), X148: a routine an agent sets up, changes or deletes,
+/// at once from a session or allowed by the user from the teammate's own
+/// chat, is its Mac's own, numbered there, and the account log says nothing
+/// of it.
+#[tokio::test]
+async fn a_routine_an_agent_sets_up_says_nothing_of_the_team_on_the_account_log() {
+    let (mut d, _) = host(Path::new(NEW), CENTRAL_ID, "studio-mini", &[]).await;
+    let at = d.home.path().canonicalize().unwrap();
+    repo(&at.join("jaunt"));
+    let project: Value = d.call("project.add", json!({ "path": at.join("jaunt") })).await;
+    let ws: Vec<Value> = d.call("workspace.list", json!({})).await;
+    let mira: Value = d.call("team.hire", json!({ "workspace": ws[0]["id"], "name": "Mira", "role": "Reviewer" })).await;
+    let session: Value = d.call("session.create", json!({ "project_id": project["id"], "name": "Search" })).await;
+    let chat: Value = d.call("terminal.create", json!({ "cwd": session["path"], "session_id": session["id"], "kind": "agent", "agent": "claude", "chat": true })).await;
+    let of_session = Agent::of(&at, chat["id"].as_u64().unwrap()).await;
+    let chat: Value = d.call("team.chat", json!({ "id": mira["id"] })).await;
+    let miras = Agent::of(&at, chat["chat"].as_u64().unwrap()).await;
+    let routine = |id: &str, name: &str, at: &str| json!({ "id": "", "routine": { "id": id, "name": name, "on": true, "when": { "kind": "schedule", "at": at }, "text": "Say what you do." } });
+    let asks = |agent: &Agent, changes: Value| json!({ "terminal": agent.terminal, "token": agent.token, "teammate": "Mira", "changes": changes });
+
+    for changes in [routine("", "Stand-up", "9:00"), routine("", "Retro", "16:00"), routine("r1", "Stand-up", "10:00"), json!({ "id": "", "delete_routine": "r2" })] {
+        let done = of_session.calls("team.set", asks(&of_session, changes)).await.unwrap();
+        assert_eq!(done["ask"], Value::Null);
+    }
+    let waits = miras.calls("team.set", asks(&miras, routine("", "Triage", "11:00"))).await.unwrap();
+    let _: Value = d.call("team.settings_answer", json!({ "id": waits["ask"]["id"], "allow": true })).await;
+
+    for when in ["as set up", "after a restart"] {
+        let set_up: Vec<(Value, Value, Value)> = team(&d).await[0]["routines"].as_array().unwrap().iter().map(|r| (r["id"].clone(), r["name"].clone(), r["when"]["at"].clone())).collect();
+        assert_eq!(set_up, [(json!("r1"), json!("Stand-up"), json!("10:00")), (json!("r3"), json!("Triage"), json!("11:00"))], "{when}");
+        assert_eq!(team_sync_in(&at), Vec::<String>::new(), "{when}");
+        d.restart().await;
+    }
+}
+
 /// The folders of teammates in `d`'s home, by id.
 fn folders(d: &Daemon) -> Vec<String> {
     let all = std::fs::read_dir(d.home.path().join("team")).into_iter().flatten().flatten();
