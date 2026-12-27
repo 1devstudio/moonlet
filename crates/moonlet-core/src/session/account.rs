@@ -4256,6 +4256,30 @@ pub(super) fn lay_onto(st: &mut State, log: &Log) {
     st.ensure();
 }
 
+/// The account's exchange between hosts of one test, as their daemons make
+/// it (`sync_account` in moonletd's `link.rs`, `account.sync`). Every test of
+/// this crate goes through it: one that hands a central host another
+/// member's changes shows what no user ever has.
+#[cfg(test)]
+impl SessionManager {
+    /// What this member sends host `to`: only what it wrote itself, by its
+    /// worker id.
+    pub(crate) fn own_changes_for(&self, to: &SessionManager) -> Vec<Change> {
+        let Some((name, _)) = self.own_log() else { return Vec::new() };
+        self.account_changes_for(&to.account_version()).into_iter().filter(|c| log_owner(&c.stamp.member) == log_owner(&name)).collect()
+    }
+
+    /// This member takes everything central host `central` holds, then hears
+    /// that it is called `named`, if it says so, and sends what it wrote.
+    pub(crate) fn exchange_with(&self, central: &SessionManager, named: Option<&str>) {
+        self.apply_account(central.account_changes_for(&self.account_version()));
+        if let Some(name) = named {
+            self.set_central_account(Some(name.into()));
+        }
+        central.apply_account(self.own_changes_for(central));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::*;
@@ -4276,13 +4300,15 @@ mod tests {
         (home, mgr)
     }
 
-    /// What linked members do through the central host: each takes what
-    /// it lacks from the other.
+    /// What a member and its central host do ([`SessionManager::exchange_with`]).
+    /// The central host is the one the other names, else mini.
     fn sync(a: &SessionManager, b: &SessionManager) {
-        let to_b = a.account_changes_for(&b.account_version());
-        b.apply_account(to_b);
-        let to_a = b.account_changes_for(&a.account_version());
-        a.apply_account(to_a);
+        let id = |m: &SessionManager| m.own_log().and_then(|(name, _)| Some(log_owner(&name)?.to_string()));
+        let names = |m: &SessionManager, other: &SessionManager| m.central_account().is_some() && m.central_account() == id(other);
+        match names(b, a) || (!names(a, b) && id(a).is_some_and(|n| n.contains("mini"))) {
+            true => b.exchange_with(a, None),
+            false => a.exchange_with(b, None),
+        }
     }
 
     fn sign_in(id: &str, name: &str, login: &str, check: &str) -> moonlet_proto::types::SignIn {
@@ -6418,8 +6444,8 @@ mod tests {
         hired_by_hand(&book, t, "t1", "ws", "Mira");
         put(&air, t + 1, "teammate", "t1", "hired_at", serde_json::json!(t + 1));
         put(&air, t + 1, "teammate_access", "t1", "home", serde_json::json!("air"));
-        let mut both = book.account_changes_for(&mini.account_version());
-        both.extend(air.account_changes_for(&mini.account_version()));
+        let mut both = book.own_changes_for(&mini);
+        both.extend(air.own_changes_for(&mini));
         mini.apply_account(both);
         sync_all(&mini, &book, &air);
         for m in [&mini, &book, &air] {
@@ -6889,8 +6915,8 @@ mod tests {
         hired_by_hand(&book, t, "t1", "ws", "Mira");
         put(&air, t + 1, "teammate", "t1", "hired_at", serde_json::json!(t + 1));
         put(&air, t + 1, "teammate_access", "t1", "home", serde_json::json!("air"));
-        let mut both = book.account_changes_for(&mini.account_version());
-        both.extend(air.account_changes_for(&mini.account_version()));
+        let mut both = book.own_changes_for(&mini);
+        both.extend(air.own_changes_for(&mini));
         mini.apply_account(both);
         mini.set_team_sync("ws", true).unwrap();
         mini.move_home("t1", "book", 0).unwrap();
@@ -7702,7 +7728,8 @@ mod tests {
         sync(&book, &mini);
         assert_eq!(names(&book), ["Home", "Personal"]);
         assert_eq!(layout(&book), layout(&mini));
-        assert_eq!((logs(&book), logs(&mini)), (2, 2));
+        // A central host takes none of its own old changes from a member.
+        assert_eq!((logs(&book), logs(&mini)), (2, 1));
     }
 
     #[tokio::test]
@@ -8646,6 +8673,7 @@ mod tests {
             .unwrap();
         assert_eq!(moved.workspace_id, Some(books.id.clone()));
         // Its record follows it there on every member (X72).
+        sync(&book, &mini);
         assert_eq!(
             book.session_records()[&session.id]["workspace"],
             serde_json::json!(books.id)
