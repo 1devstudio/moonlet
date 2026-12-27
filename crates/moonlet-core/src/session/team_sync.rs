@@ -1685,6 +1685,51 @@ mod tests {
         }
     }
 
+    /// X127: a teammate that waits is as the account has it on every host,
+    /// also on the one that kept it as its own with team sync off: what was
+    /// edited while that host was away counts there too.
+    #[tokio::test]
+    async fn a_teammate_that_waits_is_as_the_account_has_it_on_the_host_that_kept_it() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        takes_over(&h.air, "mini");
+        joined(&h.air, "air", &[&h.mini]);
+        h.air.set_team_sync(&ws(&h.air), true).unwrap();
+        h.air.update_teammate(TeamUpdate { id: mira.id.clone(), instructions: Some("Review every PR.".into()), role: Some("QA lead".into()), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        h.air.set_team_sync(&ws(&h.air), false).unwrap();
+        joined(&h.air, "air", &[&h.book, &h.mini]);
+        for m in h.all() {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.instructions.as_str(), t.role.as_str(), t.runs_here), ("Review every PR.", "QA lead", false));
+        }
+    }
+
+    /// X127: a limit lowered on a home while team sync was off counts on the
+    /// home given next, though the lower one was that host's own word before
+    /// and only the higher one, set last on the account, is what others see.
+    #[tokio::test]
+    async fn a_limit_lowered_while_team_sync_was_off_counts_on_the_home_given_next() {
+        let bin = Path::new("/opt/moonlet");
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let limit = |n: u32| TeamUpdate { id: mira.id.clone(), max_sessions: Some(n), ..Default::default() };
+        h.book.update_teammate(limit(2), bin).unwrap();
+        h.sync();
+        h.mini.update_teammate(limit(8), bin).unwrap();
+        h.sync();
+        assert_eq!(h.book.list_team()[0].max_sessions, Some(8));
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(limit(2), bin).unwrap();
+        takes_over(&h.air, "mini");
+        joined(&h.air, "air", &[&h.book, &h.mini]);
+        h.air.set_team_sync(&ws(&h.air), true).unwrap();
+        joined(&h.air, "air", &[&h.book, &h.mini]);
+        h.air.move_teammate_home(&mira.id, "air", 0).unwrap();
+        joined(&h.air, "air", &[&h.book, &h.mini]);
+        assert_eq!(h.all().map(|m| m.list_team()[0].max_sessions), [Some(2); 3]);
+    }
+
     /// X127: what a central host changed after a switch off no other host
     /// heard of goes to the others once it is a member, as nobody changed it
     /// since.
