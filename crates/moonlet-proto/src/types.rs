@@ -1214,7 +1214,7 @@ impl Teammate {
 }
 
 /// Why a synced teammate does not run yet (X127).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeWait {
     /// The host that hired it claimed to be its home; the central host has
@@ -1225,8 +1225,9 @@ pub enum HomeWait {
     Claims,
     /// Another host became the central host since it had a home: it waits
     /// for the user to give it one. `home_name` is its last one, `unheard`
-    /// when that host has not heard of the change yet.
-    Choose { unheard: bool },
+    /// when that host has not heard of the change yet. `by` is the host that
+    /// took the role, `at` when (ms).
+    Choose { unheard: bool, by: Option<String>, at: u64 },
     /// Its home moved to this host: it waits for the user to confirm, on
     /// this Mac, what it may reach here.
     Confirm,

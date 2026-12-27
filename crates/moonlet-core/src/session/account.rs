@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap as Map, BTreeSet};
 
-use moonlet_proto::types::{Change, ChangeOp, ChangeRef, ProjectIdentity, Stamp};
+use moonlet_proto::types::{Change, ChangeOp, ChangeRef, HomeWait, ProjectIdentity, Stamp};
 
 use crate::synced_folder::{Purge, Purges};
 use serde_json::{Value, json};
@@ -54,6 +54,9 @@ const APPROVED: &str = "approved";
 /// The central host that referees the records acting as permissions, by
 /// its worker id (X89).
 const REFEREE: RecordKind = RecordKind::Referee;
+/// The field of a [`REFEREE`] record that says which host took the place of
+/// the central host it is about (X127).
+const REPLACED_BY: &str = "replaced_by";
 /// A project's approved setup commands (X60): one field per command.
 const SETUP_APPROVAL: RecordKind = RecordKind::SetupApproval;
 const TEAM_FILES: RecordKind = RecordKind::TeamFiles;
@@ -190,16 +193,37 @@ fn set_to(c: &Change) -> Option<(&str, &Value)> {
     if let ChangeOp::Set { field, value } = &c.op { Some((field, value)) } else { None }
 }
 
-/// The change with which central host `referee` last took over in `log`.
+/// The change that decides central host `referee`'s term in `log` (X127):
+/// the one it last took over with, its own alone, or a record, by any
+/// member, that another host took its place since, which ends the term.
 fn took_over<'a>(log: &'a Log, referee: Option<&str>) -> Option<&'a Change> {
-    let took = |c: &&Change| referee == Some(c.id.as_str()) && log_owner(&c.stamp.member) == referee && set_to(c).is_some_and(|(f, _)| f == "since");
-    log.changes_of(REFEREE).filter(took).max_by(|a, b| a.stamp.cmp(&b.stamp))
+    let decides = |c: &&Change| match set_to(c) {
+        Some(("since", _)) => log_owner(&c.stamp.member) == referee,
+        Some((REPLACED_BY, by)) => by.is_string() && by.as_str() != referee,
+        _ => false,
+    };
+    log.changes_of(REFEREE).filter(|c| referee == Some(c.id.as_str())).filter(decides).max_by_key(|c| (c.stamp.ms, c.stamp.n, since(c).is_none()))
 }
 
-/// Whether the central host wrote `c` after it `took` over (X127): by its
-/// place in its log, as a copy of an older change keeps that one's time.
+/// What names the term central host change `took` started; none if it ended one.
+fn since(took: &Change) -> Option<&Value> {
+    set_to(took).filter(|(f, _)| *f == "since").map(|(_, v)| v)
+}
+
+/// Whether the central host wrote `c` in the term it `took` over with (X127):
+/// by its place in its log, as a copy of an older change keeps that one's time.
 fn came_after(c: &Change, took: Option<&Change>) -> bool {
-    took.is_none_or(|t| if t.stamp.member == c.stamp.member { c.seq > t.seq } else { c.stamp > t.stamp })
+    took.is_none_or(|t| since(t).is_some() && if t.stamp.member == c.stamp.member { c.seq > t.seq } else { c.stamp > t.stamp })
+}
+
+/// The host whose taking over made teammates wait under central host
+/// `referee`, by worker id, and when: the one that took its place, where it
+/// has only heard of that, else itself.
+fn asked_by<'a>(log: &'a Log, referee: &'a str) -> (&'a str, u64) {
+    let said = log.changes_of(REFEREE).filter_map(|c| Some((c, set_to(c).filter(|(f, _)| *f == REPLACED_BY)?.1.as_str()?)));
+    let about = said.filter(|(c, by)| *by == referee || c.id == referee);
+    let last = about.max_by_key(|(c, by)| (*by != referee || log_owner(&c.stamp.member) == Some(referee), c.stamp.ms));
+    last.map_or((referee, took_over(log, Some(referee)).map_or(0, |t| t.stamp.ms)), |(c, by)| (by, c.stamp.ms))
 }
 
 /// The teammates of `log` with no home in `homes` that had one before,
@@ -220,7 +244,7 @@ fn waiting<'a>(log: &'a Log, homes: &Homes) -> Map<&'a str, &'a str> {
 /// wrote, its latest `host` with its `epoch`. Nothing else makes a home: a
 /// host's claim only asks the central host to confirm it, and before the
 /// central host referees, no teammate has one. One it wrote before it last
-/// took over counts no more ([`took_over`]). A home names a member, a
+/// took over counts no more, nor any once its term ended ([`took_over`]). A home names a member, a
 /// worker id that owns a log in the account: a cloud machine never does
 /// (X63), so it is never a home. A home counts only whole ([`home_changes`]):
 /// a host that has only the first part of a move lists none.
@@ -334,12 +358,22 @@ fn home_claims(log: &Log) -> Map<&str, BTreeSet<&str>> {
 /// ([`waiting`]): it waits for the user's choice. Only while this host is the
 /// referee of `log` and `central_here`, its link naming no central host:
 /// one linked anew confirms none, even while it referees itself.
+///
+/// First it starts a new term when another host took its place since the
+/// last ([`took_over`]): once for each such record, in the write that takes
+/// it in. That passes every stamp within a day of this clock, and no later
+/// one is taken in; one further ahead once this clock was set back waits
+/// until it is within a day again, and nothing is written until then.
 fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> Vec<Change> {
     let Some(me) = log_owner(log.member()).filter(|me| central_here && referee_of(log) == Some(*me)).map(str::to_string) else {
         return Vec::new();
     };
     if !refereed_by(log, &me) {
         return Vec::new();
+    }
+    let mut out = Vec::new();
+    if took_over(log, Some(&me)).is_some_and(|t| since(t).is_none() && t.stamp.ms <= log.limit(now)) {
+        out.push(log.set(now, REFEREE, &me, "since", json!(now)));
     }
     let homes = teammate_homes(log, Some(&me));
     let waiting = waiting(log, &homes);
@@ -349,7 +383,7 @@ fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> V
         .map(|(id, claims)| (id.to_string(), claims.into_iter().map(String::from).collect()))
         .collect();
     if open.is_empty() {
-        return Vec::new();
+        return out;
     }
     let listed = |log: &Log| team_in(log).teammates.into_iter().map(|t| t.id).collect::<BTreeSet<String>>();
     let (now_listed, then_listed) = (listed(log), listed(before));
@@ -370,7 +404,6 @@ fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> V
         .into_iter()
         .filter_map(|(id, (_, v))| Some((id.to_string(), team_value(TEAMMATE, "workspace", v)?)))
         .collect();
-    let mut out = Vec::new();
     for (id, host) in confirmed {
         out.extend(home_changes(log, now, &id, &host, 1, workspaces.get(&id).cloned()));
     }
@@ -860,7 +893,7 @@ fn access_on(log: &Log, id: &str, host: Option<&str>, referee: Option<&str>) -> 
 pub(crate) fn take_narrowed(t: &mut Teammate, kept: &mut crate::team::Kept, log: &Teammate, stamps: &crate::team::Stamps) -> Result<bool> {
     let [here, was, theirs] = [&*t, &kept.row, log].map(|t| access_of(t, t.project_ids.clone()).into_iter().map(|(f, v)| (f.to_string(), v)).collect::<Record>());
     let (narrower, mut row, mut base) = (narrower_access(&here, &theirs), json!(t), json!(kept.row));
-    let waits = matches!(log.home_wait, Some(moonlet_proto::types::HomeWait::Choose { .. }));
+    let waits = matches!(log.home_wait, Some(HomeWait::Choose { .. }));
     for (f, stamp) in stamps.iter().filter(|(f, _)| *f != "paused_at" || log.paused) {
         let paused = json!(true);
         let (at, n) = match f.as_str() {
@@ -1084,8 +1117,8 @@ pub struct TeammateOnLog {
     /// one, and none confirmed, waits for the user's choice.
     pub claims: Vec<String>,
     /// Its last home, when it waits for the user's choice of one
-    /// ([`waiting`]), and whether that host has not heard of it yet.
-    pub waits: Option<(String, bool)>,
+    /// ([`waiting`]), and what it waits for.
+    pub waits: Option<(String, HomeWait)>,
     pub access: AccessOnLog,
     /// Its routines, oldest first.
     pub routines: Vec<RoutineOnLog>,
@@ -1139,7 +1172,9 @@ fn team_in(log: &Log) -> TeamOnLog {
     let mut access = permission_records(log, TEAMMATE_ACCESS);
     let waiting = waiting(log, &homes);
     let heard = log.records_where(WORKER, |c| log_owner(&c.stamp.member) == Some(&c.id));
-    let since = took_over(log, referee).and_then(set_to).map(|(_, v)| v);
+    let since = took_over(log, referee).and_then(since);
+    let (by, at) = referee.map_or(("", 0), |r| asked_by(log, r));
+    let by = names_in(log).remove(by);
     let pauses = latest_pauses(log);
     let mut stamps = team_stamps(log);
     let workspaces = teammate_workspaces(log, referee);
@@ -1181,7 +1216,10 @@ fn team_in(log: &Log) -> TeamOnLog {
             home: homes.get(id).map(|(h, _)| h.clone()),
             home_epoch: homes.get(id).map_or(0, |(_, e)| *e),
             claims: claims.get(id.as_str()).map(|c| c.iter().map(|m| m.to_string()).collect()).unwrap_or_default(),
-            waits: last.map(|h| (h.to_string(), since.is_none_or(|s| last != referee && heard.get(h).and_then(|r| r.get(HEARD)) != Some(s)))),
+            waits: last.map(|h| {
+                let unheard = since.is_none_or(|s| last != referee && heard.get(h).and_then(|r| r.get(HEARD)) != Some(s));
+                (h.to_string(), HomeWait::Choose { unheard, by: by.clone(), at })
+            }),
             access: AccessOnLog {
                 mode: text(TEAMMATE_ACCESS, a, "mode"),
                 chat_mode: text(TEAMMATE_ACCESS, a, "chat_mode"),
@@ -1529,7 +1567,7 @@ impl SessionManager {
     /// for each taking over, while a teammate waits for its home (X127).
     pub(super) fn say_heard(&self) -> Result<()> {
         self.change_team(|now_log, log, me| {
-            let since = took_over(now_log, permission_gate(now_log).map(|(_, r)| r)).and_then(set_to).map(|(_, v)| v.clone());
+            let since = took_over(now_log, permission_gate(now_log).map(|(_, r)| r)).and_then(since).cloned();
             let said = now_log.records_where(WORKER, |c| log_owner(&c.stamp.member) == Some(me)).remove(me).and_then(|mut r| r.remove(HEARD));
             Ok(since.filter(|s| said.as_ref() != Some(s)).map(|s| log.set(now_ms(), WORKER, me, HEARD, s)).into_iter().collect())
         })
@@ -1562,32 +1600,46 @@ impl SessionManager {
         let Some(a) = guard.as_mut() else {
             return false;
         };
-        let former = match &account {
-            None if !here => a.log.account().or(a.log.former_account()).map(String::from),
-            _ => None,
-        };
+        let before = a.log.former_account().or(a.log.account()).map(String::from);
+        let former = before.clone().filter(|_| account.is_none() && !here);
         let changed = a.log.account() != account.as_deref();
         if !changed && a.log.former_account() == former.as_deref() {
             return false;
         }
-        let mut log = a.log.clone();
-        // What the central host before took over, or passed, is not asked
-        // of the next: it may have been withdrawn since.
-        if let Some(before) = a.log.account() {
-            let open = |r: &&ChangeRef| a.log.get(&r.member, r.seq).is_some_and(|c| !taken_over(&a.log, c, before));
-            log.set_asks(a.log.asks().iter().filter(open).cloned().collect());
-        }
-        let again = log.set_account(now_ms, account);
-        if let Some((mine, theirs)) = clocks {
-            // Named again, it put the moves left right before.
-            log.put_moves_right(if again { theirs } else { mine }, theirs);
-        }
-        log.set_former_account(former);
+        let named = |former| {
+            let mut log = a.log.clone();
+            // What the central host before took over, or passed, is not asked
+            // of the next: it may have been withdrawn since.
+            if let Some(before) = a.log.account() {
+                let open = |r: &&ChangeRef| a.log.get(&r.member, r.seq).is_some_and(|c| !taken_over(&a.log, c, before));
+                log.set_asks(a.log.asks().iter().filter(open).cloned().collect());
+            }
+            let again = log.set_account(now_ms, account.clone());
+            // Once for each name: one saved only at the next word put the
+            // move right before.
+            if let Some((mine, theirs)) = clocks.filter(|_| changed) {
+                // Named again, it put the moves left right before.
+                log.put_moves_right(if again { theirs } else { mine }, theirs);
+            }
+            log.set_former_account(former);
+            log
+        };
+        let mut log = named(former);
+        // Another host, or this one, took the place of the one before (X127):
+        // one save writes that and the new name, so a stop leaves both or none.
+        let new = account.as_deref().or(log_owner(a.log.member()).filter(|_| here));
+        let replaced = before.as_deref().zip(new).filter(|(old, new)| old != new);
+        let mut record: Vec<Change> = replaced.map(|(old, new)| log.set(now_ms, REFEREE, old, REPLACED_BY, json!(new))).into_iter().collect();
         if let Err(e) = write_private(&a.path, &log) {
             tracing::warn!("cannot save the account's name: {e:#}");
+            // Made at the new central host's next word instead.
+            (log, record) = (named(before), Vec::new());
         }
         a.log = log;
         drop(guard);
+        if !record.is_empty() {
+            self.account_changed(record);
+        }
         // Named, its word counts from now on, and the one before's no more.
         if changed && self.central_account().is_some() {
             self.sync_team();
@@ -2859,10 +2911,14 @@ impl SessionManager {
     /// host, and a project's approval and copied files only from the
     /// central host and the member reading them. No teammate's home or access
     /// carries over (X127), but under a former worker id of this host's.
-    /// `previous` is the central
-    /// host whose word counted here until now; without one, or when it
-    /// never refereed them, every member's did.
+    /// `previous` is the central host whose word counted here until now, or
+    /// else the one whose place this host took since its last record, cut
+    /// short by a stop; without one, or when it never refereed them, every
+    /// member's did.
     pub fn referee_permissions(&self, previous: Option<&str>) {
+        if self.central_here() {
+            self.set_central_account(None);
+        }
         let changes = {
             let mut account = self.account.lock().unwrap();
             let Some(a) = account.as_mut() else { return };
@@ -2879,8 +2935,11 @@ impl SessionManager {
                 .filter_map(|n| log_owner(n))
                 .find(|w| *w != me && refereed_by(&a.log, w))
                 .map(String::from);
+            let own = a.log.changes_of(REFEREE).filter(|c| c.stamp.member == a.log.member()).filter(|c| c.id == me || set_to(c) == Some((REPLACED_BY, &json!(me))));
+            let cut_short = own.max_by_key(|c| c.seq).map(|c| c.id.as_str()).filter(|id| *id != me);
+            let previous = previous.or(cut_short).map(String::from);
             let renamed = former.filter(|_| previous.is_none());
-            let previous = previous.map(String::from).or(renamed.clone());
+            let previous = previous.or(renamed.clone());
             let again = previous.as_deref().is_some_and(|p| p != me);
             if !self.central_here() || (refereed_by(&a.log, &me) && !again) {
                 return;

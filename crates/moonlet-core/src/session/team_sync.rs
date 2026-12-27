@@ -416,10 +416,10 @@ impl SessionManager {
             return None;
         }
         let me = self.own_log().and_then(|(name, _)| crate::account::log_owner(&name).map(String::from));
-        Some(match (&t.home, t.home_wait) {
+        Some(match (&t.home, &t.home_wait) {
             (Some(h), Some(HomeWait::Away { since, asleep })) if Some(h) != me.as_ref() => {
-                let how = if asleep { "asleep" } else { "offline" };
-                format!("{it} runs on {}, {how} since {}", t.home_name.as_deref().unwrap_or(h), crate::team::clock(since))
+                let how = if *asleep { "asleep" } else { "offline" };
+                format!("{it} runs on {}, {how} since {}", t.home_name.as_deref().unwrap_or(h), crate::team::clock(*since))
             }
             (Some(h), _) if Some(h) != me.as_ref() => format!("{it} runs on {}", t.home_name.as_deref().unwrap_or(h)),
             (Some(_), Some(HomeWait::Confirm)) => format!("{it} waits for your confirmation on this Mac"),
@@ -1583,12 +1583,13 @@ mod tests {
     /// What host `m` lists of teammate `id`: its home, that home's number,
     /// what it waits for, and whether it runs there.
     fn listed(m: &SessionManager, id: &str) -> Option<(Option<String>, u64, Option<HomeWait>, bool)> {
-        m.list_team().into_iter().find(|t| t.id == id).map(|t| (t.home, t.home_epoch, t.home_wait, t.runs_here))
+        let wait = |w| if let HomeWait::Choose { unheard, .. } = w { HomeWait::Choose { unheard, by: None, at: 0 } } else { w };
+        m.list_team().into_iter().find(|t| t.id == id).map(|t| (t.home, t.home_epoch, t.home_wait.map(wait), t.runs_here))
     }
 
     /// What [`listed`] gives of one that waits for the user's choice of a home.
     fn waits(unheard: bool) -> Option<(Option<String>, u64, Option<HomeWait>, bool)> {
-        Some((None, 0, Some(HomeWait::Choose { unheard }), false))
+        Some((None, 0, Some(HomeWait::Choose { unheard, by: None, at: 0 }), false))
     }
 
     /// X127: a member that takes over as the central host counts no home from
@@ -1822,7 +1823,7 @@ mod tests {
             }
             let t = solo.list_team().remove(0);
             assert_eq!((t.home_wait, t.runs_here), (None, true), "team sync on: {on}");
-            assert_eq!(studio.list_team().first().map(|t| (t.home.clone(), t.home_epoch, t.home_wait)), on.then(|| (Some("solo".to_string()), 1, None)));
+            assert_eq!(studio.list_team().first().map(|t| (t.home.clone(), t.home_epoch, t.home_wait.clone())), on.then(|| (Some("solo".to_string()), 1, None)));
         }
     }
 
@@ -1841,6 +1842,229 @@ mod tests {
             assert_eq!(listed(m, &mira.id).map(|(home, n, wait, _)| (home, n, wait)), Some((Some("book".into()), 1, None)));
         }
         assert_eq!((runs(&h, &mira.id), h.book.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap()), (vec!["book"], chat));
+    }
+
+    /// Every record in `m`'s log of who the central host is.
+    fn terms(m: &SessionManager) -> usize {
+        m.account_changes_for(&Default::default()).iter().filter(|c| c.kind == "referee").count()
+    }
+
+    /// The user gives `id` a home on air under central host `new`, takes its
+    /// connector away there and confirms it on air. mini hears nothing.
+    fn given_to_air_under(h: &Hosts, new: &SessionManager, name: &str, id: &str) {
+        let others: Vec<&SessionManager> = [&*h.book, &*h.air].into_iter().filter(|m| !std::ptr::eq(*m, new)).collect();
+        joined(new, name, &others);
+        new.set_team_sync(&ws(&h.book), true).unwrap();
+        joined(new, name, &others);
+        new.move_teammate_home(id, "air", 0).unwrap();
+        joined(new, name, &others);
+        confirm(&h.air, id, listed(&h.air, id).unwrap().1).unwrap();
+        h.air.update_teammate(TeamUpdate { id: id.into(), connectors: Some(vec![]), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        joined(new, name, &others);
+        assert_eq!(runs_on(&[&h.book, &h.air], id), 1);
+    }
+
+    /// On how many of `hosts` teammate `id` runs.
+    fn runs_on(hosts: &[&SessionManager], id: &str) -> usize {
+        hosts.iter().filter(|m| m.list_team().iter().any(|t| t.id == id && m.runs_here(t).is_ok())).count()
+    }
+
+    /// X127: the Macs go back to a central host that never heard that another
+    /// took its place, a member of its account or a host new to it: no home it
+    /// gave before counts, on any host, also before it has heard, and access
+    /// taken away meanwhile stays away. The user gives the home once, and it
+    /// stays given.
+    #[tokio::test]
+    async fn a_central_host_that_never_heard_it_was_replaced_asks_for_every_home_as_the_macs_come_back() {
+        for name in ["air", "studio"] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            let (_home, studio, _) = host("studio").await;
+            studio.set_central_here(true);
+            studio.referee_permissions(None);
+            studio.name_member("Studio");
+            if name == "air" {
+                takes_over(&h.air, "mini");
+            }
+            given_to_air_under(&h, if name == "air" { &h.air } else { &studio }, name, &mira.id);
+
+            // On book, linked again, before mini has read a thing.
+            h.book.set_central_account(None);
+            h.book.set_central_account(Some("mini".into()));
+            assert_eq!((listed(&h.book, &mira.id), h.book.list_team()[0].connectors.len()), (waits(true), 0), "{name}, before mini heard");
+
+            joined(&h.mini, "mini", &[&h.book, &h.air]);
+            let took = h.all().map(|m| match m.list_team().remove(0).home_wait {
+                Some(HomeWait::Choose { by, at, .. }) => (by, now_ms().abs_diff(at) < 60_000),
+                wait => panic!("{wait:?}"),
+            });
+            assert_eq!(took, [(); 3].map(|_| (Some(if name == "air" { "Air" } else { "Studio" }.to_string()), true)), "{name}");
+            for m in h.all() {
+                assert_eq!((listed(m, &mira.id).map(|(home, _, wait, runs)| (home, matches!(wait, Some(HomeWait::Choose { .. })), runs)), m.list_team()[0].connectors.len()), (Some((None, true, false)), 0), "{name}");
+            }
+            h.mini.move_teammate_home(&mira.id, "book", 0).unwrap();
+            h.sync();
+            confirm(&h.book, &mira.id, listed(&h.book, &mira.id).unwrap().1).unwrap();
+            h.sync();
+            assert_eq!((runs(&h, &mira.id), h.book.list_team()[0].connectors.len()), (vec!["book"], 0), "{name}, given again");
+        }
+    }
+
+    /// X127: the same as a Mac starts again before it hears from anyone: what
+    /// its log says is enough for its teammates to wait.
+    #[tokio::test]
+    async fn a_host_that_starts_again_knows_that_its_central_host_was_replaced() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        takes_over(&h.air, "mini");
+        given_to_air_under(&h, &h.air, "air", &mira.id);
+        h.book.set_central_account(None);
+        h.book.set_central_account(Some("mini".into()));
+        h.mini.apply_account(h.book.account_changes_for(&h.mini.account_version()));
+        for (n, name) in [(0, "mini"), (1, "book")] {
+            let again = reopen(h._homes[n].path(), name);
+            again.set_central_here(n == 0);
+            again.sync_team();
+            let t = again.list_team().remove(0);
+            assert!((matches!(t.home_wait, Some(HomeWait::Choose { .. })), t.runs_here) == (true, false), "{name}: {t:?}");
+        }
+    }
+
+    /// X127: a Mac that stopped after its link named another central host and
+    /// before it wrote that down writes it as that host names itself, or, as
+    /// the central host itself, at its next start.
+    #[tokio::test]
+    async fn a_change_of_central_host_cut_short_by_a_stop_is_written_at_the_next_start() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let (_home, studio, _) = host("studio").await;
+        studio.set_central_here(true);
+        studio.referee_permissions(None);
+        // book's link names studio, its account.json still mini.
+        let book = reopen(h._homes[1].path(), "book");
+        book.set_central_here(false);
+        studio.apply_account(book.account_changes_for(&studio.account_version()));
+        book.set_central_account(Some("studio".into()));
+        book.set_central_account(None);
+        book.set_central_account(Some("mini".into()));
+        assert_eq!(listed(&book, &mira.id), waits(true));
+
+        // book links to studio while its account cannot be saved: the next
+        // word of studio writes it.
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        let (file, aside) = (h._homes[1].path().join("account.json"), h._homes[1].path().join("aside"));
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        h.book.set_central_account(None);
+        h.book.set_central_account(Some("studio".into()));
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        h.book.set_central_account(Some("studio".into()));
+        h.book.set_central_account(None);
+        h.book.set_central_account(Some("mini".into()));
+        assert_eq!(listed(&h.book, &mira.id), waits(true));
+
+        // air's link names no central host any more: stopped before, and
+        // after, its account.json let go of mini.
+        for let_go in [false, true] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            // It was a central host of its own once.
+            written_by_itself(&h.air, "referee", "air", "since", serde_json::json!(1));
+            h.air.set_central_here(true);
+            if let_go {
+                h.air.set_central_account(None);
+            }
+            let air = reopen(h._homes[2].path(), "air");
+            air.set_central_here(true);
+            air.referee_permissions(None);
+            assert_eq!((listed(&air, &mira.id), air.central_account()), (waits(true), None), "let go: {let_go}");
+            joined(&h.mini, "mini", &[&h.book, &air]);
+            assert!(matches!(listed(&h.book, &mira.id), Some((None, 0, Some(HomeWait::Choose { .. }), false))), "let go: {let_go}");
+        }
+    }
+
+    /// X127: a member that writes that the central host was replaced makes
+    /// the teammates with a home wait. It gives no home and changes no
+    /// access, and a term it writes for the central host lifts no wait: only
+    /// the central host's own does.
+    #[tokio::test]
+    async fn a_member_that_says_the_central_host_was_replaced_makes_teammates_wait_and_no_more() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        written_by_itself(&h.air, "referee", "mini", "replaced_by", serde_json::json!("air"));
+        written_by_itself(&h.air, "referee", "mini", "since", serde_json::json!(now_ms() + 5));
+        written_by_itself(&h.air, "teammate_home", &mira.id, "host", serde_json::json!("air"));
+        written_by_itself(&h.air, "teammate_home", &mira.id, "epoch", serde_json::json!(5));
+        // Read by book before the central host has it.
+        h.book.apply_account(h.air.account_changes_for(&h.book.account_version()));
+        assert_eq!((listed(&h.book, &mira.id).unwrap().3, matches!(h.book.list_team()[0].home_wait, Some(HomeWait::Choose { .. }))), (false, true));
+        h.sync();
+        for m in h.all() {
+            assert_eq!(listed(m, &mira.id).map(|(home, n, wait, runs)| (home, n, matches!(wait, Some(HomeWait::Choose { .. })), runs)), Some((None, 0, true, false)));
+        }
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.connectors, t.all_projects, t.max_sessions, t.spend_per_day), (vec!["linear".to_string()], true, Some(4), Some(20.0)));
+    }
+
+    /// X127: a record that the central host was replaced counts no more once
+    /// it started a new term: the homes given then stay, on every host and
+    /// after a restart, and nothing more is written while nothing changes,
+    /// however often the Macs go back and forth.
+    #[tokio::test]
+    async fn homes_given_again_stay_given_however_often_the_macs_went_back_and_forth() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        takes_over(&h.air, "mini");
+        given_to_air_under(&h, &h.air, "air", &mira.id);
+        joined(&h.mini, "mini", &[&h.book, &h.air]);
+        takes_over(&h.book, "mini");
+        joined(&h.book, "book", &[&h.air]);
+        joined(&h.mini, "mini", &[&h.book, &h.air]);
+        assert_eq!(runs(&h, &mira.id), Vec::<&str>::new());
+        h.mini.move_teammate_home(&mira.id, "air", 0).unwrap();
+        h.sync();
+        confirm(&h.air, &mira.id, listed(&h.air, &mira.id).unwrap().1).unwrap();
+        h.sync();
+        // One more record, from a clock almost a day ahead: asked once more.
+        let (name, count) = h.book.own_log().unwrap();
+        let ahead = moonlet_proto::types::Stamp { ms: now_ms() + 23 * 3_600_000, n: 0, member: name };
+        h.book.apply_account(vec![Change { stamp: ahead, seq: count + 1, kind: "referee".into(), id: "mini".into(), op: moonlet_proto::types::ChangeOp::Set { field: "replaced_by".into(), value: serde_json::json!("book") } }]);
+        h.sync();
+        assert_eq!(runs(&h, &mira.id), Vec::<&str>::new());
+        h.mini.move_teammate_home(&mira.id, "air", 0).unwrap();
+        h.sync();
+        confirm(&h.air, &mira.id, listed(&h.air, &mira.id).unwrap().1).unwrap();
+        h.sync();
+        let wrote = h.all().map(|m| terms(m));
+        h.sync();
+        h.sync();
+        assert_eq!((h.all().map(|m| terms(m)), runs(&h, &mira.id)), (wrote, vec!["air"]));
+        for (n, name) in ["mini", "book", "air"].into_iter().enumerate() {
+            let again = reopen(h._homes[n].path(), name);
+            again.set_central_here(n == 0);
+            again.sync_team();
+            assert_eq!(again.list_team()[0].home.as_deref(), Some("air"), "{name}");
+        }
+    }
+
+    /// X127: the first link of a Mac that ran alone asks for nothing on
+    /// either side, though it wrote later than the central host that it is
+    /// one, and though its own account once changed its central host.
+    #[tokio::test]
+    async fn the_first_link_of_a_mac_with_an_account_of_its_own_makes_no_teammate_wait() {
+        for changed in [false, true] {
+            let (h, mira, chat, _chats) = running_on_book().await;
+            let (_a, solo, _) = host("solo").await;
+            solo.set_central_here(true);
+            solo.referee_permissions(None);
+            let (_b, old, _) = host("old").await;
+            if changed {
+                old.set_central_here(true);
+                old.referee_permissions(None);
+                joined(&old, "old", &[&solo]);
+                takes_over(&solo, "old");
+            }
+            joined(&h.mini, "mini", &[&h.book, &h.air, &solo]);
+            for m in h.all().into_iter().chain([&solo]) {
+                assert_eq!(listed(m, &mira.id).map(|(home, n, wait, _)| (home, n, wait)), Some((Some("book".into()), 1, None)), "changed: {changed}");
+            }
+            assert_eq!((runs(&h, &mira.id), h.book.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap()), (vec!["book"], chat));
+        }
     }
 
     /// X127: a teammate's access never set counts as at a hire once its home
@@ -2261,11 +2485,16 @@ mod tests {
         }
     }
 
-    /// Host `n` as it is after its daemon started again.
-    fn again(h: &Hosts, n: usize, name: &str) -> Arc<SessionManager> {
-        let dir = h._homes[n].path();
+    /// The host kept in `dir` as its daemon starts again, not linked yet.
+    fn reopen(dir: &Path, name: &str) -> Arc<SessionManager> {
         let m = SessionManager::load(dir.join("state.json"), dir.join("worktrees"), TerminalManager::new(dir.join("t.sock"), Default::default()));
         m.attach_account(dir.join("account.json"), name).unwrap();
+        m
+    }
+
+    /// Host `n` as it is after its daemon started again.
+    fn again(h: &Hosts, n: usize, name: &str) -> Arc<SessionManager> {
+        let m = reopen(h._homes[n].path(), name);
         m.set_central_account(Some("mini".into()));
         m.sync_team();
         m

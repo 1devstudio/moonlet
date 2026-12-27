@@ -895,7 +895,7 @@ impl Team {
             t.chat = t.chat.filter(|_| !left.contains(&t.id));
             let Some(log) = from_log.iter().find(|l| l.id == t.id) else { continue };
             if homes.get(&t.id) == Some(&HomeAt::Choose) {
-                (t.home, t.home_name, t.home_wait) = (None, log.home_name.clone(), log.home_wait);
+                (t.home, t.home_name, t.home_wait) = (None, log.home_name.clone(), log.home_wait.clone());
             }
             let (Some(stamps), Some(kept)) = (stamps.remove(&t.id), saved.kept.get_mut(&t.id)) else { continue };
             if crate::session::take_narrowed(t, kept, log, &stamps)? {
@@ -1053,7 +1053,7 @@ fn lists(saved: &Saved, synced: &std::collections::BTreeSet<String>, untaken: &s
 /// the user's confirmation on this Mac, in `confirmed`, of a number above 1.
 fn waits_for(confirmed: &std::collections::BTreeMap<String, u64>, homes: &Homes, t: &Teammate) -> Option<(HomeWait, u64)> {
     let number = match homes.get(&t.id) {
-        Some(HomeAt::Choose) => return t.home_wait.map(|w| (w, 0)),
+        Some(HomeAt::Choose) => return t.home_wait.clone().map(|w| (w, 0)),
         Some(HomeAt::Here(n)) => *n,
         None if t.home_wait == Some(HomeWait::Confirm) => t.home_epoch,
         _ => return None,
@@ -1175,7 +1175,7 @@ pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::
         memory_set_aside: false,
         home_wait: match () {
             _ if t.home.is_some() => None,
-            _ if t.waits.is_some() => t.waits.as_ref().map(|(_, unheard)| HomeWait::Choose { unheard: *unheard }),
+            _ if t.waits.is_some() => t.waits.as_ref().map(|(_, wait)| wait.clone()),
             _ if t.claims.len() > 1 => Some(moonlet_proto::types::HomeWait::Claims),
             _ => Some(moonlet_proto::types::HomeWait::Central),
         },

@@ -331,7 +331,7 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
     assert_eq!(moved.note.as_deref(), Some("Alex's MacBook Pro is offline: it may still run Mira until it next links."));
 
     let t = listed_when(&air, &mira.id, "the move on the Air", |t| t.home.as_deref() == Some(AIR)).await;
-    assert_eq!((t.home_wait, t.runs_here, t.write_dirs.len()), (Some(moonlet_proto::types::HomeWait::Confirm), false, 0));
+    assert_eq!((t.home_wait.clone(), t.runs_here, t.write_dirs.len()), (Some(moonlet_proto::types::HomeWait::Confirm), false, 0));
     let shown = t.home_access();
     let e = air.try_call("team.chat", json!({ "id": mira.id })).await.unwrap_err();
     assert!(e.contains("Mira waits for your confirmation on this Mac"), "{e}");
