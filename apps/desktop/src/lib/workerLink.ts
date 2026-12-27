@@ -163,6 +163,14 @@ export function pickCentral(current: string | null, picked: string): string | nu
   return current === picked ? null : picked;
 }
 
+/** What to know before moving this Mac to another central host: said only
+ * while a host other than the one it has can be made it. */
+export function otherCentralHint(hosts: HostInfo[], link: LinkInfo | null): string | null {
+  const name = link?.central?.name;
+  if (!name || !hosts.some((h) => h.kind === "tailnet" && h.id !== name)) return null;
+  return "Before you make another Mac the central host: one that is new to this account does not take over everything yet, such as pages removed from every Mac. Remove those again there. Choose a Mac that is already linked if you can.";
+}
+
 /** A host row's central host button names what clicking it does, so it never
  * reads as a label: make this host the central host, or clear it. */
 export function centralHostButton(central: string | null, host: string): { label: string; title: string } {
