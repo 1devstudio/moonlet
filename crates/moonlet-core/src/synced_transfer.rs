@@ -3939,27 +3939,88 @@ mod tests {
         }
     }
 
-    /// A delete made elsewhere while a page is held back: once cut, the
-    /// local text is kept as a copy set aside, never only removed.
+    /// `team/big.md` agreed as `v1`, grown past the limit on lap and held
+    /// back while mini deletes it (`incoming` none) or writes `incoming`;
+    /// lap has had that round, then cuts its page to `cut`, and the change
+    /// goes round.
+    fn cut_after_a_change_elsewhere(len: usize, incoming: Option<&str>, cut: &str) -> (Central, Host, Host) {
+        let (mut c, mut lap, mut mini) = agreed_from_a_member();
+        let big = "b".repeat(len);
+        lap.write("team/big.md", &big);
+        lap.round(&mut c, T0 + 2).unwrap();
+        match incoming {
+            Some(text) => mini.write("team/big.md", text),
+            None => std::fs::remove_file(mini.shared().join("wiki/team/big.md")).unwrap(),
+        }
+        mini.round(&mut c, T0 + 3).unwrap();
+        lap.round(&mut c, T0 + 4).unwrap();
+        assert!(holds(lap.page("team/big.md"), &big), "{len} bytes: the big page did not stay");
+        lap.write("team/big.md", cut);
+        lap.round(&mut c, T0 + 5).unwrap();
+        mini.round(&mut c, T0 + 6).unwrap();
+        lap.round(&mut c, T0 + 7).unwrap();
+        c.own_round(T0 + 8);
+        (c, lap, mini)
+    }
+
+    fn copies_set_aside(c: &Central) -> Vec<String> {
+        c.head.files.keys().filter(|path| path.starts_with("conflicts/")).cloned().collect()
+    }
+
+    /// `team/big.md` on lap, mini and the central host.
+    fn big_everywhere(c: &Central, lap: &Host, mini: &Host) -> [Option<String>; 3] {
+        [lap.page("team/big.md"), mini.page("team/big.md"), c.page("team/big.md")]
+    }
+
+    /// The cut is an edit later than the delete, which it beats.
     #[test]
-    fn a_delete_that_arrives_while_a_page_is_held_back_sets_its_text_aside() {
+    fn a_page_cut_after_a_delete_elsewhere_comes_back_with_its_text() {
         for len in [JUST_OVER, FAR_OVER] {
-            let (mut c, mut lap, mut mini) = agreed_from_a_member();
-            let big = "b".repeat(len);
-            lap.write("team/big.md", &big);
-            lap.round(&mut c, T0 + 2).unwrap();
-            std::fs::remove_file(mini.shared().join("wiki/team/big.md")).unwrap();
-            mini.round(&mut c, T0 + 3).unwrap();
-            lap.round(&mut c, T0 + 4).unwrap();
-            assert!(holds(lap.page("team/big.md"), &big), "{len} bytes: the big page was removed");
-            lap.write("team/big.md", "cut\n");
-            lap.round(&mut c, T0 + 5).unwrap();
-            mini.round(&mut c, T0 + 6).unwrap();
-            lap.round(&mut c, T0 + 7).unwrap();
-            let copies: Vec<&String> = c.head.files.iter().filter(|(_, v)| v.of.as_ref().is_some_and(|a| a.page == "team/big.md")).map(|(path, _)| path).collect();
-            assert_eq!(copies.len(), 1, "{len} bytes: {:?}", c.head.files.keys());
-            assert_eq!(lap.page(copies[0]).as_deref(), Some("cut\n"), "{len} bytes");
-            assert_eq!(mini.page(copies[0]).as_deref(), Some("cut\n"), "{len} bytes");
+            let (c, lap, mini) = cut_after_a_change_elsewhere(len, None, "cut\n");
+            assert_eq!(big_everywhere(&c, &lap, &mini), [(); 3].map(|()| Some("cut\n".to_string())), "{len} bytes");
+            assert!(copies_set_aside(&c).is_empty(), "{len} bytes: {:?}", copies_set_aside(&c));
+        }
+    }
+
+    /// Cut back to the text last agreed, the page has no change of its own:
+    /// the delete that waited applies.
+    #[test]
+    fn a_page_cut_to_the_agreed_text_takes_the_delete_that_waited() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (c, lap, mini) = cut_after_a_change_elsewhere(len, None, "v1\n");
+            assert_eq!(big_everywhere(&c, &lap, &mini), [None, None, None], "{len} bytes");
+            assert!(copies_set_aside(&c).is_empty(), "{len} bytes: {:?}", copies_set_aside(&c));
+        }
+    }
+
+    /// Both sides changed the agreed text: the later change, the cut, is
+    /// the page and the other is set aside.
+    #[test]
+    fn a_page_cut_after_an_edit_elsewhere_is_a_conflict_of_the_two() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (c, lap, mini) = cut_after_a_change_elsewhere(len, Some("v2 from mini\n"), "cut\n");
+            let copies = copies_set_aside(&c);
+            assert_eq!(copies.len(), 1, "{len} bytes: {copies:?}");
+            assert_eq!(big_everywhere(&c, &lap, &mini), [(); 3].map(|()| Some(marked(&copies[0], "cut\n"))), "{len} bytes");
+            assert_eq!([lap.page(&copies[0]), mini.page(&copies[0]), c.page(&copies[0])], [(); 3].map(|()| Some("v2 from mini\n".to_string())), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn a_page_cut_to_the_text_written_elsewhere_is_no_conflict() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (c, lap, mini) = cut_after_a_change_elsewhere(len, Some("v2 from mini\n"), "v2 from mini\n");
+            assert_eq!(big_everywhere(&c, &lap, &mini), [(); 3].map(|()| Some("v2 from mini\n".to_string())), "{len} bytes");
+            assert!(copies_set_aside(&c).is_empty(), "{len} bytes: {:?}", copies_set_aside(&c));
+        }
+    }
+
+    #[test]
+    fn a_page_cut_to_the_agreed_text_takes_the_edit_that_waited() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (c, lap, mini) = cut_after_a_change_elsewhere(len, Some("v2 from mini\n"), "v1\n");
+            assert_eq!(big_everywhere(&c, &lap, &mini), [(); 3].map(|()| Some("v2 from mini\n".to_string())), "{len} bytes");
+            assert!(copies_set_aside(&c).is_empty(), "{len} bytes: {:?}", copies_set_aside(&c));
         }
     }
 
