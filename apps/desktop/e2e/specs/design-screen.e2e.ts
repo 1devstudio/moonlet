@@ -229,7 +229,12 @@ describe("A design's screen", () => {
     const gone = agentOf();
     rpc(w, "terminal.kill", { id: gone, remove: true });
     await browser.waitUntil(() => ![null, gone].includes(agentOf()), { timeoutMsg: "no new agent started as its chat opened" });
-    await expect(chat().$(sel.text("The brief went with the design system's README.md and the design rules."))).toBeDisplayed();
+    // Looked up anew each time: the new agent's chat replaces the one shown, so
+    // a note found in the old one is never displayed again.
+    const note = sel.text("The brief went with the design system's README.md and the design rules.");
+    await browser.waitUntil(() => chat().$(note).isDisplayed(), { timeoutMsg: "the new agent's chat does not show the brief's note" });
+    // Its brief alone, not what went with it.
+    await browser.waitUntil(() => chat().$(sel.text(BRIEF)).isDisplayed(), { timeoutMsg: "the new agent's chat does not show the brief alone" });
     // It works on its first message, as a new design's agent does.
     await expect(bar()).toHaveAttribute("data-tone", "orange");
     await bar().$(sel.button("Stop")).click();

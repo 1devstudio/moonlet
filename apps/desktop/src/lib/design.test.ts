@@ -242,6 +242,19 @@ describe("the design's chat (X65)", () => {
     expect(briefShown("anything", "", true)).toBeNull();
   });
 
+  it("shows the brief alone too when the agent starts on pages already written", () => {
+    const rest = ": its pages are written already. Read them, then wait for what the user asks. Its brief was: A left nav and a Git section\n\n---\nThis is the design \"Settings page\" in this folder. Its README.md:\n\n# moonlet desktop";
+    // A copy of a project's design, and a session's design moved here.
+    expect(briefShown(`This design starts as a copy of the design "Settings" at docs/design/settings on main of the project web${rest}`, "A left nav and a Git section", true)).toBe("A left nav and a Git section");
+    expect(briefShown(`This design was moved here from a session as the design "Settings page"${rest}`, "A left nav and a Git section", true)).toBe("A left nav and a Git section");
+    // The user's own words before it stay.
+    expect(briefShown(`Mind the colours\n\nThis design${rest}`, "A left nav and a Git section", true)).toBeNull();
+    // As the daemon opens the first message of a design's next agent.
+    const again = "This design's agent starts again: its pages are written already. Read them, then wait for what the user asks. Its brief was: A left nav and a Git section\n\n---\nThis is the design \"Settings page\" in this folder. Its README.md:\n\n# moonlet desktop";
+    expect(briefShown(again, "A left nav and a Git section", true)).toBe("A left nav and a Git section");
+    expect(briefShown(again, "A left nav and a Git section", false)).toBeNull();
+  });
+
   it("keeps a later message that starts with the brief, or a first one not as the daemon sends it, whole", () => {
     const sent = "A left nav and a Git section\n\n---\nThis is the design \"Settings page\" in this folder. Its README.md:\n\n# moonlet desktop";
     expect(briefShown(sent, "A left nav and a Git section", false)).toBeNull();

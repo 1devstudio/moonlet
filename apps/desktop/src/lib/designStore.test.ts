@@ -354,6 +354,32 @@ describe("a Design mode agent's permission mode", () => {
     expect(useStore.getState().toasts.map((t) => t.text)).toEqual(["Settings page's agent did not start: agent: moonlet CLI not found"]);
   });
 
+  it("still starts a design's agent once it is gone, when opening the design found it running", async () => {
+    // The design is listed with its agent 12 before the terminals are: the
+    // screen shows no agent yet, and the daemon gives the one that runs.
+    answers["design.agent.start"] = () => design({ slug: "listed-first", agent: 12 });
+    answers["design.list"] = () => [design({ slug: "listed-first", agent: 12 })];
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "listed-first", agent: 12 }), null);
+    // Agent 12 ends: a new one starts, once.
+    answers["design.agent.start"] = () => design({ slug: "listed-first", agent: 13 });
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "listed-first", agent: 12 }), null);
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "listed-first", agent: 13 }), null);
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(2);
+  });
+
+  it("still starts a new design's agent once it is gone, when the design was listed before its agent", async () => {
+    answers["design.create"] = () => ({ ...design({ slug: "just-made", agent: 12 }), agent_error: null });
+    answers["design.list"] = () => [design({ slug: "just-made", agent: null })];
+    await createDesign("local", "w-1devstudio", { name: "Just made", system: "moonlet-desktop", brief: "A page" });
+    answers["design.agent.start"] = () => design({ slug: "just-made", agent: 12 });
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "just-made", agent: null }), null);
+    // Agent 12 ends: a new one starts. That start was real, so it is the last.
+    answers["design.agent.start"] = () => design({ slug: "just-made", agent: 13 });
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "just-made", agent: 12 }), null);
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "just-made", agent: 13 }), null);
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(2);
+  });
+
   it("says a design's agent is starting until the last of two starts at once is over", async () => {
     const answered: ((v: unknown) => void)[] = [];
     answers["design.agent.start"] = () => new Promise((r) => answered.push(r));

@@ -736,9 +736,13 @@ function agentMode(): string {
   return startWithNow().mode;
 }
 
+/** The agent each design made here started with, by design. */
+const firstAgents = new Map<string, number>();
+
 /** **Create design**: makes the design and starts its agent with the brief (X65). */
 export async function createDesign(host: string, workspace: string, n: { name: string; system: string; brief: string }): Promise<DesignCreated> {
   const created = await rpc<DesignCreated>(host, M.designCreate, { workspace, name: n.name, system: n.system, brief: n.brief, mode: agentMode() });
+  if (created.agent !== null) firstAgents.set(itemKey(host, workspace, created.slug), created.agent);
   await loadDesigns(host, workspace, true).catch(() => {});
   return created;
 }
@@ -786,7 +790,14 @@ export async function openDesignAgent(host: string, workspace: string, design: D
   const key = itemKey(host, workspace, design.slug);
   if (agent !== null || design.owner || opened.has(key)) return;
   opened.add(key);
-  await startDesignAgent(host, workspace, design.slug).catch((e: unknown) => toast(`${design.name}'s agent did not start: ${errorMessage(e)}`, "error"));
+  try {
+    const { agent: got } = await startDesignAgent(host, workspace, design.slug);
+    // It was running already, only not listed yet with its terminal, as while
+    // its design is being made: nothing started, so one starts once it is gone.
+    if (got !== null && (got === design.agent || got === firstAgents.get(key))) opened.delete(key);
+  } catch (e) {
+    toast(`${design.name}'s agent did not start: ${errorMessage(e)}`, "error");
+  }
 }
 
 /** **Create design** in the New design dialog (X65): makes the design, then
