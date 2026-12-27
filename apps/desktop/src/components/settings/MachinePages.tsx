@@ -17,7 +17,7 @@ import { failureShown, olderHosts, olderHostsText, updateAllLabel } from "../../
 import { updateAll, useHostUpdates } from "../../lib/hostUpdateStore";
 import { rowFailure } from "../../lib/hostRestart";
 import { useHostRestarts } from "../../lib/hostRestartStore";
-import { centralHeavyHostId, centralHostButton, centralHostId, clampSlots, heavyHostIds, linkLine, linkRetries, pairThenLink, pickCentral, remoteLinkAction, remoteLinkError, remoteLinkLine, remoteSwitchOn, slotsHint, turnOnNeeds, watchLink, withRunning } from "../../lib/workerLink";
+import { centralHeavyHostId, centralHostButton, centralHostId, clampSlots, heavyHostIds, linkLine, linkRetries, otherCentralHint, pairThenLink, pickCentral, remoteLinkAction, remoteLinkError, remoteLinkLine, remoteSwitchOn, slotsHint, turnOnNeeds, watchLink, withRunning } from "../../lib/workerLink";
 import { changeCentral } from "../../lib/syncStore";
 import { removeMacMessage, type CopiedFiles } from "../../lib/copiedFiles";
 import { Card, PageHeading, Row, Section, Status, Switch, SwitchRow } from "./controls";
@@ -595,7 +595,7 @@ export function HostsPage({ status }: { status: MobileStatus | null }) {
           </Card>
         </Section>
       )}
-      <Section title="Remote hosts">
+      <Section title="Remote hosts" hint={otherCentralHint(remotes, link)}>
         <Card>
           {stale.length > 0 && (
             <div data-setting="update-all-hosts" className="flex items-center gap-3 px-4 py-3">

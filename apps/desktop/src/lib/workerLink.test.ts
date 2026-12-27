@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { centralHeavyHostId, centralHostButton, centralHostId, clampSlots, heavyHostIds, linkLine, linkRetries, pairThenLink, pickCentral, remoteLinkAction, remoteLinkError, remoteLinkLine, remoteSwitchOn, slotsHint, turnOnNeeds, watchLink, withRunning } from "./workerLink";
+import { centralHeavyHostId, centralHostButton, centralHostId, clampSlots, heavyHostIds, linkLine, linkRetries, otherCentralHint, pairThenLink, pickCentral, remoteLinkAction, remoteLinkError, remoteLinkLine, remoteSwitchOn, slotsHint, turnOnNeeds, watchLink, withRunning } from "./workerLink";
 import { DaemonError } from "./daemon";
 import type { HostInfo, LinkInfo, LinkState } from "./protocol";
 
@@ -56,6 +56,19 @@ describe("the central host choice (X41)", () => {
     expect(pickCentral(null, "studio-mini")).toBe("studio-mini");
     expect(pickCentral("studio-mini", "build-box")).toBe("build-box");
     expect(pickCentral("studio-mini", "studio-mini")).toBeNull();
+  });
+
+  it("says what another central host does not take over, only while one can be chosen", () => {
+    const host = (id: string, kind: HostInfo["kind"] = "tailnet") => ({ id, kind }) as HostInfo;
+    const text =
+      "Before you make another Mac the central host: one that is new to this account does not take over everything yet, such as pages removed from every Mac. Remove those again there. Choose a Mac that is already linked if you can.";
+    const linked = info({ kind: "off" }, "studio-mini");
+    expect(otherCentralHint([host("studio-mini"), host("build-box")], linked)).toBe(text);
+    // The central host alone, at whatever address; a host that cannot be one; a first link.
+    expect(otherCentralHint([host("studio-mini")], linked)).toBeNull();
+    expect(otherCentralHint([host("studio-mini"), host("devbox", "ssh")], linked)).toBeNull();
+    expect(otherCentralHint([host("studio-mini"), host("build-box")], info({ kind: "off" }, null))).toBeNull();
+    expect(otherCentralHint([host("build-box")], null)).toBeNull();
   });
 
   it("reads as the action it takes, on every tailnet host's row", () => {

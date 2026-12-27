@@ -444,12 +444,12 @@ impl MemberFolders {
             let out = {
                 let Place { shared, projects, index_dir, index_name, purges, clock, leftovers, .. } = &mut p;
                 let mut member = Member { store: &mut m.store, shared, projects, index_dir, index_name, seen: &mut m.seen };
+                let no_members = BTreeSet::new();
+                let wiki = Folder { kind: "wiki", workspace: &ws_owned, is_file: &is_synced_wiki_path, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
                 match &offer {
-                    Some(o) => take_round(&mut member, o, &fetched, &is_synced_wiki_path, clock, now).map(|(mine, skipped)| (mine, skipped, !o.purged.is_empty())),
+                    Some(o) => take_round(&mut member, o, &fetched, &wiki, clock, now).map(|(mine, skipped)| (mine, skipped, !o.purged.is_empty())),
                     None => {
                         let folder = || crate::sync::make_leftovers_folder(leftovers, &format!("wiki-{ws_owned}"));
-                        let no_members = BTreeSet::new();
-                        let wiki = Folder { kind: "wiki", workspace: &ws_owned, is_file: &is_synced_wiki_path, members: &no_members, purges, live_cap: LIVE_CAP, store_cap: STORE_CAP };
                         adopt_round(&mut member, &fetched, &wiki, clock, now, &folder)
                     }
                 }

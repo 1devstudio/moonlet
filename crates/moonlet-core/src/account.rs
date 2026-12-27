@@ -134,10 +134,34 @@ pub struct LogFile {
     /// central host has named none: its referee until then (X89).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub former_account: Option<String>,
+    /// The central hosts this member had before, oldest first (X89).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_centrals: Vec<FormerCentral>,
     /// This member's own changes, made for its app, that it asks its
     /// central host to make its own (X89, X74).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<ChangeRef>,
+}
+
+/// A central host this member had, as its link moved to another (X89):
+/// what counted from it then counts on here. Kept on this member alone,
+/// never told to another.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FormerCentral {
+    /// Its worker id, the account it named.
+    pub account: String,
+    /// When the link moved (ms), by this member's clock until the next
+    /// central host names its account, then by that one's
+    /// ([`Log::put_moves_right`]).
+    pub at: u64,
+    /// The last number of each log this member held then.
+    pub held: Version,
+}
+
+impl FormerCentral {
+    fn holds(&self, c: &Change) -> bool {
+        self.held.get(&c.stamp.member).is_some_and(|n| c.seq <= *n)
+    }
 }
 
 /// One member's copy of the account state: every change it has seen.
@@ -173,6 +197,8 @@ pub struct Log {
     account: Option<String>,
     /// The account named before it was linked anew ([`LogFile::former_account`]).
     former_account: Option<String>,
+    /// The central hosts it had before ([`LogFile::former_centrals`]).
+    former_centrals: Vec<FormerCentral>,
     /// Its own changes, made for its app, it asks its central host to make
     /// its own ([`LogFile::asks`]).
     asks: Vec<ChangeRef>,
@@ -203,6 +229,7 @@ impl Log {
             former: Vec::new(),
             account: None,
             former_account: None,
+            former_centrals: Vec::new(),
             asks: Vec::new(),
             rev: next_rev(),
         }
@@ -228,6 +255,7 @@ impl Log {
         log.former = file.former;
         log.account = file.account;
         log.former_account = file.former_account;
+        log.former_centrals = file.former_centrals;
         log.asks = file.asks;
         log
     }
@@ -237,9 +265,47 @@ impl Log {
         self.account.as_deref()
     }
 
-    pub fn set_account(&mut self, account: Option<String>) {
+    /// Names the account it shares, or none, at wall time `now_ms`. The one
+    /// that gives way is kept with what this log holds now, until the same
+    /// central host names it again: true when it just did.
+    pub fn set_account(&mut self, now_ms: u64, account: Option<String>) -> bool {
+        let mut again = false;
+        if let Some(before) = self.account.take().filter(|b| account.as_ref() != Some(b)) {
+            // The keys are in order, so each log's last number stays.
+            let held = self.changes.keys().cloned().collect();
+            self.former_centrals.push(FormerCentral { account: before, at: now_ms, held });
+        } else if account.is_some() && self.former_centrals.last().map(|f| &f.account) == account.as_ref() {
+            self.former_centrals.pop();
+            again = true;
+        }
         self.account = account;
         self.rev = next_rev();
+        again
+    }
+
+    /// Puts the last move at its time by the new central host's clock, as
+    /// that names its account at `theirs`, when this member's clock says
+    /// `mine`: before `theirs`, and no move before it is later.
+    pub fn put_moves_right(&mut self, mine: u64, theirs: u64) {
+        let Some(last) = self.former_centrals.last_mut() else { return };
+        last.at = last.at.saturating_add(theirs).saturating_sub(mine).min(theirs.saturating_sub(1));
+        let at = last.at;
+        for f in &mut self.former_centrals {
+            f.at = f.at.min(at);
+        }
+    }
+
+    /// Whether change `c` is a central host's this member had before, held
+    /// here before the link moved to another (X89).
+    pub fn from_former_central(&self, c: &Change) -> bool {
+        self.former_centrals.iter().any(|f| f.holds(c) && log_owner(&c.stamp.member) == Some(f.account.as_str()))
+    }
+
+    /// When the link moved to another central host, for a change `c` held
+    /// here then and stamped later than that: by a clock that ran ahead
+    /// (X89).
+    pub fn ahead_of_move(&self, c: &Change) -> Option<u64> {
+        self.former_centrals.iter().find(|f| f.holds(c)).map(|f| f.at).filter(|at| c.stamp.ms > *at)
     }
 
     /// The account named before this member was linked anew, while its
@@ -297,6 +363,7 @@ impl Log {
             former: self.former.clone(),
             account: self.account.clone(),
             former_account: self.former_account.clone(),
+            former_centrals: self.former_centrals.clone(),
             asks: self.asks.clone(),
         }
     }

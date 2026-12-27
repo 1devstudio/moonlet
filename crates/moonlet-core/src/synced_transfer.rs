@@ -219,6 +219,9 @@ pub struct Seen {
     projects: Option<BTreeSet<String>>,
     /// The purges its store was last cleaned by.
     purged: Purges,
+    /// The blobs of the versions its last fetch named that a purge removes:
+    /// not kept, and not asked for again.
+    left_out: BTreeSet<Blob>,
 }
 
 impl Seen {
@@ -643,8 +646,18 @@ pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<
 pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<Offer> {
     let purged = purge_member(m, mine, folder)?;
     let (disk, sent, bundle, marks) = offered(m, mine, folder, clock, now_ms, every_blob)?;
-    let have = sent.values().filter_map(|v| v.blob).collect();
+    let have = held(sent.values().filter_map(|v| v.blob).collect(), &m.seen.left_out, crate::synced_folder::MAX_FILES);
     Ok(Offer { bundle, disk, sent, have, purged, marks })
+}
+
+/// The blobs a member tells its central host it needs none of: those it
+/// sent, then those a purge left out, up to `most`, past which it refuses
+/// the fetch. One not named is sent again, and left out again.
+fn held(mut sent: BTreeSet<Blob>, left_out: &BTreeSet<Blob>, most: usize) -> BTreeSet<Blob> {
+    let room = most.saturating_sub(sent.len());
+    let more: Vec<Blob> = left_out.difference(&sent).take(room).copied().collect();
+    sent.extend(more);
+    sent
 }
 
 /// The purges in `folder` applied to a member's pages, then to its store,
@@ -775,10 +788,10 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
 /// A member's round, second half (X142 6c): the head the central host
 /// sent (`fetched`, a bundle), checked by the folder's rule and each blob
 /// against its id, its blobs kept, then taken over what `offer` sent and
-/// written out. Gives the member's manifest now, kept as its head, and how
+/// written out, without what the purges in `folder` remove. Gives the member's manifest now, kept as its head, and how
 /// many pages could not be written.
-pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn Fn(&str) -> bool, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
-    let head = checked_head(m, fetched, is_file)?;
+pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], folder: &Folder, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    let head = checked_head(m, fetched, folder)?;
     let taken = crate::synced_folder::take(clock, now_ms, &offer.sent, &offer.sent, &head);
     write_round(m, &offer.disk, &offer.sent, taken, &offer.marks, now_ms)
 }
@@ -790,7 +803,7 @@ pub fn take_round(m: &mut Member, offer: &Offer, fetched: &[u8], is_file: &dyn F
 /// and whether a purge in `folder` took a page, which is then kept nowhere:
 /// the index changed.
 pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut Log, now_ms: u64, leftovers: &dyn Fn() -> std::io::Result<std::path::PathBuf>) -> anyhow::Result<(Manifest, usize, bool)> {
-    let head = checked_head(m, fetched, folder.is_file)?;
+    let head = checked_head(m, fetched, folder)?;
     for v in head.values() {
         clock.witness(now_ms, &v.stamp);
     }
@@ -825,19 +838,25 @@ pub fn adopt_round(m: &mut Member, fetched: &[u8], folder: &Folder, clock: &mut 
 }
 
 /// The central host's head as `fetched` brought it: checked by the
-/// folder's rule and each blob against its id, its blobs kept.
-fn checked_head(m: &mut Member, fetched: &[u8], is_file: &dyn Fn(&str) -> bool) -> anyhow::Result<Manifest> {
+/// folder's rule and each blob against its id, its blobs kept. A version a
+/// purge in `folder` removes is left out, its blob never kept: a central
+/// host new to the account may not know the purge (X89).
+fn checked_head(m: &mut Member, fetched: &[u8], folder: &Folder) -> anyhow::Result<Manifest> {
     let refused = |e: Refused| anyhow::anyhow!("the central host's head was refused: {e:?}");
     let bundle = decode_bundle(fetched).map_err(refused)?;
-    let head = crate::synced_folder::check(bundle.manifest, is_file).map_err(refused)?;
+    let head = crate::synced_folder::check(bundle.manifest, folder.is_file).map_err(refused)?;
     crate::synced_folder::check_bundle(&head, &bundle.blobs).map_err(refused)?;
-    for bytes in bundle.blobs.values() {
+    let (kept, _) = unpurged(head.files().clone(), folder);
+    let named: BTreeSet<Blob> = kept.values().filter_map(|v| v.blob).collect();
+    for (_, bytes) in bundle.blobs.iter().filter(|(b, _)| named.contains(*b)) {
         m.store.put(bytes)?;
     }
-    if head.files().values().filter_map(|v| v.blob).any(|b| m.store.len(&b).is_none()) {
+    // A text left out before that a page has again now comes with the next.
+    m.seen.left_out = head.files().values().filter_map(|v| v.blob).filter(|b| !named.contains(b)).collect();
+    if named.iter().any(|b| m.store.len(b).is_none()) {
         anyhow::bail!("the central host's head names a page this host does not hold");
     }
-    Ok(head.files().clone())
+    Ok(kept)
 }
 
 /// Writes `taken` out over `disk` and keeps it as the member's head. Once
@@ -1295,6 +1314,114 @@ mod tests {
         assert_eq!(c.files(), Vec::<String>::new());
     }
 
+    /// lap and mini in step with `page.md` and `naming.md`, both now
+    /// linked to a new central host that lap gave its pages, and mini
+    /// knowing a purge of `page.md` that host was never told of.
+    fn a_purge_only_a_member_knows() -> (Central, Host, Host) {
+        let mut before = Central::new();
+        before.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/page.md", "a text");
+        lap.write("team/naming.md", "kebab-case");
+        lap.round(&mut before, T0).unwrap();
+        mini.round(&mut before, T0 + 1).unwrap();
+        assert_eq!(mini.page("team/page.md").as_deref(), Some("a text"));
+        mini.purges = Some(Purges::new([Purge::new("wiki", "ws-1", "team/page.md", stamp(T0 + 50, 0, "central"))]));
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        lap.every_blob = true;
+        lap.round(&mut c, T0 + 100).unwrap();
+        lap.every_blob = false;
+        (c, lap, mini)
+    }
+
+    /// X142: a page a new central host still has is not taken by a member
+    /// that knows its purge, in no round, nor kept in its store.
+    #[test]
+    fn a_page_offered_again_is_not_taken_by_a_member_that_knows_its_purge() {
+        let (mut c, _lap, mut mini) = a_purge_only_a_member_knows();
+        for at in [T0 + 110, T0 + 120] {
+            mini.round(&mut c, at).unwrap();
+            assert_eq!(mini.page("team/page.md"), None);
+            assert_eq!(mini.store.get(&sha(b"a text")), None);
+        }
+        assert_eq!(mini.page("team/naming.md").as_deref(), Some("kebab-case"));
+        // Nor when its head is lost and it takes the central host's tree.
+        mini.resync(&c, T0 + 130);
+        assert_eq!((mini.page("team/page.md"), mini.page("team/naming.md").as_deref()), (None, Some("kebab-case")));
+        assert_eq!(mini.store.get(&sha(b"a text")), None);
+    }
+
+    /// X142: with such a page still on the central host, a member's rounds
+    /// settle: it sends nothing of the page, no delete either, is not sent
+    /// its text again, and the folder's other pages go round.
+    #[test]
+    fn rounds_settle_with_a_purged_page_still_on_the_central_host() {
+        let (mut c, mut lap, mut mini) = a_purge_only_a_member_knows();
+        mini.round(&mut c, T0 + 110).unwrap();
+        let settled = (c.head.clone(), mini.mine.clone());
+        for at in [T0 + 120, T0 + 130] {
+            let (got, sent) = mini.round_sent(&mut c, at).unwrap();
+            assert_eq!(got, Received::default());
+            assert_eq!(sent.manifest.keys().collect::<Vec<_>>(), ["team/naming.md"]);
+            assert_eq!((sent.blobs.len(), mini.fetched.clone()), (0, vec![]));
+            assert_eq!((&c.head, &mini.mine), (&settled.0, &settled.1));
+        }
+        assert_eq!(c.head.files["team/page.md"].blob, Some(sha(b"a text")));
+        mini.write("team/b.md", "from mini");
+        lap.write("team/naming.md", "snake_case");
+        lap.round(&mut c, T0 + 140).unwrap();
+        mini.round(&mut c, T0 + 141).unwrap();
+        lap.round(&mut c, T0 + 142).unwrap();
+        assert_eq!((mini.page("team/naming.md").as_deref(), lap.page("team/b.md").as_deref()), (Some("snake_case"), Some("from mini")));
+        assert_eq!((mini.page("team/page.md"), lap.page("team/page.md").as_deref()), (None, Some("a text")));
+    }
+
+    /// X142: a central host refuses a member that names more blobs than a
+    /// folder has files, so those left out go only as far as there is room
+    /// beside the pages sent.
+    #[test]
+    fn the_blobs_a_member_names_are_never_more_than_a_folder_has_files() {
+        let of = |n: &[u8]| n.iter().map(|n| Blob([*n; 32])).collect::<BTreeSet<_>>();
+        assert_eq!(held(of(&[7, 8]), &of(&[1, 2, 8]), 3), of(&[1, 7, 8]));
+        assert_eq!(held(of(&[7, 8]), &of(&[1, 2, 8]), 2), of(&[7, 8]));
+        assert_eq!(held(of(&[7, 8]), &of(&[1, 2, 8]), 5), of(&[1, 2, 7, 8]));
+    }
+
+    /// X142: a page written anew under a purged page's name arrives as any
+    /// other, also with the very text that was purged.
+    #[test]
+    fn a_page_written_anew_after_its_purge_arrives_at_the_member_that_knows_it() {
+        for text in ["written anew", "a text"] {
+            let (mut c, mut lap, mut mini) = a_purge_only_a_member_knows();
+            mini.round(&mut c, T0 + 110).unwrap();
+            std::fs::remove_file(lap.shared().join("wiki/team/page.md")).unwrap();
+            lap.round(&mut c, T0 + 120).unwrap();
+            mini.round(&mut c, T0 + 121).unwrap();
+            lap.write("team/page.md", text);
+            lap.round(&mut c, T0 + 130).unwrap();
+            mini.round(&mut c, T0 + 131).unwrap();
+            assert_eq!(mini.page("team/page.md").as_deref(), Some(text));
+        }
+
+        // The same with no round of mini's in between: the central host is
+        // told that mini needs no such text, so mini gets it a round later.
+        let (mut c, mut lap, mut mini) = a_purge_only_a_member_knows();
+        mini.round(&mut c, T0 + 110).unwrap();
+        std::fs::remove_file(lap.shared().join("wiki/team/page.md")).unwrap();
+        lap.round(&mut c, T0 + 120).unwrap();
+        lap.write("team/page.md", "a text");
+        lap.round(&mut c, T0 + 130).unwrap();
+        let shared = mini.shared();
+        let mut member = Member { store: &mut mini.store, shared: &shared, projects: &[], index_dir: &shared, index_name: "index.json", seen: &mut mini.seen };
+        let folder = adopting(&c.members, mini.purges.as_ref().unwrap());
+        let offer = offer_round(&mut member, &mut mini.mine, &folder, &mut mini.clock, T0 + 131, false).unwrap();
+        let fetched = bundle_head(&c.store, &c.head, &offer.have, WIKI_RULE).unwrap();
+        assert!(take_round(&mut member, &offer, &fetched, &folder, &mut mini.clock, T0 + 131).is_err());
+        mini.round(&mut c, T0 + 132).unwrap();
+        assert_eq!(mini.page("team/page.md").as_deref(), Some("a text"));
+    }
+
     /// The same dropped version offered on every round is logged once per
     /// host and path; a purged one names only the purge's hash.
     #[test]
@@ -1326,6 +1453,11 @@ mod tests {
         every_blob: bool,
         /// The projects this host knows.
         projects: Vec<String>,
+        /// The purges it knows, when not those of its central host: it had
+        /// another before.
+        purges: Option<Purges>,
+        /// The texts its last fetch brought.
+        fetched: Vec<Vec<u8>>,
     }
 
     impl Host {
@@ -1334,7 +1466,7 @@ mod tests {
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/team")).unwrap();
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
-            Host { team, store, clock: Log::new(name), mine: Manifest::new(), seen: Seen::new(), every_blob: false, projects: vec![] }
+            Host { team, store, clock: Log::new(name), mine: Manifest::new(), seen: Seen::new(), every_blob: false, projects: vec![], purges: None, fetched: vec![] }
         }
 
         fn shared(&self) -> std::path::PathBuf {
@@ -1358,11 +1490,13 @@ mod tests {
             let shared = self.shared();
             let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
             let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
-            let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, now, self.every_blob).unwrap();
+            let mine = Folder { purges: self.purges.as_ref().unwrap_or(&c.purges), ..folder };
+            let offer = offer_round(&mut member, &mut self.mine, &mine, &mut self.clock, now, self.every_blob).unwrap();
             let me = self.clock.member().to_string();
             let got = receive(&c.store, &mut c.head, &folder, &me, &offer.bundle, &mut c.clock, now)?;
             let fetched = bundle_head(&c.store, &c.head, &offer.have, WIKI_RULE).unwrap();
-            let (mine, _) = take_round(&mut member, &offer, &fetched, WIKI_RULE, &mut self.clock, now).unwrap();
+            let (mine, _) = take_round(&mut member, &offer, &fetched, &mine, &mut self.clock, now).unwrap();
+            self.fetched = decode_bundle(&fetched).unwrap().blobs.into_values().collect();
             self.mine = mine;
             Ok((got, decode_bundle(&offer.bundle).unwrap()))
         }
@@ -1392,7 +1526,7 @@ mod tests {
             self.seen = Seen::new();
             let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
             let fetched = bundle_head(&c.store, &c.head, &BTreeSet::new(), WIKI_RULE).unwrap();
-            (self.mine, ..) = adopt_round(&mut member, &fetched, &adopting(&c.members, &c.purges), &mut self.clock, now, &|| Ok(leftovers.path().to_path_buf())).unwrap();
+            (self.mine, ..) = adopt_round(&mut member, &fetched, &adopting(&c.members, self.purges.as_ref().unwrap_or(&c.purges)), &mut self.clock, now, &|| Ok(leftovers.path().to_path_buf())).unwrap();
             leftovers
         }
     }
@@ -1551,7 +1685,7 @@ mod tests {
         let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
         let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 1, false).unwrap();
         let fetched = bundle_head(&c.store, &c.head, &BTreeSet::from([one]), &|_| true).unwrap();
-        assert!(take_round(&mut member, &offer, &fetched, &|_| true, &mut lap.clock, T0 + 1).is_err());
+        assert!(take_round(&mut member, &offer, &fetched, &folder, &mut lap.clock, T0 + 1).is_err());
         assert_eq!((lap.page("team/a.md"), lap.page("team/b.md")), (None, None), "no page written");
         let got = lap.round(&mut c, T0 + 2).unwrap();
         assert_eq!(got.merged.aside, vec![]);
@@ -1579,7 +1713,7 @@ mod tests {
         let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: &|_| true, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
         let offer = offer_round(&mut member, &mut lap.mine, &folder, &mut lap.clock, T0 + 2, false).unwrap();
         let fetched = bundle_head(&c.store, &c.head, &offer.have, &|_| true).unwrap();
-        assert!(take_round(&mut member, &offer, &fetched, &|_| true, &mut lap.clock, T0 + 2).is_err());
+        assert!(take_round(&mut member, &offer, &fetched, &folder, &mut lap.clock, T0 + 2).is_err());
         lap.round(&mut c, T0 + 3).unwrap();
         assert_eq!(lap.page("team/b.md").as_deref(), Some("one"));
     }
@@ -2738,11 +2872,10 @@ mod tests {
         }
     }
 
-    /// X142 10d: a purge the host applied before, whose page its central
-    /// host's head brought back, applied again at a round that learns a
-    /// project and cannot remove another file the purge reaches: once it
-    /// can, the next round cleans the store too, though the manifest no
-    /// longer names the page.
+    /// X142 10d: a purge applied at a round that learns a project and
+    /// cannot remove another file a purge reaches: once it can, the next
+    /// round cleans the store too, though the manifest no longer names the
+    /// page.
     #[test]
     fn a_round_stopped_between_its_pages_and_its_store_cleans_the_store_next() {
         use std::os::unix::fs::PermissionsExt;
@@ -2753,12 +2886,13 @@ mod tests {
         lap.write("team/x.md", "# Secret plan\n");
         lap.round(&mut c, T0).unwrap();
         mini.round(&mut c, T0 + 1).unwrap();
-        // mini hears of the purge; the head it fetches still has the page.
         let old = mini.shared().join("wiki/projects/shop");
-        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", c.head.files["team/x.md"].stamp.clone()), Purge::new("wiki", "ws-1", "projects/shop/old.md", stamp(u64::MAX / 2, 0, "central"))]);
+        let of_old = Purge::new("wiki", "ws-1", "projects/shop/old.md", stamp(u64::MAX / 2, 0, "central"));
+        c.purges = Purges::new([of_old.clone()]);
         mini.round(&mut c, T0 + 2).unwrap();
         assert_eq!(mini.page("projects/shop/old.md"), None);
-        assert_eq!(mini.page("team/x.md").as_deref(), Some("# Secret plan\n"), "brought back by the head");
+        // mini hears of the page's purge.
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", "team/x.md", c.head.files["team/x.md"].stamp.clone()), of_old]);
         c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
         mini.write("projects/shop/old.md", "# Old\n");
         mini.projects.push("shop".into());
