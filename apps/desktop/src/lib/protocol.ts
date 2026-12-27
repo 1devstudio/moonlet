@@ -1320,6 +1320,14 @@ export interface ChannelRow extends Channel {
   unread: number;
   /** What its sessions wait for the user to allow, oldest first. */
   permissions?: ChannelPermission[];
+  /** Its teammates' chats in it that work or wait for the user; those at rest, and all from an older daemon, are left out. */
+  chats?: ChannelChatState[];
+}
+
+/** What a teammate's chat in a channel does now (X145). */
+export interface ChannelChatState {
+  teammate: string;
+  state: "working" | "blocked";
 }
 
 /** A request to use a tool that a channel's session waits on the user for (X145). Answered with `chat.permission`. */

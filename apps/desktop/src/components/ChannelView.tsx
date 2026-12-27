@@ -37,9 +37,6 @@ const FILTERS: { id: FeedFilter; label: string }[] = [
   { id: "asks", label: "Asks" },
   { id: "blockers", label: "Blockers" },
 ];
-/** The feed's column and the composer's. */
-const COLUMN = "mx-auto w-full max-w-[768px]";
-
 const CAPTION = "ui-text-11.5 font-semibold uppercase tracking-[0.12em] text-muted";
 
 const day = (at: number) => {
@@ -111,7 +108,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
   });
   const poster = (p: Post) => (p.author.kind === "teammate" ? posterOf(team, p.author.id) : { name: p.author.kind === "user" ? "You" : "moonlet" });
-  const strip = agentsLine(members, working);
+  const strip = agentsLine(members, working, c.chats);
   const summary = pinned ? summaryBar(pinned) : null;
   const projectNames = c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []);
   const show = (to: PanelTab) => {
@@ -133,7 +130,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   // They wait now, whenever they were asked: after the posts.
   const asks = filter === "all" || filter === "blockers" ? (c.permissions ?? []) : [];
   const typed = menuShut ? null : mentionAt(text, caret);
-  const mates = typed ? mentionRows(typed.query, members.map((m) => ({ id: m.id, name: m.name, role: team.find((t) => t.id === m.id)?.role ?? "", paused: m.end === "paused", atLimit: m.end === "limit" })), working) : [];
+  const mates = typed ? mentionRows(typed.query, members.map((m) => ({ id: m.id, name: m.name, role: team.find((t) => t.id === m.id)?.role ?? "", paused: m.end === "paused", atLimit: m.end === "limit" })), working, c.chats) : [];
   const mention = (name: string) => {
     if (!typed) return;
     const put = insertMention(text, caret, typed.at, name);
@@ -266,12 +263,12 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
               <PanelRight size={13} className="ml-auto shrink-0" />
             </button>
           )}
-          <div className={cx(COLUMN, "flex shrink-0 items-center gap-3 px-7 pb-2 pt-4")}>
+          <div className="flex shrink-0 items-center gap-3 px-7 pb-2 pt-4">
             <Segmented label="Show in feed" value={filter} options={FILTERS} onChange={setFilter} />
             <span className="truncate ui-text-12 text-faint">Side talk is folded</span>
           </div>
           <div ref={feed} aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={(e) => at.current && (at.current.top = e.currentTarget.scrollTop)}>
-            <div className={cx(COLUMN, "flex flex-col gap-4 px-7 pb-6 pt-2")}>
+            <div className="flex flex-col gap-4 px-7 pb-6 pt-2">
               {(posts[0]?.seq ?? 1) > 1 && (
                 <Button size="sm" variant="ghost" className="self-center" onClick={() => void loadEarlier(host, id)}>
                   Show earlier posts
@@ -473,7 +470,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
               <Lock size={13} /> This channel is archived and read-only.
             </div>
           ) : (
-            <div className={cx(COLUMN, "shrink-0 px-6 pb-3")}>
+            <div className="shrink-0 px-4 pb-3">
               <div className="relative rounded-[8px] border border-border-strong bg-panel focus-within:border-[#3a3a3a]">
                 {mates.length > 0 && (
                   <MentionMenu id="channel-mentions" label="Channel members" team={team} rows={mates} hint="mention · @Name wakes only that teammate. Write a task key like SAN-15 to reach whoever works on it." sel={picked} onSel={setPicked} onPick={(m) => mention(m.name)} className="bottom-full mb-1" />

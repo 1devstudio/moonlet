@@ -40,6 +40,18 @@ describe("a channel's panel (X146)", () => {
     expect(agentsLine([m("bob", "Bob", "rest")], [])).toEqual({ text: "No one is working", working: 0 });
   });
 
+  it("a teammate at work in its chat in the channel says so, though its own chat rests", () => {
+    const m = (id: string, name: string, end: "rest" | "paused") => ({ id, name, end });
+    const members = [m("marvin", "Marvin", "rest"), m("bob", "Bob", "rest"), m("ida", "Ida", "paused")];
+    expect(agentsLine(members, [], [{ teammate: "marvin", state: "working" }])).toEqual({ text: "Marvin is working · Ida is paused", working: 1 });
+    expect(agentsLine(members, [], [{ teammate: "marvin", state: "working" }, { teammate: "bob", state: "blocked" }])).toEqual({ text: "Marvin is working · Bob needs you · Ida is paused", working: 1 });
+    // Its chat asks while a session of it works: the strip and the tab both say it works.
+    expect(agentsLine(members, [{ teammate: "bob" }], [{ teammate: "bob", state: "blocked" }]).text).toBe("Bob is working · Ida is paused");
+    const mate = (id: string, name: string) => ({ id, name, role: "Engineer", paused: false }) as unknown as Teammate;
+    const agents = channelAgents([mate("marvin", "Marvin"), mate("bob", "Bob"), mate("noa", "Noa")], ["marvin", "bob", "noa"], [], "c1", () => null, [{ teammate: "marvin", state: "working" }, { teammate: "bob", state: "blocked" }]);
+    expect(agents.map((a) => [a.name, a.state])).toEqual([["Marvin", "working"], ["Bob", "needs you"], ["Noa", "resting"]]);
+  });
+
   it("the task chip says the board's state, when a board knows the task", () => {
     const task = (key: string, column: string, tracker?: object) => ({ connection: "linear:acme", key, column, tracker }) as unknown as Task;
     expect(taskChip("SAN-3", [task("SAN-3", "in_progress")])).toEqual({ text: "Task SAN-3 · In Progress", id: "linear:acme SAN-3" });

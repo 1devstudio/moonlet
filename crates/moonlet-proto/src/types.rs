@@ -1641,6 +1641,17 @@ pub struct ChannelRow {
     /// What its sessions wait for the user to allow, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<ChannelPermission>,
+    /// The channel chats that work or wait for the user, by teammate; one at
+    /// rest is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<ChannelChatState>,
+}
+
+/// What a teammate's channel chat does now (X145): `working` or `blocked`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ChannelChatState {
+    pub teammate: String,
+    pub state: String,
 }
 
 /// A workspace's daily digest of its channels (X145), made at 8:00.

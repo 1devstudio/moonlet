@@ -2,7 +2,7 @@
 // chip show (X146).
 
 import { CATEGORY_LABEL, statusLabel } from "./boards";
-import type { AgentState, GitStatus, Project, Session, Teammate } from "./protocol";
+import type { AgentState, ChannelChatState, GitStatus, Project, Session, Teammate } from "./protocol";
 import { type Task, taskId } from "./tasks";
 import type { TeamRow } from "./team";
 
@@ -29,21 +29,28 @@ export function channelChanges(sessions: readonly Session[], channel: string, pr
 
 const WORD = (s: AgentState | null) => (s === "working" ? "working" : s === "blocked" ? "needs you" : "resting");
 
-/** The Agents tab: the channel's teammates, each with its state and its sessions there. */
-export function channelAgents(team: readonly Teammate[], members: readonly string[], sessions: readonly Session[], channel: string, state: (session: string) => AgentState | null): { id: string; name: string; role: string; state: string; sessions: { id: string; name: string; state: string }[] }[] {
+const chatOf = (chats: readonly ChannelChatState[], teammate: string) => chats.find((c) => c.teammate === teammate)?.state;
+
+/** The Agents tab: the channel's teammates, each with its state, in its chat there (`chats`) or its sessions, and its sessions there. */
+export function channelAgents(team: readonly Teammate[], members: readonly string[], sessions: readonly Session[], channel: string, state: (session: string) => AgentState | null, chats: readonly ChannelChatState[] = []): { id: string; name: string; role: string; state: string; sessions: { id: string; name: string; state: string }[] }[] {
   const all = of(sessions, channel);
   return members.flatMap((id) => {
     const t = team.find((x) => x.id === id);
     if (!t) return [];
     const mine = all.filter((s) => s.teammate === id).map((s) => ({ id: s.id, name: s.name, state: WORD(state(s.id)) }));
-    const word = t.paused ? "paused" : t.at_limit ? "at its daily limit" : mine.some((s) => s.state === "working") ? "working" : mine.some((s) => s.state === "needs you") ? "needs you" : "resting";
+    const at = [WORD(chatOf(chats, id) ?? null), ...mine.map((s) => s.state)];
+    const word = t.paused ? "paused" : t.at_limit ? "at its daily limit" : at.includes("working") ? "working" : at.includes("needs you") ? "needs you" : "resting";
     return [{ id: t.id, name: t.name, role: t.role, state: word, sessions: mine }];
   });
 }
 
-/** The strip over a channel's composer: which of its teammates are at work, in their chat or in one of its sessions (`working`), and which wait or cannot; those that rest go unsaid. */
-export function agentsLine(members: readonly Pick<TeamRow, "id" | "name" | "end">[], working: readonly { teammate?: string | null }[]): { text: string; working: number } {
-  const said = members.map((m) => ({ name: m.name, end: m.end === "rest" && working.some((s) => s.teammate === m.id) ? "working" : m.end })).filter((m) => m.end !== "rest");
+/** The strip over a channel's composer: which of its teammates are at work, in their own chat, in their chat in the channel (`chats`) or in one of its sessions (`working`), and which wait or cannot; those that rest go unsaid. */
+export function agentsLine(members: readonly Pick<TeamRow, "id" | "name" | "end">[], working: readonly { teammate?: string | null }[], chats: readonly ChannelChatState[] = []): { text: string; working: number } {
+  const here = (id: string): TeamRow["end"] => {
+    const chat = chatOf(chats, id);
+    return chat === "working" || working.some((s) => s.teammate === id) ? "working" : chat === "blocked" ? "ask" : "rest";
+  };
+  const said = members.map((m) => ({ name: m.name, end: m.end === "rest" ? here(m.id) : m.end })).filter((m) => m.end !== "rest");
   const word = { working: "is working", ask: "needs you", paused: "is paused", limit: "is at its daily limit", rest: "" };
   return { text: said.map((m) => `${m.name} ${word[m.end]}`).join(" · ") || "No one is working", working: said.filter((m) => m.end === "working").length };
 }

@@ -913,17 +913,27 @@ impl SessionManager {
             r.needs_you = true;
             r.state_word = Some(moonlet_proto::types::ChannelStateWord::WaitingOnYou);
         }
-        let working = self.working_channels();
-        for r in rows.iter_mut().filter(|r| r.state_word.is_none() && working.contains(&r.channel.id)) {
-            r.state_word = Some(moonlet_proto::types::ChannelStateWord::Active);
+        let mut busy = self.busy_channel_chats();
+        for r in rows.iter_mut() {
+            r.chats = busy.remove(&r.channel.id).unwrap_or_default();
+            if r.state_word.is_none() && r.chats.iter().any(|c| c.state == "working") {
+                r.state_word = Some(moonlet_proto::types::ChannelStateWord::Active);
+            }
         }
         rows
     }
 
-    /// The channels one of whose channel chats works (X145).
-    fn working_channels(&self) -> BTreeSet<String> {
-        let Some(chats) = self.chats.get() else { return BTreeSet::new() };
-        self.team.channel_chats().into_iter().filter(|k| chats.state(k.chat).is_ok_and(|st| st.status == "working")).map(|k| k.channel).collect()
+    /// The channel chats that work or wait for the user, by channel (X145).
+    fn busy_channel_chats(&self) -> BTreeMap<String, Vec<moonlet_proto::types::ChannelChatState>> {
+        let mut busy: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        let Some(chats) = self.chats.get() else { return busy };
+        for k in self.team.channel_chats() {
+            let Ok(st) = chats.state(k.chat) else { continue };
+            if matches!(st.status.as_str(), "working" | "blocked") {
+                busy.entry(k.channel).or_default().push(moonlet_proto::types::ChannelChatState { teammate: k.teammate, state: st.status });
+            }
+        }
+        busy
     }
 
     /// Tells the apps that a channel changed as a request of one of its
@@ -933,9 +943,9 @@ impl SessionManager {
         let mut events = self.terminals.subscribe_events();
         let mgr = Arc::downgrade(self);
         tokio::spawn(async move {
-            // Each chat's requests and whether it works, and each channel's.
-            let mut chats: HashMap<TerminalId, (Vec<String>, bool)> = HashMap::new();
-            let mut working: BTreeSet<String> = BTreeSet::new();
+            // Each chat's requests and status, and each channel's requests and busy chats.
+            let mut chats: HashMap<TerminalId, (Vec<String>, Option<String>)> = HashMap::new();
+            let mut busy = BTreeMap::new();
             let mut channels: BTreeMap<String, Vec<(TerminalId, String)>> = BTreeMap::new();
             loop {
                 let look = match events.recv().await {
@@ -944,11 +954,11 @@ impl SessionManager {
                         methods::EV_CHAT_STATE => {
                             let Some(id) = data["id"].as_u64().and_then(|id| TerminalId::try_from(id).ok()) else { continue };
                             let asks: Vec<String> = data["state"]["pending"].as_array().into_iter().flatten().filter_map(|a| Some(a["id"].as_str()?.to_string())).collect();
-                            let is = (asks, data["state"]["status"] == "working");
+                            let is = (asks, data["state"]["status"].as_str().filter(|s| matches!(*s, "working" | "blocked")).map(str::to_string));
                             chats.insert(id, is.clone()).unwrap_or_default() != is
                         }
                         // One that is gone, or whose session is archived, asks no more.
-                        methods::EV_TERMINAL_REMOVED | methods::EV_SESSIONS_CHANGED => !channels.is_empty() || !working.is_empty(),
+                        methods::EV_TERMINAL_REMOVED | methods::EV_SESSIONS_CHANGED => !channels.is_empty() || !busy.is_empty(),
                         _ => false,
                     },
                     Ok(_) => false,
@@ -963,16 +973,16 @@ impl SessionManager {
                 for (channel, p) in mgr.channel_permissions() {
                     now.entry(channel).or_default().push((p.terminal, p.ask.id));
                 }
-                let works = mgr.working_channels();
-                for id in now.keys().chain(channels.keys()).chain(&works).chain(&working).collect::<BTreeSet<_>>() {
-                    if (now.get(id) != channels.get(id) || works.contains(id) != working.contains(id))
+                let busy_now = mgr.busy_channel_chats();
+                for id in now.keys().chain(channels.keys()).chain(busy_now.keys()).chain(busy.keys()).collect::<BTreeSet<_>>() {
+                    if (now.get(id) != channels.get(id) || busy_now.get(id) != busy.get(id))
                         && let Ok(c) = mgr.channel(id)
                     {
                         mgr.emit_channel(&c);
                     }
                 }
                 channels = now;
-                working = works;
+                busy = busy_now;
             }
         });
     }
@@ -9648,6 +9658,56 @@ done
         };
         assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), told).await.expect("no app was told"), c.id);
         assert_eq!(word("board-search"), None);
+    }
+
+    /// X145: a channel's row says which teammates' chats in it work and which
+    /// wait for the user, and the apps are told as each one starts.
+    #[tokio::test]
+    async fn a_channels_row_says_whose_chat_works() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), ..Default::default() }).unwrap().id;
+        let (bob, noa) = (hire("Bob"), hire("Noa"));
+        let made = |name: &str| mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: name.into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.clone(), noa.clone()], task: None }).unwrap();
+        let (search, wiki) = (made("Board search"), made("Wiki sync"));
+        let post = |id: &str, text: &str| mgr.channel_post(methods::ChannelPost { id: id.into(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, Path::new("/opt/moonlet")).unwrap();
+        let shown = |slug: &str| {
+            let row = mgr.channel_list(None).into_iter().find(|r| r.channel.slug == slug).unwrap();
+            let mut all: Vec<_> = row.chats.into_iter().map(|c| (if c.teammate == bob { "Bob" } else { "Noa" }, c.state)).collect();
+            all.sort();
+            all
+        };
+        let is = |who: &'static str, state: &str| (who, state.to_string());
+        assert_eq!(shown("board-search"), []);
+        mgr.watch_channel_asks();
+        // The fake agent answers "queue this" with nothing: its turn goes on.
+        post(&search.id, "@Bob queue this");
+        wait_until("Bob never worked", || shown("board-search") == [is("Bob", "working")]).await;
+        let bobs = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        post(&search.id, "@Noa queue this");
+        wait_until("Noa never worked", || shown("board-search") == [is("Bob", "working"), is("Noa", "working")]).await;
+        assert_eq!(shown("wiki-sync"), []);
+
+        // Noa still works, so the channel stays Active: the apps are told all the same.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let mut events = mgr.terminals.subscribe_events();
+        chats.send(bobs, "end the turn", &[]).unwrap();
+        let told = async {
+            loop {
+                if let Ok(Message::Event { name, data }) = events.recv().await
+                    && name == "channel.changed"
+                {
+                    return data["id"].as_str().unwrap().to_string();
+                }
+            }
+        };
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), told).await.expect("no app was told"), search.id);
+        assert_eq!(shown("board-search"), [is("Noa", "working")]);
+
+        // One that asks to run a command waits for the user.
+        post(&wiki.id, "@Noa run a command");
+        wait_until("Noa never asked", || shown("wiki-sync") == [is("Noa", "blocked")]).await;
     }
 
     /// X145: the closing summary names a shipped task's merged pull requests,
