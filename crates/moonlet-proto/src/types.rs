@@ -1490,6 +1490,11 @@ pub struct Channel {
     /// post, answer or **Let them continue**.
     #[serde(default)]
     pub run_from: u64,
+    /// Whom the user last talked with here, by id: whom a post of the user's
+    /// woke by name, whose Ask or Decision the user settled, or who posted
+    /// to the user since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub talking_with: Vec<String>,
 }
 
 /// A task a teammate made from its chat in a channel (X145).

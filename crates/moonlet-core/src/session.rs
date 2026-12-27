@@ -917,9 +917,6 @@ impl SessionManager {
         for r in rows.iter_mut().filter(|r| r.state_word.is_none() && working.contains(&r.channel.id)) {
             r.state_word = Some(moonlet_proto::types::ChannelStateWord::Active);
         }
-        for r in rows.iter_mut().filter(|r| r.channel.state == moonlet_proto::types::ChannelState::Active) {
-            r.follow_up = self.follow_up(&r.channel, None);
-        }
         rows
     }
 
@@ -1161,29 +1158,31 @@ impl SessionManager {
             return;
         }
         let named = crate::channels::wakes(post, &c.teammates, &|key| self.task_owner(&c.id, key));
-        let follows = named.is_empty() && crate::channels::follows_up(post);
-        let woken = if follows { self.follow_up(c, Some(post.seq)) } else { named };
+        let follows = named.is_empty() && crate::channels::follows_up(post) && !self.names_an_outsider(c, &post.text);
+        if post.author == moonlet_proto::types::Author::User && !named.is_empty() {
+            self.channels.talks_with(&c.id, named.clone());
+            // The apps read the channel as the post came: again, with this.
+            self.emit_channel(c);
+        }
+        let woken = if follows { crate::channels::follow_up(c) } else { named };
         for id in woken {
             let Some(t) = self.team.get(&id) else { continue };
-            let mut message = self.post_message(c, post, &t.id);
-            if follows {
-                message += &format!("\n\n{}", crate::channels::FOLLOW_UP_NOTE);
-            }
-            // A chat it starts reads the post among the recent ones.
-            self.wake_or_wait(&t, c, &message, true, bin);
+            let note = if follows { format!("\n\n{}", crate::channels::FOLLOW_UP_NOTE) } else { String::new() };
+            // A chat it starts reads the post among the recent ones, the last.
+            self.wake_or_wait(&t, c, &format!("{}{note}", self.post_message(c, post, &t.id)), Some(&note), bin);
         }
     }
 
-    /// Whom a message of the user's that names nobody wakes in channel `c`,
-    /// by its last posts before sequence number `before` (X145).
-    fn follow_up(&self, c: &moonlet_proto::types::Channel, before: Option<u64>) -> Vec<String> {
-        let posts = self.channels.read(&c.id, before, &[], CHANNEL_PAGE).unwrap_or_default();
-        crate::channels::follow_up(&posts, &c.teammates, &|key| self.task_owner(&c.id, key))
+    /// Whether `text` @mentions a teammate of the workspace that is not in
+    /// channel `c`: it is for that one, whom the channel does not wake.
+    fn names_an_outsider(&self, c: &moonlet_proto::types::Channel, text: &str) -> bool {
+        let outside: Vec<(String, String)> = self.team.list().into_iter().filter(|m| m.workspace == c.workspace && !c.teammates.contains(&m.id)).map(|m| (m.id, m.name)).collect();
+        !crate::channels::mentions(text, &outside).is_empty()
     }
 
     /// [`Manager::wake_one`], or for a teammate that is paused or at its
     /// daily limit, keeps the message until [`Manager::catch_up`].
-    fn wake_or_wait(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: &str, in_feed: bool, bin: &Path) {
+    fn wake_or_wait(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: &str, in_feed: Option<&str>, bin: &Path) {
         let done = if t.paused || t.at_limit { self.team.wake_waits(&t.id, &c.id, message) } else { self.wake_one(t, c, message, in_feed, bin) };
         if let Err(e) = done {
             tracing::warn!("{} was not woken in #{}: {e:#}", t.name, c.slug);
@@ -1204,7 +1203,7 @@ impl SessionManager {
             if c.paused.is_some() || !c.teammates.contains(&t.id) || matches!(c.state, moonlet_proto::types::ChannelState::Archived { .. }) {
                 continue;
             }
-            if let Err(e) = self.wake_one(&t, &c, &crate::channels::catch_up_message(&w.messages), false, bin) {
+            if let Err(e) = self.wake_one(&t, &c, &crate::channels::catch_up_message(&w.messages), None, bin) {
                 tracing::warn!("{} did not catch up in #{}: {e:#}", t.name, c.slug);
                 // It waits for the next time.
                 if let Err(e) = self.team.wakes_wait_again(w) {
@@ -1215,8 +1214,9 @@ impl SessionManager {
     }
 
     /// Sends `message` to `t`'s chat for channel `c`, started when it has
-    /// none; `in_feed` when the recent posts a new chat reads hold it.
-    fn wake_one(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: &str, in_feed: bool, bin: &Path) -> Result<()> {
+    /// none; `in_feed` when the recent posts a new chat reads hold it, with
+    /// what that chat reads under them.
+    fn wake_one(&self, t: &Teammate, c: &moonlet_proto::types::Channel, message: &str, in_feed: Option<&str>, bin: &Path) -> Result<()> {
         // One at a time: two posts at once start one chat.
         static STARTING: Mutex<()> = Mutex::new(());
         let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1244,12 +1244,12 @@ impl SessionManager {
         })?;
         // The same instructions as its one-to-one chat (ADR 0017).
         let about = launch.prompt.strip_suffix(crate::team::GREET).unwrap_or(&launch.prompt);
-        let first = format!("{about}{}{}", self.channel_intro(t, c, bin)?, self.memory_section(t));
+        let first = format!("{about}{}{}{}", self.channel_intro(t, c, bin)?, in_feed.unwrap_or_default(), self.memory_section(t));
         let started = self
             .team
             .set_channel_chat(&t.id, &c.id, info.id)
             .and_then(|_| chats.send(info.id, &first, &[]))
-            .and_then(|_| if in_feed { Ok(()) } else { chats.send(info.id, message, &[]) });
+            .and_then(|_| if in_feed.is_some() { Ok(()) } else { chats.send(info.id, message, &[]) });
         if let Err(e) = started {
             let _ = self.team.end_channel_chats(|k| k.chat == info.id);
             let _ = self.terminals.kill(info.id, true);
@@ -1515,7 +1515,7 @@ impl SessionManager {
         let Some(answer) = &post.answer else { return };
         let Some(t) = self.team.get(id).filter(|t| c.teammates.contains(&t.id)) else { return };
         let (who, teammate) = self.post_author(&answer.by);
-        self.wake_or_wait(&t, c, &crate::channels::answer_message(c, post, &who, teammate), false, bin);
+        self.wake_or_wait(&t, c, &crate::channels::answer_message(c, post, &who, teammate), None, bin);
     }
 
     /// The user records or rejects a teammate's proposed Decision, which
@@ -1526,7 +1526,7 @@ impl SessionManager {
         self.emit_post(&c, &post);
         if let (moonlet_proto::types::Author::Teammate { id }, None) = (&post.author, c.paused) {
             if let Some(t) = self.team.get(id).filter(|t| c.teammates.contains(&t.id)) {
-                self.wake_or_wait(&t, &c, &crate::channels::decided_message(&c, &post, req.approve), false, bin);
+                self.wake_or_wait(&t, &c, &crate::channels::decided_message(&c, &post, req.approve), None, bin);
             }
         }
         Ok(post)
@@ -9106,6 +9106,90 @@ done
         assert_eq!(next(&solo.id), [noa.id.clone()]);
         user(&solo.id, "What is left to do?", None);
         assert!(chat_of("Noa · #wiki-sync").is_some());
+    }
+
+    /// X145: a teammate's post that @mentions a teammate is not said to the
+    /// user; the user's answer or decision is the user talking.
+    #[tokio::test]
+    async fn an_answer_or_a_decision_is_talking_with_a_teammate() {
+        use moonlet_proto::types::PostKind;
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), ..Default::default() }).unwrap().id;
+        let (bob, noa) = (hire("Bob"), hire("Noa"));
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.clone(), noa.clone()], task: None }).unwrap();
+        let user = |text: &str| mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let next = || mgr.channel_list(None).remove(0).follow_up;
+        let chat_of = |name: &str| mgr.terminals.list().into_iter().find(|i| i.chat && i.title == format!("{name} · #board-search")).unwrap().id;
+        let says = |name: &str, id: &str, text: &str, kind: Option<PostKind>| {
+            let req = methods::ChannelTeammatePost { terminal: chat_of(name), token: String::new(), channel: "board-search".into(), text: text.into(), kind, to: vec![], options: vec![], files: vec![] };
+            mgr.channel_teammate_post(chat_of(name), &mgr.team.token(id).unwrap(), req, bin).unwrap()
+        };
+        user("@Bob @Noa hello");
+        says("Noa", &noa, "All green.", None);
+        says("Bob", &bob, "@Noa which run was that?", None);
+        assert_eq!(next(), [noa.clone()]);
+
+        let ask = says("Noa", &noa, "Ship behind a flag?", Some(PostKind::Ask));
+        says("Bob", &bob, "The API is up.", None);
+        assert_eq!(next(), [bob.clone()]);
+        mgr.channel_answer(methods::ChannelAnswer { id: c.id.clone(), post: ask.id, option: None, text: Some("Yes.".into()) }, bin).unwrap();
+        assert_eq!(next(), [noa.clone()]);
+
+        let plan = says("Noa", &noa, "Index the titles only.", Some(PostKind::Decision));
+        says("Bob", &bob, "The filters are in.", None);
+        mgr.channel_decide(methods::ChannelDecide { id: c.id.clone(), post: plan.id, approve: true }, bin).unwrap();
+        user("Also check the mobile build");
+        let st = chats.state(chat_of("Noa")).unwrap();
+        assert!(st.items.iter().any(|i| i.text.contains("> Also check the mobile build")) || st.queued.iter().any(|q| q.text.contains("> Also check the mobile build")));
+    }
+
+    /// X145: a message for a teammate outside the channel is not for the one
+    /// the user talked with.
+    #[tokio::test]
+    async fn a_message_naming_a_teammate_outside_the_channel_wakes_nobody() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), ..Default::default() }).unwrap().id;
+        let bob = hire("Bob");
+        hire("Dieter");
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob], task: None }).unwrap();
+        let user = |text: &str| mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        user("@Dieter please deploy this");
+        assert!(!mgr.terminals.list().into_iter().any(|i| i.chat));
+        user("Is it up?");
+        // A chat such a message starts is told so, too.
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        wait_until("the first message never showed", || chats.state(chat).is_ok_and(|st| st.items.iter().any(|i| i.kind == "user"))).await;
+        let first = chats.state(chat).unwrap().items.into_iter().find(|i| i.kind == "user").unwrap().text;
+        assert!(first.contains("> Is it up?\n") && first.contains("This message names nobody."), "{first}");
+    }
+
+    /// X145: a talk about a task stays with whom it woke when the task gets
+    /// another owner.
+    #[tokio::test]
+    async fn a_talk_about_a_task_stays_with_whom_it_woke() {
+        use moonlet_proto::types::TaskRef;
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), ..Default::default() }).unwrap().id;
+        let (bob, noa) = (hire("Bob"), hire("Noa"));
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.clone(), noa.clone()], task: None }).unwrap();
+        let user = |text: &str| mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        user("@Noa hello");
+        let noas = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        mgr.channel_task_made(Some((c.id.clone(), bob.clone())), "linear:acme SAN-14", "Render tables", &[]).unwrap();
+        user("SAN-14 looks wrong");
+        let mut req = spawn_req(&r.id, "Tables", None, Some(noas));
+        req.task = Some(TaskRef { connection: "linear:acme".into(), key: "SAN-14".into(), url: "https://linear.app/x/issue/SAN-14".into() });
+        mgr.create_session(req).await.unwrap();
+        assert_eq!(mgr.channel_list(None).remove(0).follow_up, [bob]);
     }
 
     /// ADR 0017: a channel chat follows its teammate and its channel:

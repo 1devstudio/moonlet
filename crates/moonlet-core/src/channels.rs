@@ -106,6 +106,7 @@ impl Channels {
             last_seq: 0,
             paused: None,
             run_from: 0,
+            talking_with: vec![],
         };
         self.save(&channel)?;
         held.push(Held { channel: channel.clone(), posts: Vec::new(), read: 0 });
@@ -225,6 +226,9 @@ impl Channels {
             h.channel.paused = None;
             h.channel.run_from = post.seq;
         }
+        if let Some(id) = speaks_to_the_user(&post) {
+            h.channel.talking_with = vec![id.clone()];
+        }
         // It is posted: an error now would have it posted again.
         self.save_after_post(&h.channel);
         // The user read what came before their own post.
@@ -280,8 +284,27 @@ impl Channels {
                 h.channel.run_from = h.channel.last_seq;
                 self.save_after_post(&h.channel);
             }
+            drop(held);
+            self.settled(&post);
         }
         Ok(post)
+    }
+
+    /// The user settled `post`, an Ask, a Blocker or a Decision: that is
+    /// talking with its author.
+    fn settled(&self, post: &Post) {
+        if let Author::Teammate { id } = &post.author {
+            self.talks_with(&post.channel, vec![id.clone()]);
+        }
+    }
+
+    /// The user talks with teammates `with` in channel `id` from now on.
+    pub fn talks_with(&self, id: &str, with: Vec<String>) {
+        let mut held = self.held.lock().unwrap();
+        if let Some(h) = held.iter_mut().find(|h| h.channel.id == id) {
+            h.channel.talking_with = with;
+            self.save_after_post(&h.channel);
+        }
     }
 
     /// Pauses channel `id` when its teammates posted [`RUNAWAY_REPLIES`]
@@ -462,14 +485,16 @@ impl Channels {
 
     /// The user approves (records) or rejects proposed Decision `post_id`.
     pub fn decide(&self, id: &str, post_id: &str, approve: bool, now: u64) -> Result<Post> {
-        self.change(id, post_id, |p| {
+        let post = self.change(id, post_id, |p| {
             if p.decision != Some(DecisionState::Proposed) {
                 bail!("it is not a proposed decision");
             }
             let decision = if approve { DecisionState::Recorded { by: Author::User, at: now } } else { DecisionState::Rejected { by: Author::User, at: now } };
             p.decision = Some(decision.clone());
             Ok(Line::Decision { post: p.id.clone(), decision })
-        })
+        })?;
+        self.settled(&post);
+        Ok(post)
     }
 
     /// Changes post `post_id` of channel `id` by `f`, which returns the
@@ -505,7 +530,7 @@ impl Channels {
                     ChannelState::Active => None,
                 };
                 let unread = h.posts.iter().filter(|p| p.seq > h.read && p.author != Author::User).count() as u64;
-                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, follow_up: vec![], permissions: vec![] }
+                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, follow_up: if h.channel.state == ChannelState::Active { follow_up(&h.channel) } else { vec![] }, permissions: vec![] }
             })
             .collect()
     }
@@ -927,20 +952,20 @@ pub fn follows_up(post: &Post) -> bool {
     post.author == Author::User && matches!(post.kind, PostKind::Message | PostKind::Ask)
 }
 
-/// Whom a message of the user's that names nobody is for (X145), after
-/// `posts` of a channel with `teammates`: the last teammate that spoke to
-/// the user, or those the user named since. What teammates address to each
-/// other does not count. With no such post, a channel's only teammate.
-pub fn follow_up(posts: &[Post], teammates: &[String], owner_of: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
-    let talked = posts.iter().rev().find_map(|p| {
-        let with = match &p.author {
-            Author::User => wakes(p, teammates, owner_of),
-            Author::Teammate { id } if p.to.is_empty() && p.kind != PostKind::SideTalk && teammates.contains(id) => vec![id.clone()],
-            Author::Teammate { .. } | Author::Moonlet => vec![],
-        };
-        (!with.is_empty()).then_some(with)
-    });
-    talked.unwrap_or_else(|| if teammates.len() == 1 { teammates.to_vec() } else { vec![] })
+/// Whom a message of the user's that names nobody is for (X145): those of
+/// channel `c` the user last talked with, else its only teammate.
+pub fn follow_up(c: &Channel) -> Vec<String> {
+    let with: Vec<String> = c.teammates.iter().filter(|id| c.talking_with.contains(id)).cloned().collect();
+    if with.is_empty() && c.teammates.len() == 1 { c.teammates.clone() } else { with }
+}
+
+/// The teammate that speaks to the user in post `p`: what it addresses to
+/// other teammates, or @mentions them in, is not said to the user.
+fn speaks_to_the_user(p: &Post) -> Option<&String> {
+    match &p.author {
+        Author::Teammate { id } if p.to.is_empty() && p.kind != PostKind::SideTalk && p.mentions.iter().all(|m| m == id) => Some(id),
+        _ => None,
+    }
 }
 
 /// What a channel chat reads under a message it got by [`follow_up`].
@@ -1163,6 +1188,7 @@ mod tests {
             last_seq: 0,
             paused: None,
             run_from: 0,
+            talking_with: vec![],
         };
         assert_eq!(c, want);
         // It outlives the daemon.

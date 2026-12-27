@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentions, taskKeys, wakeLine, wakeTargets, taskOwner } from "./channelWakes";
+import { followUps, mentions, taskKeys, wakeLine, wakeTargets, taskOwner } from "./channelWakes";
 
 const team: [string, string][] = [
   ["bob", "Bob"],
@@ -49,6 +49,16 @@ describe("a message that names nobody (X145)", () => {
   it("wakes whom the user last talked with", () => {
     expect(wakeLine("And does it filter by owner?", [], team, none, fine, ["bob"])).toEqual({ text: "Wakes Bob", hint: null });
     expect(wakeLine("And now?", [], team, none, () => "limit", ["bob"])).toEqual({ text: "Wakes nobody · Bob is at its daily limit", hint: null });
+  });
+
+  it("is for nobody here when it is empty or names a teammate outside the channel", () => {
+    const outside: [string, string][] = [["ada", "Ada"]];
+    expect(followUps("And now?", false, ["bob"], outside)).toEqual(["bob"]);
+    expect(followUps("@Ada please deploy this", false, ["bob"], outside)).toEqual([]);
+    expect(followUps("  ", false, ["bob"], outside)).toEqual([]);
+    expect(followUps("", true, ["bob"], outside)).toEqual(["bob"]);
+    // A host from before X145's follow-ups.
+    expect(followUps("And now?", false, undefined, outside)).toEqual([]);
   });
 
   it("a name comes first", () => {

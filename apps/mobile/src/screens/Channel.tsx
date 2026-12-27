@@ -7,7 +7,7 @@ import { insertMention, mentionAt, mentionRows } from "@desktop/lib/channelMenti
 import { archivedLine, channelBars, runningLine } from "@desktop/lib/channels";
 import { taskChip } from "@desktop/lib/channelPanel";
 import { type FeedAt, feedScroll } from "@desktop/lib/channelCompose";
-import { taskOwner, wakeLine } from "@desktop/lib/channelWakes";
+import { followUps, taskOwner, wakeLine } from "@desktop/lib/channelWakes";
 import type { Post, Project } from "@desktop/lib/protocol";
 import { teamRows } from "@desktop/lib/team";
 import { openFromChannel, showScreen, useApp } from "../lib/app";
@@ -139,7 +139,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   const wakes = wakeLine(text, [], members.map((m): [string, string] => [m.id, m.name]), (key) => taskOwner(key, pinned?.tasks ?? [], c.tasks ?? []), (tid) => {
     const end = members.find((m) => m.id === tid)?.end;
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
-  }, text.trim() || files.some((f) => f.ok) ? c.follow_up : []);
+  }, followUps(text, files.some((f) => f.ok), c.follow_up, team.filter((t) => t.workspace === c.workspace && !c.teammates.includes(t.id)).map((t): [string, string] => [t.id, t.name])));
   const working = (data?.sessions ?? []).filter((s) => s.channel === id && !s.archived && sessionState(data!, s) === "working");
   const running = filter === "all" && !archived ? runningLine(working, nameOf) : null;
   const asks = !archived && (filter === "all" || filter === "blockers") ? (c.permissions ?? []) : [];

@@ -34,7 +34,10 @@ export const WAKE_HINT = "Without an @mention, a message goes to whom you last t
 /** Why a named teammate is not woken. */
 export type NotWoken = "paused" | "limit" | null;
 
-/** Whom message `text` wakes, by id in the channel's order, and why the others it is for are not woken. One that names nobody is for `followUp`, as the channel's row gives it. */
+/** Whom a message `text` that wakes nobody by name is for: `followUp`, as the channel's row gives it, unless there is nothing to send, or it names one of `outside`, the workspace's teammates not in the channel, as (id, name). */
+export const followUps = (text: string, files: boolean, followUp: readonly string[] | undefined, outside: [string, string][]): readonly string[] => ((text.trim() || files) && !mentions(text, outside).length ? (followUp ?? []) : []);
+
+/** Whom message `text` wakes, by id in the channel's order, and why the others it is for are not woken. One that names nobody is for `followUp`, as `followUps` gives it. */
 export function wakeTargets(text: string, to: string[], teammates: [string, string][], ownerOf: (key: string) => string | undefined, state: (id: string) => NotWoken, followUp: readonly string[] = []): { woken: string[]; held: string[] } {
   const named = new Set([...mentions(text, teammates), ...to, ...taskKeys(text).flatMap((k) => ownerOf(k) ?? [])]);
   const byName = teammates.filter(([id]) => named.has(id));
