@@ -2549,7 +2549,6 @@ impl SessionManager {
             let now = now_ms();
             let team = team_in(now_log);
             let switches = latest_where(now_log, TEAM_SYNC, counting(now_log, TEAM_SYNC)).0;
-            let access = latest_where(now_log, TEAMMATE_ACCESS, |_| true).0;
             let mut changes = Vec::new();
             for (t, keys, kept, left) in own {
                 let held = team.teammates.iter().find(|h| h.id == t.id);
@@ -2579,12 +2578,7 @@ impl SessionManager {
                 let reaches = !left && held.waits.is_none() && held.home.as_deref().is_none_or(|h| h == me);
                 // What this host kept was changed by nobody since.
                 let newer = |f: &str, s: &Stamp| kept.stamps.get(f) != Some(s) && switches.get(&(t.workspace.clone(), "enabled".to_string())).is_some_and(|on| *s > on.stamp);
-                let offers = |field: &str, changed: bool| {
-                    let counts = held.stamps.get(field);
-                    let passed = |k: &Stamp| access.get(&(t.id.clone(), field.to_string())).is_some_and(|c| c.stamp > *k);
-                    let older = kept.stamps.get(field).is_some_and(|k| counts.is_none_or(|c| c < k) && !passed(k));
-                    (changed || older) && !counts.is_some_and(|c| newer(field, c))
-                };
+                let offers = |field: &str, changed: bool| changed && !held.stamps.get(field).is_some_and(|c| newer(field, c));
                 let with_theirs = |keys: &[String]| keys.iter().chain(held.access.projects.iter().filter(|k| !known.contains(*k))).cloned().collect::<Vec<_>>();
                 let was = values_of(&kept.row, with_theirs(kept_keys));
                 let mut values = values_of(t, with_theirs(keys));
