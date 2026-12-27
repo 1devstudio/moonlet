@@ -102,6 +102,11 @@ const SETUP_REPORT: [&str; 6] = ["state", "project", "identity", "command", "exi
 /// and moves it, never asked for through the log.
 const PERMISSIONS: [RecordKind; 11] =
     [WORKER, HEAVY_APPROVAL, PROJECT_FILES, SETUP_APPROVAL, CLAUDE_DEFAULTS, TEAM_FILES, FOLDER_PURGE, GIT_ARCHIVE, TEAMMATE_ACCESS, TEAM_SYNC, TEAMMATE_HOME];
+/// What a host says that cannot use team sync yet (X127).
+pub const TEAM_SYNC_LOCKED: &str = "Team sync is not available yet";
+/// The kinds team sync (X127) keeps on the account log: a host it is locked
+/// on ([`SessionManager::team_sync_available`]) goes by none of them.
+const TEAM_SYNC_KINDS: &[RecordKind] = &[TEAM_SYNC, TEAMMATE_HOME, TEAMMATE_ACCESS, TEAMMATE, ROUTINE];
 /// The permissions that count from the central host alone, never from
 /// every member, not even before it referees them.
 fn central_only(kind: &str) -> bool {
@@ -1532,6 +1537,10 @@ impl SessionManager {
                 log
             }
         };
+        let mut log = log;
+        if !self.team_sync_available() {
+            log.hide(TEAM_SYNC_KINDS);
+        }
         *self.account.lock().unwrap() = Some(Account {
             log,
             path,
@@ -1584,6 +1593,22 @@ impl SessionManager {
             Ok(()) => a.log = log,
             Err(e) => tracing::warn!("this host's teammates will ask for their homes: {e:#}"),
         }
+    }
+
+    /// Whether team sync (X127) can be used on this host
+    /// ([`crate::seams::team_sync_available`]).
+    pub fn team_sync_available(&self) -> bool {
+        !self.team_sync_locked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Runs `f`, once, with where this host's log says each teammate runs,
+    /// on a host team sync is locked on: the switch stays hidden, as off.
+    pub(super) fn with_homes_on_log<T>(&self, f: impl FnOnce() -> T) -> T {
+        let hide = |kinds| self.account.lock().unwrap().iter_mut().for_each(|a| a.log.hide(kinds));
+        hide(&TEAM_SYNC_KINDS[..1]);
+        let out = f();
+        hide(TEAM_SYNC_KINDS);
+        out
     }
 
     /// Tells the account that this host heard who the central host is, once
@@ -1650,7 +1675,7 @@ impl SessionManager {
         let mut log = named(former);
         // Another host, or this one, took the place of the one before (X127):
         // one save writes that and the new name, so a stop leaves both or none.
-        let new = account.as_deref().or(log_owner(a.log.member()).filter(|_| here));
+        let new = account.as_deref().or(log_owner(a.log.member()).filter(|_| here)).filter(|_| self.team_sync_available());
         let replaced = before.as_deref().zip(new).filter(|(old, new)| old != new);
         let mut record: Vec<Change> = replaced.map(|(old, new)| log.set(now_ms, REFEREE, old, REPLACED_BY, json!(new))).into_iter().collect();
         if let Err(e) = write_private(&a.path, &log) {
@@ -1951,6 +1976,12 @@ impl SessionManager {
         }
     }
 
+    /// The kind of synced folder called `name`: a team's is none this host
+    /// knows while team sync is locked (X127).
+    pub fn folder_kind(&self, name: &str) -> Option<&'static crate::synced_store::FolderKind> {
+        crate::synced_store::kind(name).filter(|k| k.switch != crate::synced_store::Switch::TeamSync || self.team_sync_available())
+    }
+
     /// Whether the central host turned the switch of `kind` off for
     /// workspace `workspace` after it was on (X142 12).
     pub fn folder_turned_off(&self, kind: &crate::synced_store::FolderKind, workspace: &str) -> bool {
@@ -1994,6 +2025,10 @@ impl SessionManager {
     /// account (X127). Only the central host does: off is `enabled: false`,
     /// never a delete, so it can be turned on again.
     pub fn set_team_sync(&self, workspace: &str, enabled: bool) -> Result<()> {
+        if !self.team_sync_available() {
+            // It is off already, whatever the log says.
+            return if enabled { bail!(TEAM_SYNC_LOCKED) } else { Ok(()) };
+        }
         let changes = {
             let mut account = self.account.lock().unwrap();
             let a = account.as_mut().context("team sync is kept in the account")?;
@@ -2026,7 +2061,7 @@ impl SessionManager {
     /// folder's switch is off (X142 12): a purge is of what went to other
     /// hosts. A team folder (X127) is purged a file at a time.
     pub fn purge_folder(&self, kind: &str, workspace: &str, path: Option<&str>, through: Stamp) -> Result<()> {
-        let Some(folder) = crate::synced_store::kind(kind).filter(|_| !workspace.is_empty()) else {
+        let Some(folder) = self.folder_kind(kind).filter(|_| !workspace.is_empty()) else {
             bail!("no synced folder {kind} in workspace {workspace:?}");
         };
         let team = folder.switch == crate::synced_store::Switch::TeamSync;
@@ -2653,6 +2688,9 @@ impl SessionManager {
             let me = log_owner(a.log.member()).context("this host has no worker id")?.to_string();
             let mut log = a.log.clone();
             let mut changes = make(&a.log, &mut log, &me)?;
+            if !self.team_sync_available() {
+                bail!(TEAM_SYNC_LOCKED);
+            }
             // On the central host, its own hire is confirmed with it.
             changes.extend(confirm_homes(&a.log, &mut log, self.central_here(), now_ms()));
             if changes.is_empty() {
@@ -4267,6 +4305,12 @@ impl SessionManager {
     pub(crate) fn own_changes_for(&self, to: &SessionManager) -> Vec<Change> {
         let Some((name, _)) = self.own_log() else { return Vec::new() };
         self.account_changes_for(&to.account_version()).into_iter().filter(|c| log_owner(&c.stamp.member) == log_owner(&name)).collect()
+    }
+
+    /// Makes this host one team sync is locked on, as in every release build.
+    pub(crate) fn lock_team_sync(&self) {
+        self.team_sync_locked.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.account.lock().unwrap().iter_mut().for_each(|a| a.log.hide(TEAM_SYNC_KINDS));
     }
 
     /// This member takes everything central host `central` holds, then hears

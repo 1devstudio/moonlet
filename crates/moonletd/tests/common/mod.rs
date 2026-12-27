@@ -139,6 +139,9 @@ pub fn free_port() -> u16 {
 /// The worker id of the central host [`central`] starts.
 pub const CENTRAL_ID: &str = "0f6c2a9e-9d2b-4f5e-8f1a-2b3c4d5e6f70";
 
+/// What lets a daemon use team sync, which it can't without (X127).
+pub const TEAM_SYNC: (&str, &str) = ("MOONLET_TEST_TEAM_SYNC", "1");
+
 /// The central host `studio-mini`, worker [`CENTRAL_ID`], with tailnet
 /// access on 127.0.0.1 (`MOONLET_MOBILE_ADDRS`) instead of a Tailscale
 /// address, pinging its workers every 200 ms. `extra_env` adds to its

@@ -149,6 +149,15 @@ describe("the row and questions of team sync (X127)", () => {
     expect(row({ team_files: true }, central)).toEqual({ on: false, disabled: true, hint: "Update moonlet on air to sync the team.", central: null });
   });
 
+  it("is off and cannot be used, on any host, where the daemon says it is not available", () => {
+    const locked = { on: false, disabled: true, hint: "Not available yet.", central: null };
+    expect(row({ team_files: true, team_sync: false, team_sync_available: false }, central)).toEqual(locked);
+    expect(row({ team_files: true, team_sync: true, team_sync_available: false }, member)).toEqual(locked);
+    expect(row({ team_sync: false, team_sync_available: false }, undefined)).toEqual(locked);
+    expect(row({ team_sync: false, team_sync_available: true }, central).hint).toBe("Off. Each host keeps its own teammates.");
+    expect(syncRow({ list: { team_files: true, team_sync: false, team_sync_available: false }, account: central, host: "air", others: 2 }, "wiki")).toEqual({ on: true, disabled: false, hint: "On. Pages go to every linked host of this account.", central: null });
+  });
+
   it("asks before it turns on, and says that what a teammate wrote, secrets included, reaches every Mac", () => {
     expect(switchQuestion(true, "Personal", {}, "team")).toEqual({
       title: "Sync the team of Personal?",

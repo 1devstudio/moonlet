@@ -1166,6 +1166,8 @@ export interface WikiList {
   team_files?: boolean;
   /** Whether the workspace's team is the same on every host (X127); absent from a daemon from before it: not known. */
   team_sync?: boolean;
+  /** Whether team sync can be used on this host at all (X127); absent from a daemon from before it: not known. */
+  team_sync_available?: boolean;
   /** On a member with team files on, while not in step with its central host (10a). */
   sync?: WikiSync;
   /** On the central host, its paired Macs not linked now (11). */

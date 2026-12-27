@@ -21,8 +21,9 @@ export type SyncKind = "wiki" | "team";
 const switchOf = (l: Pick<WikiList, "team_files" | "team_sync">, kind: SyncKind) => (kind === "team" ? l.team_sync : l.team_files);
 
 /** `host` is the host's label, `others` how many other hosts the account has, null when not known. */
-export function syncRow(o: { list: Pick<WikiList, "team_files" | "team_sync" | "sync"> | null; account: Pick<AccountInfo, "central"> | undefined; host: string; others: number | null }, kind: SyncKind = "wiki"): SyncRow {
+export function syncRow(o: { list: Pick<WikiList, "team_files" | "team_sync" | "team_sync_available" | "sync"> | null; account: Pick<AccountInfo, "central"> | undefined; host: string; others: number | null }, kind: SyncKind = "wiki"): SyncRow {
   const { list, account } = o;
+  if (kind === "team" && list?.team_sync_available === false) return { on: false, disabled: true, hint: "Not available yet.", central: null };
   if (list && switchOf(list, kind) === undefined) return { on: false, disabled: true, hint: `Update moonlet on ${named(o.host)} to sync the ${kind}.`, central: null };
   if (!list || !account) return { on: (list && switchOf(list, kind)) ?? false, disabled: true, hint: null, central: null };
   const on = switchOf(list, kind) === true;

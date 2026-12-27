@@ -48,7 +48,7 @@ done
 async fn mac(id: &str, name: &str, claude: bool, extra: &[(&str, &str)]) -> Daemon {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": id, "name": name, "enabled": false } }).to_string()).unwrap();
-    let mut env: Vec<(String, String)> = vec![("MOONLET_MOBILE_ADDRS".into(), "127.0.0.2".into()), ("MOONLET_TEST_LOAD".into(), "0.5".into())];
+    let mut env: Vec<(String, String)> = vec![("MOONLET_MOBILE_ADDRS".into(), "127.0.0.2".into()), ("MOONLET_TEST_LOAD".into(), "0.5".into()), (TEAM_SYNC.0.into(), TEAM_SYNC.1.into())];
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     if claude {
         env.extend(stand_in(home.path(), CLAUDE));
@@ -80,7 +80,7 @@ async fn account() -> (Daemon, Daemon, Daemon, String) {
 /// the central host's in a folder of its own.
 async fn account_with(extra: &[(&str, &str)], everywhere: bool) -> (Daemon, Daemon, Daemon, String) {
     let elsewhere = tempfile::tempdir().unwrap();
-    let mut env: Vec<(String, String)> = [("MOONLET_TEST_LOAD", "0.5")].iter().chain(extra).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let mut env: Vec<(String, String)> = [("MOONLET_TEST_LOAD", "0.5"), TEAM_SYNC].iter().chain(extra).map(|(k, v)| (k.to_string(), v.to_string())).collect();
     if everywhere {
         env.extend(stand_in(elsewhere.path(), CLAUDE));
     }

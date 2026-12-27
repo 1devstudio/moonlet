@@ -2479,6 +2479,10 @@ impl Daemon {
     }
 
     async fn handle_call(self: &Arc<Self>, conn: &Arc<Conn>, method: &str, p: Value) -> HandlerResult {
+        // Whoever asks, while it cannot be used yet (X127).
+        if method == m::TEAM_SET_SYNC && !self.sessions.team_sync_available() && params::<m::TeamSetSync>(p.clone())?.enabled {
+            return Err(RpcError::new("unavailable", moonlet_core::session::TEAM_SYNC_LOCKED));
+        }
         // A cloud machine reaches only what a worker needs (X63), for the
         // whole life of its connection: its device is forgotten while its
         // machine is being removed, but the connection stays a cloud one.
@@ -4298,7 +4302,7 @@ impl Daemon {
             return Err(RpcError::new("no_account", "this host shares no account"));
         }
         let folder: m::FolderRef = params(p.clone())?;
-        let Some(kind) = moonlet_core::synced_store::kind(&folder.kind) else {
+        let Some(kind) = self.sessions.folder_kind(&folder.kind) else {
             return Err(RpcError::new("invalid_params", "no synced folder of that kind"));
         };
         // An unknown workspace has its team files off too. Each kind goes
@@ -4448,6 +4452,7 @@ impl Daemon {
         let on = self.shows_wiki_sync(ws);
         list.team_files = Some(on);
         list.team_sync = Some(self.sessions.team_sync_enabled(ws));
+        list.team_sync_available = Some(self.sessions.team_sync_available());
         if !on {
             return;
         }

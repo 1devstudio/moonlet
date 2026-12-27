@@ -1310,6 +1310,10 @@ pub struct WikiList {
     /// when off too. None from a daemon before it, so not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_sync: Option<bool>,
+    /// Whether team sync can be used on this host at all (X127). None from a
+    /// daemon before it, so not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_sync_available: Option<bool>,
     /// On a member with team files on, while it is not in step with its
     /// central host: offline, or catching up (X142 10a). None once in step.
     #[serde(default, skip_serializing_if = "Option::is_none")]

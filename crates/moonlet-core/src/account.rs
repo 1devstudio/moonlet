@@ -245,6 +245,9 @@ pub struct Log {
     /// is worked out from a log can be kept while it stays the same
     /// ([`Self::rev`]).
     rev: u64,
+    /// The kinds this host does not go by: held and passed on, and read as
+    /// if no change of them were here ([`Self::hide`]). Not saved.
+    hidden: &'static [RecordKind],
 }
 
 /// The last [`Log::rev`] given out.
@@ -270,7 +273,15 @@ impl Log {
             former_centrals: Vec::new(),
             asks: Vec::new(),
             rev: next_rev(),
+            hidden: &[],
         }
+    }
+
+    /// Reads the log from now on as if it held no change of `kinds`, and of
+    /// every other kind as it is. They stay in it and go to other members.
+    pub fn hide(&mut self, kinds: &'static [RecordKind]) {
+        self.hidden = kinds;
+        self.rev = next_rev();
     }
 
     /// Puts change `c` under `key`: every change but [`Self::apply`]'s goes
@@ -774,17 +785,14 @@ impl Log {
 
     /// The earliest change to record `id` of `kind`: the one that made it.
     pub fn first_change(&self, kind: RecordKind, id: &str) -> Option<&Change> {
-        self.changes
-            .values()
-            .filter(|c| c.kind == kind.as_str() && c.id == id)
+        self.changes_of(kind)
+            .filter(|c| c.id == id)
             .min_by(|a, b| a.stamp.cmp(&b.stamp))
     }
 
     /// Whether record `id` of `kind` was deleted: it never comes back.
     pub fn is_deleted(&self, kind: RecordKind, id: &str) -> bool {
-        self.changes
-            .values()
-            .any(|c| c.kind == kind.as_str() && c.id == id && c.op == ChangeOp::Delete)
+        self.changes_of(kind).any(|c| c.id == id && c.op == ChangeOp::Delete)
     }
 
     /// The records of `kind` by id, counting only the changes of the
@@ -792,9 +800,7 @@ impl Log {
     /// change to it is left out, as if it never came.
     pub fn records_by_maker(&self, kind: RecordKind) -> BTreeMap<String, Record> {
         let maker: BTreeMap<&str, Option<&str>> = self
-            .changes
-            .values()
-            .filter(|c| c.kind == kind.as_str())
+            .changes_of(kind)
             .fold(BTreeMap::new(), |mut first: BTreeMap<&str, &Change>, c| {
                 let slot = first.entry(c.id.as_str()).or_insert(c);
                 if c.stamp < slot.stamp {
@@ -817,12 +823,13 @@ impl Log {
 
     /// The changes to records of `kind`, from every member.
     pub fn changes_of(&self, kind: RecordKind) -> impl Iterator<Item = &Change> {
-        self.changes.values().filter(move |c| c.kind == kind.as_str())
+        self.changes_of_kind(kind.as_str())
     }
 
     /// [`Self::changes_of`], for a kind by its name.
     pub fn changes_of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Change> + 'a {
-        self.changes.values().filter(move |c| c.kind == kind)
+        let shown = !self.hidden.iter().any(|k| k.as_str() == kind);
+        self.changes.values().filter(move |c| shown && c.kind == kind)
     }
 
     /// The records of `kind` by id, each field at its latest change.

@@ -15,6 +15,7 @@
     "build:ds": "vite build --config vite.ds.config.ts && tsc -p tsconfig.ds.json",
     "e2e:build": "../../scripts/clean-env.sh node scripts/e2e-build.mjs",
     "e2e": "../../scripts/clean-env.sh wdio run e2e/wdio.conf.ts",
+    "e2e:team-sync": "../../scripts/clean-env.sh env MOONLET_TEST_TEAM_SYNC=1 wdio run e2e/wdio.conf.ts --spec e2e/specs/team-sync.e2e.ts",
     "e2e:typecheck": "tsc -p e2e/tsconfig.json"
   },
   "dependencies": {

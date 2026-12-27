@@ -2103,7 +2103,7 @@ async fn ask_pack(s: &mut tokio::net::TcpStream, id: u64, method: &str, params: 
 /// its wiki's refused.
 #[tokio::test]
 async fn a_team_folder_offer_is_refused_while_team_sync_is_off_though_the_wiki_is_on() {
-    let (mut mini, addr) = central(&[]).await;
+    let (mut mini, addr) = central(&[TEAM_SYNC]).await;
     let ws = mini.workspaces().await[0].id.clone();
     let lab: Value = mini.call("workspace.create", json!({ "name": "Lab", "color": "blue" })).await;
     let lab = lab["id"].as_str().unwrap().to_string();
@@ -2510,7 +2510,7 @@ async fn a_central_host_with_no_account_refuses_a_folder_offer() {
 /// chat, a phone, or a Mac's daemon over its worker link.
 #[tokio::test]
 async fn team_sync_is_the_moonlet_apps_alone() {
-    let (mini, addr) = central(&[]).await;
+    let (mini, addr) = central(&[TEAM_SYNC]).await;
     let ws = mini.workspaces().await[0].id.clone();
     let on = json!({ "workspace": ws, "enabled": true });
     let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
@@ -2598,7 +2598,7 @@ async fn a_paired_macs_app_asks_for_a_home_on_that_mac_alone() {
 /// member's worker link. With no kind it is the wiki's, as before.
 #[tokio::test]
 async fn a_team_folders_file_is_purged_from_the_central_hosts_app_while_team_sync_is_on() {
-    let (mut mini, addr) = central(&[]).await;
+    let (mut mini, addr) = central(&[TEAM_SYNC]).await;
     let ws = mini.workspaces().await[0].id.clone();
     let log = "5f2a9c1e7b3d/memory/log/2026-12-19.md";
     let purge = json!({ "kind": "team", "workspace": ws, "path": log });

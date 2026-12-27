@@ -27,7 +27,7 @@ const PAST_THE_NEXT_ROUNDS: Duration = Duration::from_millis(3_000);
 async fn mac(id: &str, name: &str, timers: &[(&'static str, &'static str)]) -> Daemon {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": id, "name": name, "enabled": false } }).to_string()).unwrap();
-    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5")].into_iter().chain(timers.iter().copied()).collect();
+    let env: Vec<(&str, &str)> = [("MOONLET_MOBILE_ADDRS", "127.0.0.2"), ("MOONLET_TEST_LOAD", "0.5"), TEAM_SYNC].into_iter().chain(timers.iter().copied()).collect();
     Daemon::start(home, &env).await
 }
 
@@ -40,7 +40,7 @@ async fn link(mac: &Daemon, central: &Daemon, addr: &str, name: &str) {
 /// The central host and two Macs in one account with team sync on, and
 /// teammate Mira hired on the MacBook, its home, listed on all three.
 async fn account(timers: &[(&'static str, &'static str)]) -> (Daemon, Daemon, Daemon, Teammate) {
-    let env: Vec<(&str, &str)> = [("MOONLET_TEST_LOAD", "0.5")].into_iter().chain(timers.iter().copied()).collect();
+    let env: Vec<(&str, &str)> = [("MOONLET_TEST_LOAD", "0.5"), TEAM_SYNC].into_iter().chain(timers.iter().copied()).collect();
     let (mini, addr) = central(&env).await;
     let book = mac(BOOK, "Alex's MacBook Pro", timers).await;
     let air = mac(AIR, "Alex's MacBook Air", timers).await;

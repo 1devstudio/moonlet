@@ -73,8 +73,20 @@ impl SessionManager {
     /// a teammate that no longer runs here end first: its home moved, waits
     /// for a word, or it was let go. Returns the team as it was before, each
     /// teammate with its chats, and this host's worker id, when it changed.
+    /// Where team sync is locked, a team that was synced before is taken once,
+    /// as when the central host turns it off, and the log is not read again.
     fn team_from_log(&self) -> Option<(Vec<(Teammate, Vec<TerminalId>)>, String)> {
         let _one = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
+        if self.team_sync_available() {
+            return self.team_read_from_log();
+        }
+        if self.team.synced().is_empty() {
+            return None;
+        }
+        self.with_homes_on_log(|| self.team_read_from_log())
+    }
+
+    fn team_read_from_log(&self) -> Option<(Vec<(Teammate, Vec<TerminalId>)>, String)> {
         let (on, me) = self.team_sync_on()?;
         let live: BTreeSet<String> = self.list_workspaces().into_iter().map(|w| w.id).collect();
         let mut synced: BTreeSet<String> = on.intersection(&live).cloned().collect();
@@ -3318,6 +3330,178 @@ mod tests {
         let t = h.book.list_team().remove(0);
         assert_eq!((t.home.as_deref(), t.chat, t.write_dirs), (Some("air"), None, vec![dir]));
         assert!(!h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// The records of team sync's own kinds among `changes`.
+    fn of_team_sync(changes: Vec<Change>) -> Vec<Change> {
+        changes.into_iter().filter(|c| ["team_sync", "teammate", "teammate_access", "teammate_home", "routine"].contains(&c.kind.as_str())).collect()
+    }
+
+    /// Host `n` after its daemon started again, with team sync locked.
+    fn again_locked(h: &Hosts, n: usize, name: &str) -> Arc<SessionManager> {
+        let dir = h._homes[n].path();
+        let m = SessionManager::load(dir.join("state.json"), dir.join("worktrees"), TerminalManager::new(dir.join("t.sock"), Default::default()));
+        m.lock_team_sync();
+        m.attach_account(dir.join("account.json"), name).unwrap();
+        m.set_central_account(Some("mini".into()));
+        m.sync_team();
+        m
+    }
+
+    /// X127 (the lock): a member team sync is locked on goes on with its own
+    /// teammates as they are, whatever the central host sets: the switch,
+    /// another home, other access, a teammate of its own. It writes no
+    /// record of theirs, and passes on nothing less.
+    #[tokio::test]
+    async fn a_host_team_sync_is_locked_on_goes_by_nothing_the_account_says_of_a_team() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.book.lock_team_sync();
+        let mira = hire(&h.book, "Mira");
+        let mut standup = routine("Stand-up", "9:00");
+        standup.id = "r1".into();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec!["linear".into()]), routines: Some(vec![standup]), ..Default::default() }, bin).unwrap();
+        let chat = h.book.teammate_chat(&mira.id, bin).unwrap();
+        wait_until("its agent starts", || starts(&h.book, &mira.id).len() == 1).await;
+        let (before, file) = (h.book.list_team(), std::fs::read(h._homes[1].path().join("team.json")).unwrap());
+
+        let noa = hire(&h.mini, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        for (kind, field, value) in [
+            ("teammate", "workspace", serde_json::json!(ws(&h.mini))),
+            ("teammate", "name", serde_json::json!("Mira")),
+            ("teammate", "role", serde_json::json!("QA")),
+            ("teammate", "paused_at", serde_json::json!(now_ms())),
+            ("teammate_access", "connectors", serde_json::json!([])),
+            ("teammate_home", "host", serde_json::json!("air")),
+            ("teammate_home", "epoch", serde_json::json!(5)),
+        ] {
+            written_by_itself(&h.mini, kind, &mira.id, field, value);
+        }
+        h.sync();
+        assert_eq!(h.air.list_team().len(), 2, "a host it can be used on lists both");
+        let same = |m: &SessionManager, when: &str| {
+            assert_eq!(m.list_team(), before, "{when}");
+            assert!(!m.team_sync_enabled(&ws(m)), "{when}");
+            assert!(m.runs_here(&before[0]).is_ok(), "{when}");
+            assert_eq!(std::fs::read(h._homes[1].path().join("team.json")).unwrap(), file, "{when}");
+            assert_eq!(of_team_sync(m.own_changes_for(&h.air)), [], "{when}");
+            assert!(of_team_sync(m.account_changes_for(&Default::default())).iter().any(|c| c.id == noa.id), "it holds the others' for whoever asks: {when}");
+        };
+        same(&h.book, "while it runs");
+        assert!(h.book.terminals.list().iter().any(|i| i.id == chat));
+        assert_eq!(starts(&h.book, &mira.id).len(), 1);
+
+        // Deleted by the central host, it stays here all the same.
+        h.mini.let_go_teammate(&mira.id).unwrap();
+        h.sync();
+        same(&h.book, "let go elsewhere");
+        same(&again_locked(&h, 1, "book"), "after a restart");
+    }
+
+    /// X127 (the lock): on a central host team sync is locked on nobody turns
+    /// it on, by its app or by a record, off changes nothing, and moving or
+    /// confirming a home answers as with team sync off.
+    #[tokio::test]
+    async fn a_central_host_team_sync_is_locked_on_refuses_to_turn_it_on() {
+        let h = hosts().await;
+        let off = |h: &Hosts, id: &str| (h.mini.move_teammate_home(id, "book", 0).unwrap_err().to_string(), h.mini.confirm_teammate_home(id, 1, &Default::default()).unwrap_err().to_string());
+        let noa = hire(&h.mini, "Noa");
+        let unlocked = off(&h, &noa.id);
+        h.mini.lock_team_sync();
+        let version = h.mini.account_version();
+        assert_eq!(h.mini.set_team_sync(&ws(&h.mini), true).unwrap_err().to_string(), "Team sync is not available yet");
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        assert_eq!(off(&h, &noa.id), unlocked);
+        assert_eq!(unlocked, (format!("no teammate {}", noa.id), "Noa's team is not synced, so it runs here".to_string()));
+        // Nothing of a team goes on its log, whatever asks for it.
+        let kim = serde_json::json!({ "workspace": ws(&h.mini), "name": "Kim", "role": "QA" });
+        assert_eq!(h.mini.hire_on_log("t-kim", kim.as_object().unwrap(), &Default::default()).unwrap_err().to_string(), "Team sync is not available yet");
+        assert_eq!(h.mini.account_version(), version);
+
+        // As it could be left in its own log, or be written into a member's.
+        written_by_itself(&h.mini, "team_sync", &ws(&h.mini), "enabled", serde_json::json!(true));
+        written_by_itself(&h.book, "team_sync", &ws(&h.book), "enabled", serde_json::json!(true));
+        let mira = hire(&h.mini, "Mira");
+        h.sync();
+        assert!(!h.mini.team_sync_enabled(&ws(&h.mini)));
+        h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+        assert_eq!(h.mini.list_team().iter().map(|t| (&t.id, t.home.is_some(), t.runs_here)).collect::<Vec<_>>(), [(&noa.id, false, true), (&mira.id, false, true)]);
+        assert_eq!(of_team_sync(h.mini.own_changes_for(&h.book)), []);
+        assert!(of_team_sync(h.mini.account_changes_for(&Default::default())).iter().all(|c| c.kind == "team_sync"));
+    }
+
+    /// X127 (the lock): where no host can use team sync, a change of the
+    /// central host, a restart and a link again leave every team as it was,
+    /// and the account says nothing of it.
+    #[tokio::test]
+    async fn a_change_of_central_host_asks_nothing_where_team_sync_is_locked() {
+        let h = hosts().await;
+        for (m, name) in h.all().into_iter().zip(["Noa", "Mira", "Edgar"]) {
+            m.lock_team_sync();
+            hire(m, name);
+        }
+        h.sync();
+        let teams: Vec<Vec<Teammate>> = h.all().iter().map(|m| m.list_team()).collect();
+        takes_over(&h.air, "mini");
+        h.mini.set_central_here(false);
+        for m in [&h.mini, &h.book] {
+            m.exchange_with(&h.air, Some("air"));
+            m.exchange_with(&h.air, None);
+            m.sync_team();
+        }
+        let after: Vec<Vec<Teammate>> = h.all().iter().map(|m| m.list_team()).collect();
+        assert_eq!(after, teams);
+        assert!(after.iter().flatten().all(|t| t.home_wait.is_none() && t.runs_here));
+        assert_eq!(again_locked(&h, 1, "book").list_team(), teams[1]);
+        let said = h.air.account_changes_for(&Default::default());
+        assert_eq!(of_team_sync(said.clone()), []);
+        let fields: BTreeSet<&str> = said.iter().filter(|c| c.kind == "referee" || c.kind == "worker").filter_map(|c| match &c.op { moonlet_proto::types::ChangeOp::Set { field, .. } => Some(field.as_str()), _ => None }).collect();
+        assert_eq!(fields.into_iter().filter(|f| ["replaced_by", "alone", "heard"].contains(f)).collect::<Vec<_>>(), Vec::<&str>::new());
+    }
+
+    /// X127 (the lock): a team that was synced before is each home's own from
+    /// the start that finds team sync locked, as when it is turned off, also
+    /// when that cannot be saved at once: nobody is lost, what runs goes on,
+    /// and what waited for a word still does. The log is not read again.
+    #[tokio::test]
+    async fn a_team_synced_before_is_each_homes_own_where_team_sync_is_locked() {
+        let (h, mira, chat, _chats) = running_on_book().await;
+        let noa = hire(&h.mini, "Noa");
+        let edgar = hire(&h.mini, "Edgar");
+        h.sync();
+        h.mini.move_home(&edgar.id, "air", 1).unwrap();
+        h.sync();
+        let blocked = not_saved(&h, 1);
+        for m in h.all() {
+            m.lock_team_sync();
+            m.sync_team();
+        }
+        assert_eq!(h.book.list_team().len(), 3, "not taken while it cannot be saved");
+        drop(blocked);
+        h.book.save_team_again();
+
+        let own = |m: &SessionManager| m.list_team().into_iter().map(|t| (t.id, t.home_wait, t.runs_here)).collect::<Vec<_>>();
+        let kept = || {
+            assert_eq!(own(&h.mini), [(noa.id.clone(), None, true)]);
+            assert_eq!(own(&h.book), [(mira.id.clone(), None, true)]);
+            assert_eq!(own(&h.air), [(edgar.id.clone(), Some(HomeWait::Confirm), false)]);
+        };
+        kept();
+        assert_eq!(h.book.list_team()[0].connectors, ["linear"]);
+        assert!(h.book.terminals.list().iter().any(|i| i.id == chat));
+        assert_eq!(starts(&h.book, &mira.id).len(), 1);
+
+        for (n, name) in [(1, "book"), (2, "air")] {
+            assert_eq!(own(&again_locked(&h, n, name)), own([&h.mini, &h.book, &h.air][n]));
+        }
+        written_by_itself(&h.mini, "teammate_home", &mira.id, "host", serde_json::json!("air"));
+        written_by_itself(&h.mini, "teammate_home", &mira.id, "epoch", serde_json::json!(5));
+        h.sync();
+        kept();
+        // The user's word on the Mac it waits on.
+        confirm(&h.air, &edgar.id, 2).unwrap();
+        assert_eq!(own(&h.air), [(edgar.id.clone(), None, true)]);
     }
 
     /// #board-search on `m`, with the first project it has and Mira in it.

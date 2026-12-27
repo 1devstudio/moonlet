@@ -40,6 +40,17 @@ where
         .collect()
 }
 
+/// Whether team sync (X127) can be used in this build: not yet. Only a debug
+/// build with `MOONLET_TEST_TEAM_SYNC=1` has it, for its tests, and core's
+/// own unit tests.
+pub fn team_sync_available() -> bool {
+    cfg!(test) || team_sync_unlocked(std::env::var_os("MOONLET_TEST_TEAM_SYNC").as_deref(), !cfg!(debug_assertions))
+}
+
+fn team_sync_unlocked(setting: Option<&std::ffi::OsStr>, release: bool) -> bool {
+    !release && setting.is_some_and(|v| v == "1")
+}
+
 /// Drops the test seams from this process's environment in a release build.
 ///
 /// # Safety
@@ -60,7 +71,7 @@ pub unsafe fn drop_in_release() {
 mod tests {
     use super::*;
 
-    const ENV: [&str; 13] = [
+    const ENV: [&str; 14] = [
         "PATH",
         "MOONLET_CLAUDE_MANAGED_SETTINGS",
         "MOONLET_CLOUD_FAKE",
@@ -70,6 +81,7 @@ mod tests {
         "MOONLET_SOCK",
         "MOONLET_TEST_APP_EXE",
         "MOONLET_TEST_SSHD_EXE",
+        "MOONLET_TEST_TEAM_SYNC",
         "MOONLET_TEST_UNREACHABLE_MS",
         "MOONLET_MOBILE_ADDRS",
         "MOONLET_TAILSCALE",
@@ -87,11 +99,22 @@ mod tests {
                 "MOONLET_SYNC_LOCAL_ORIGINS",
                 "MOONLET_TEST_APP_EXE",
                 "MOONLET_TEST_SSHD_EXE",
+                "MOONLET_TEST_TEAM_SYNC",
                 "MOONLET_TEST_UNREACHABLE_MS",
                 "MOONLET_MOBILE_ADDRS",
                 "MOONLET_TAILSCALE",
             ]
         );
+    }
+
+    #[test]
+    fn team_sync_is_available_only_where_a_debug_build_is_told_so() {
+        let one = Some(std::ffi::OsStr::new("1"));
+        assert!(!team_sync_unlocked(one, true), "a release build, whatever it is told");
+        assert!(!team_sync_unlocked(None, true));
+        assert!(!team_sync_unlocked(None, false), "a debug build told nothing");
+        assert!(!team_sync_unlocked(Some(std::ffi::OsStr::new("0")), false));
+        assert!(team_sync_unlocked(one, false));
     }
 
     #[test]

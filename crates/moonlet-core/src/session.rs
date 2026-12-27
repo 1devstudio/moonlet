@@ -30,7 +30,7 @@ use crate::terminal::{TerminalManager, expand_home};
 mod account;
 mod team_sync;
 pub(crate) use account::{changed_here, take_narrowed};
-pub use account::{AccessOnLog, RoutineOnLog, RoutinesEdit, TeamOnLog, TeammateOnLog, WorkerSettings, account_git_field, new_routine_id};
+pub use account::{AccessOnLog, TEAM_SYNC_LOCKED, RoutineOnLog, RoutinesEdit, TeamOnLog, TeammateOnLog, WorkerSettings, account_git_field, new_routine_id};
 
 const STATE_VERSION: u32 = 3;
 /// How many sessions' PRs are looked up on GitHub at once, whichever app or
@@ -400,6 +400,10 @@ pub struct SessionManager {
     /// is attached, and on every `link.set`; true until then, as for a host
     /// with no link.
     central_here: std::sync::atomic::AtomicBool,
+    /// Whether team sync cannot be used here
+    /// ([`crate::seams::team_sync_available`]): this host then goes by none
+    /// of its records on the account log, and writes none.
+    team_sync_locked: std::sync::atomic::AtomicBool,
     /// The design store (X101), once the daemon has set it.
     design: std::sync::OnceLock<crate::design::store::Store>,
     refs: std::sync::OnceLock<Arc<crate::artifact::refs::Refs>>,
@@ -743,6 +747,7 @@ impl SessionManager {
             kept_listed: Mutex::new(std::collections::BTreeSet::new()),
             account: Mutex::new(None),
             central_here: std::sync::atomic::AtomicBool::new(true),
+            team_sync_locked: std::sync::atomic::AtomicBool::new(!crate::seams::team_sync_available()),
             design: std::sync::OnceLock::new(),
             refs: std::sync::OnceLock::new(),
         });

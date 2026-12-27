@@ -92,6 +92,8 @@ function makeWorld(root: string): World {
       // The team check every second, not 15 s: it indexes the wiki's pages
       // (X142 5f), so a page a spec writes is listed with its title at once.
       MOONLET_TEST_TEAM_WATCH_MS: "1000",
+      // Team sync (X127) is locked, as in a release build, but for `pnpm e2e:team-sync`.
+      ...(process.env.MOONLET_TEST_TEAM_SYNC && { MOONLET_TEST_TEAM_SYNC: process.env.MOONLET_TEST_TEAM_SYNC }),
       // Delete in the Files tab (X98) moves here, not to the user's own Trash.
       MOONLET_TRASH_DIR: join(root, "trash"),
       // Download as HTML (X99) saves here, with no save dialog.

@@ -3,7 +3,9 @@
 // turns team sync on. A teammate hired there shows in this app's Team section,
 // on its page and in the team overview with "Runs on <host>", and a teammate
 // hired here shows on the central host with its home. Letting go on the
-// central host removes the teammate from this app.
+// central host removes the teammate from this app. Team sync is locked but in
+// `pnpm e2e:team-sync`, so `pnpm e2e` skips it; what the locked switch shows is
+// in `team-wiki-sync.e2e.ts`.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -41,7 +43,7 @@ const stop = () => {
   }
 };
 
-describe("team across two hosts", () => {
+(w.env.MOONLET_TEST_TEAM_SYNC ? describe : describe.skip)("team across two hosts", () => {
   let ws = "";
   // The link's host: the central host's network name, for the Hosts selectors.
   let name = "";

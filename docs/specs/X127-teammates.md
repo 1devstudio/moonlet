@@ -127,6 +127,8 @@ Step 2 (1DE-79) makes the team the same on every host. Its sections, in order: "
 
 ### Team sync (Step 2)
 
+**Not available yet:** team sync is locked in every release build, as "While team sync is locked" below says. The rest of this section, and the sections after it, say how it works where it can be used.
+
 The central host turns team sync on per workspace. While it is on, the workspace's team is the account log's, the same on every host. Tests are in `moonlet-core` `session/team_sync.rs` unless named otherwise.
 
 - [x] **The switch** is a record of its own, `team_sync`, by workspace id, with `enabled`. Only the central host's change counts, not before it referees; a member's, through its app or written into its log, counts nowhere. Off is `enabled: false`, never a delete. It is not the wiki's switch: turning team files on never turns team sync on. (`team_sync_is_turned_on_and_off_by_the_central_host_alone` in `session/account.rs`)
@@ -178,6 +180,20 @@ The central host turns team sync on per workspace. While it is on, the workspace
   (`edits_made_while_team_sync_was_off_count_when_it_is_on_again`, `a_home_that_comes_back_takes_what_changed_since_team_sync_was_on_again`, `a_value_a_home_only_kept_is_not_offered_as_team_sync_turns_on_again`, `a_team_taken_again_after_a_failed_save_keeps_what_another_host_changed_since`, `access_a_central_host_before_took_away_stays_away_under_a_new_one`, `access_a_home_missed_the_change_of_is_not_offered_under_a_new_central_host`, `an_edit_made_while_team_sync_was_off_counts_though_the_home_moved_since`, `a_routine_changed_elsewhere_since_stays_though_its_home_deleted_it_before`, `what_a_host_wrote_while_its_team_could_not_be_saved_counts_as_taken`, `what_was_changed_on_a_home_before_it_heard_of_the_move_counts_once_team_sync_is_on_again`)
 - [x] With team sync on in the account and not taken on this host yet, as when its team could not be saved, a hire, an edit or a let-go made here takes the team first and then goes through the log. While that is not possible it is refused with the reason, and nothing changes. (`an_edit_on_a_host_that_has_not_taken_team_sync_yet_takes_it_first_or_is_refused`)
 - [ ] An older moonlet in the account does not know `team_sync`: it keeps its own roster and never writes its teammates, until it is updated.
+
+### While team sync is locked (Step 2)
+
+Team sync is not ready yet, so no release build can use it, and every host goes on as with it never turned on. Tests are in `moonlet-core` `session/team_sync.rs` unless named otherwise.
+
+- [x] **One place says so:** `team_sync_available` in `moonlet-core` `seams.rs`. A release build always says no. A debug build says yes only with `MOONLET_TEST_TEAM_SYNC=1` in the daemon's own environment, read once as it starts: in the shell of a chat or of a CLI call it does nothing. (`team_sync_is_available_only_where_a_debug_build_is_told_so`, `a_release_build_drops_every_test_seam` in `seams.rs`, `nobody_turns_team_sync_on_while_it_is_locked` in `moonletd/tests/team_locked.rs`)
+- [x] **Nobody turns it on.** `team.set_sync` with `enabled: true` is refused for every caller with "Team sync is not available yet"; `false` is taken and changes nothing. `team.move_home` and `team.confirm_home` answer as with team sync off. (`nobody_turns_team_sync_on_while_it_is_locked` in `moonletd/tests/team_locked.rs`, `a_central_host_team_sync_is_locked_on_refuses_to_turn_it_on`)
+- [x] **The account log changes nothing here.** The host keeps the records of team sync that others wrote (`team_sync`, `teammate`, `teammate_access`, `teammate_home`, `routine`) and passes them on, but reads them as if they weren't there, a switch that is on included. It writes none, nor which host took another's place. (`a_host_team_sync_is_locked_on_goes_by_nothing_the_account_says_of_a_team`, `a_change_of_central_host_asks_nothing_where_team_sync_is_locked`)
+- [x] **An update changes no team,** whichever host is updated first, over a restart and a change of central host. (`a_home_of_0_2_16_stays_as_it_is`, `two_linked_macs_keep_their_teams_through_the_update_and_a_change_of_central_host` in `moonletd/tests/team_locked.rs`)
+- [x] **A team synced before,** as only a test build could have it, is taken once as when team sync is turned off: each host keeps the teammates it is the home of, and one that waited for a word still waits. (`a_team_synced_before_is_each_homes_own_where_team_sync_is_locked`)
+- [x] **No team folder** goes to or comes from another host. `folder.*` and `team.purge_folder` answer for the kind `team` as for a kind they don't know. (`a_teammates_folder_goes_neither_way_with_a_host_team_sync_is_locked_on` in `moonletd/tests/team_locked.rs`)
+- [ ] **The app** shows the switch off and disabled, with "Not available yet.", as `team_sync_available: false` in `team.wiki` says; from a daemon without it, it shows the switch as before. ("is off and cannot be used, on any host, where the daemon says it is not available" in `wikiSync.test.ts`; `team-wiki-sync.e2e.ts`. Screenshot pending.)
+
+**To unlock it:** the tests set aside as "team sync is not ready yet" pass, a change to a central host that is new to the account keeps every teammate's home and access, and `team_sync_available` says yes in a release build. A host that was locked then writes its own teammates to the log as team sync turns on for the first time, as "The first write" says.
 
 ### The home host (Step 2)
 
@@ -285,7 +301,7 @@ As drawn in the `team` design: `empty`, `hire`, `hire--projects-open`, `index`, 
 - `team.let_go { id }` → `{}`
 - `team.chat { id }` → `{ chat }`: the teammate's chat, started when it has none
 - `team.set_sync { workspace, enabled }` → `true`: team sync on or off for a workspace (Step 2), the central host's alone
-- `team.wiki` → `WikiList` also says `team_sync`: whether the workspace's team sync is on (Step 2)
+- `team.wiki` → `WikiList` also says `team_sync`: whether the workspace's team sync is on, and `team_sync_available`: whether it can be used on this host (Step 2)
 - `team.move_home { teammate, to, epoch }` → `{ teammate, note? }`: moves a synced teammate's home (Step 2), the central host's alone, from the moonlet app on it or a paired Mac's app
 - `team.confirm_home { id, epoch, access }` → `Teammate`: the user confirms a moved home on that Mac with the access shown (Step 2), from the moonlet app on that Mac alone
 - Event `team.changed {}`

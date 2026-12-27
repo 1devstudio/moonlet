@@ -3276,7 +3276,7 @@ async fn a_cloud_machine_registers_only_the_worker_id_its_record_keeps() {
 /// (X127).
 #[tokio::test]
 async fn a_cloud_machine_never_sets_team_files_or_purges() {
-    let c = cloud().await;
+    let c = cloud_with(SHOP_CONFIG, &[common::TEAM_SYNC]).await;
     c.ready().await;
     let token = c.machine_token();
     let ws: Vec<Value> = c.d.call("workspace.list", json!({})).await;
