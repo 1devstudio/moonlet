@@ -993,6 +993,11 @@ impl Mobile {
         self.data.lock().unwrap().devices.iter().find(|d| d.id == id && d.worker_link).and_then(|d| d.worker.clone())
     }
 
+    /// The worker id of paired Mac `id`, once its daemon named it.
+    pub fn mac_of(&self, id: &str) -> Option<String> {
+        self.data.lock().unwrap().devices.iter().find(|d| d.id == id && !d.worker_link).and_then(|d| d.worker.clone())
+    }
+
     /// Whether device `id`, or a worker link it asked for, is paired: the
     /// worker ids `id` registered stay that Mac's while its link moves.
     pub fn holds_ids_of(&self, id: &str) -> bool {

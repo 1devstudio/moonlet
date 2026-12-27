@@ -2558,7 +2558,7 @@ async fn moving_a_teammates_home_is_the_moonlet_apps_alone() {
 #[tokio::test]
 async fn confirming_a_moved_home_is_the_moonlet_app_on_that_mac_alone() {
     let (mini, addr) = central(&[]).await;
-    let confirm = json!({ "id": "t-none", "epoch": 2 });
+    let confirm = json!({ "id": "t-none", "epoch": 2, "access": {} });
     let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
     let e = cli.request::<_, Value>("team.confirm_home", confirm.clone()).await.unwrap_err();
     assert!(e.to_string().contains("forbidden"), "from the CLI: {e}");
@@ -2572,6 +2572,24 @@ async fn confirming_a_moved_home_is_the_moonlet_app_on_that_mac_alone() {
     assert_eq!(refused(&ask(&mut mac_app, 40, "team.confirm_home", confirm.clone()).await), Some("forbidden"), "from a paired Mac's app");
     let e = mini.try_call("team.confirm_home", confirm).await.unwrap_err();
     assert!(!e.contains("forbidden") && e.contains("no teammate t-none"), "from the app: {e}");
+}
+
+/// X127: a paired Mac's app asks the central host for a teammate's home on
+/// that Mac alone, once its daemon named it; the central host's own app gives
+/// one on any.
+#[tokio::test]
+async fn a_paired_macs_app_asks_for_a_home_on_that_mac_alone() {
+    let (mini, addr) = central(&[]).await;
+    let home = |to: &str| json!({ "teammate": "t-none", "to": to, "epoch": 0 });
+    let mac = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
+    let mut app = raw(&addr, &mac, "moonlet-app").await;
+    ask(&mut app, 1, "worker.credential", json!({ "replace": false, "worker": BOOK })).await;
+    let other = ask(&mut app, 2, "team.move_home", home(AIR)).await;
+    assert_eq!(refused(&other), Some("forbidden"), "for another Mac: {other:?}");
+    let own = ask(&mut app, 3, "team.move_home", home(BOOK)).await;
+    assert_ne!(refused(&own), Some("forbidden"), "for its own: {own:?}");
+    let e = mini.try_call("team.move_home", home(AIR)).await.unwrap_err();
+    assert!(!e.contains("forbidden"), "from the central host's app: {e}");
 }
 
 /// X127: the central host's app purges a file of a team folder, by

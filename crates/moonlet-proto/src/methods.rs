@@ -2924,11 +2924,26 @@ pub struct MembersAway {
     pub away: std::collections::BTreeMap<String, crate::types::Away>,
 }
 
-/// `team.confirm_home`: the teammate, and the home number confirmed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `team.confirm_home`: the teammate, the home number confirmed, and what
+/// the card said it may reach.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TeamConfirmHome {
     pub id: String,
     pub epoch: u64,
+    pub access: HomeAccess,
+}
+
+/// What the card on a new home says the teammate may reach there (X127).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeAccess {
+    pub mode: Option<String>,
+    pub chat_mode: Option<String>,
+    pub project_ids: Vec<String>,
+    pub all_projects: bool,
+    pub connectors: Vec<String>,
+    pub max_sessions: Option<u32>,
+    pub spend_per_day: Option<f64>,
 }
 
 /// `team.purge_folder`: the folder's kind, the workspace, and the file's

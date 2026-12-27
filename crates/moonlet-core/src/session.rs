@@ -29,7 +29,7 @@ use crate::terminal::{TerminalManager, expand_home};
 
 mod account;
 mod team_sync;
-pub(crate) use account::take_narrowed;
+pub(crate) use account::{changed_here, take_narrowed};
 pub use account::{AccessOnLog, RoutineOnLog, RoutinesEdit, TeamOnLog, TeammateOnLog, WorkerSettings, account_git_field, new_routine_id};
 
 const STATE_VERSION: u32 = 3;
@@ -2039,6 +2039,10 @@ impl SessionManager {
         if self.team.is_synced(&now.workspace) {
             return self.update_synced(now, req, relaunch, bin);
         }
+        // Every host lists it as the log has it: an edit here would be lost.
+        if matches!(now.home_wait, Some(moonlet_proto::types::HomeWait::Choose { .. })) {
+            self.runs_here(&now)?;
+        }
         // As asked, for team sync turned on before the write below.
         let asked = req.clone();
         if let Some(dirs) = req.write_dirs.take() {
@@ -2510,7 +2514,8 @@ impl SessionManager {
         // was.
         let switch = self.team_switch.lock().unwrap_or_else(|e| e.into_inner());
         let workspace = self.team.get(id).map(|t| t.workspace);
-        if workspace.as_deref().is_some_and(|ws| self.team.is_synced(ws)) {
+        // Off the log too with team sync off: another host would list it again.
+        if self.on_account(id) || workspace.as_deref().is_some_and(|ws| self.team.is_synced(ws)) {
             drop(switch);
             // Final on every host; its chat ends where it runs (X127).
             self.let_go_on_log(id)?;

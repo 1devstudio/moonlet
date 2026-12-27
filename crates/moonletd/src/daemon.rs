@@ -3466,6 +3466,9 @@ impl Daemon {
                     return Err(RpcError::new("forbidden", "only the moonlet app moves a teammate's home"));
                 }
                 let r: m::TeamMoveHome = params(p)?;
+                if conn.phone.as_deref().and_then(|d| self.mobile.mac_of(d)).is_some_and(|mac| mac != r.to) {
+                    return Err(RpcError::new("forbidden", "another Mac's app gives a teammate a home on that Mac alone"));
+                }
                 let old = self.sessions.team_on_log().teammates.into_iter().find(|t| t.id == r.teammate).and_then(|t| t.home);
                 let sessions = self.sessions.clone();
                 let teammate = blocking(move || sessions.move_teammate_home(&r.teammate, &r.to, r.epoch)).await?;
@@ -3477,7 +3480,7 @@ impl Daemon {
                 app_only(conn, "what a teammate may reach on this Mac")?;
                 let r: m::TeamConfirmHome = params(p)?;
                 let sessions = self.sessions.clone();
-                ok(blocking(move || sessions.confirm_teammate_home(&r.id, r.epoch)).await?)
+                ok(blocking(move || sessions.confirm_teammate_home(&r.id, r.epoch, &r.access)).await?)
             }
             m::HEAVY_APPROVE => {
                 self.app_or_paired_mac(conn, "heavy commands")?;

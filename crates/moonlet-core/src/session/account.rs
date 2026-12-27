@@ -185,18 +185,50 @@ fn members_in(log: &Log) -> BTreeSet<String> {
     log.version().keys().filter_map(|n| log_owner(n)).map(String::from).collect()
 }
 
+/// The field and the value change `c` sets, if it does.
+fn set_to(c: &Change) -> Option<(&str, &Value)> {
+    if let ChangeOp::Set { field, value } = &c.op { Some((field, value)) } else { None }
+}
+
+/// The change with which central host `referee` last took over in `log`.
+fn took_over<'a>(log: &'a Log, referee: Option<&str>) -> Option<&'a Change> {
+    let took = |c: &&Change| referee == Some(c.id.as_str()) && log_owner(&c.stamp.member) == referee && set_to(c).is_some_and(|(f, _)| f == "since");
+    log.changes_of(REFEREE).filter(took).max_by(|a, b| a.stamp.cmp(&b.stamp))
+}
+
+/// Whether the central host wrote `c` after it `took` over (X127): by its
+/// place in its log, as a copy of an older change keeps that one's time.
+fn came_after(c: &Change, took: Option<&Change>) -> bool {
+    took.is_none_or(|t| if t.stamp.member == c.stamp.member { c.seq > t.seq } else { c.stamp > t.stamp })
+}
+
+/// The teammates of `log` with no home in `homes` that had one before,
+/// whichever central host gave it, counting then or not (X127), each with
+/// the last: they wait for the user's choice. One a host gave itself while
+/// alone in its account ([`SessionManager::set_central_here`]) is none.
+fn waiting<'a>(log: &'a Log, homes: &Homes) -> Map<&'a str, &'a str> {
+    let sets = |kind, of: &'static str| log.changes_of(kind).filter_map(move |c| set_to(c).filter(|(f, _)| *f == of).map(|(_, v)| (c, v)));
+    let alone: Map<&str, u64> = sets(REFEREE, "alone").map(|(c, _)| (c.stamp.member.as_str(), c.seq)).collect();
+    let hosts: Map<(&str, &Stamp), &str> = sets(TEAMMATE_HOME, "host").filter_map(|(c, v)| Some(((c.id.as_str(), &c.stamp), v.as_str()?))).collect();
+    let mut given: Vec<_> = sets(TEAMMATE_HOME, "epoch").filter(|(c, _)| !homes.contains_key(&c.id) && alone.get(c.stamp.member.as_str()).is_none_or(|n| c.seq > *n)).filter_map(|(c, v)| Some((v.as_u64()?, &c.stamp, c.id.as_str()))).collect();
+    given.sort();
+    given.into_iter().filter_map(|(_, stamp, id)| Some((id, *hosts.get(&(id, stamp))?))).collect()
+}
+
 /// Each teammate's home in `log` (X127), whose central host is `referee`
 /// once it referees permissions: the [`TEAMMATE_HOME`] the central host
 /// wrote, its latest `host` with its `epoch`. Nothing else makes a home: a
 /// host's claim only asks the central host to confirm it, and before the
-/// central host referees, no teammate has one. A home names a member, a
+/// central host referees, no teammate has one. One it wrote before it last
+/// took over counts no more ([`took_over`]). A home names a member, a
 /// worker id that owns a log in the account: a cloud machine never does
 /// (X63), so it is never a home. A home counts only whole ([`home_changes`]):
 /// a host that has only the first part of a move lists none.
 fn teammate_homes(log: &Log, referee: Option<&str>) -> Homes {
     let Some(referee) = referee else { return Homes::new() };
     let members = members_in(log);
-    let (latest, _) = latest_where(log, TEAMMATE_HOME, |c| log_owner(&c.stamp.member) == Some(referee));
+    let took = took_over(log, Some(referee));
+    let (latest, _) = latest_where(log, TEAMMATE_HOME, |c| log_owner(&c.stamp.member) == Some(referee) && came_after(c, took));
     let change = |id: &str, field: &str| latest.get(&(id.to_string(), field.to_string())).copied();
     let value = |c: &Change| match &c.op {
         ChangeOp::Set { value, .. } => Some(value.clone()),
@@ -298,8 +330,8 @@ fn home_claims(log: &Log) -> Map<&str, BTreeSet<&str>> {
 /// teammate it held before counts as first: one held before the hire
 /// reached it proves nothing. Claims that reach it together confirm none:
 /// the teammate waits for the user's choice. Each is confirmed as epoch
-/// 1. A teammate let go is left alone, and so is one any central host moved
-/// before: it waits for the user's choice. Only while this host is the
+/// 1. A teammate let go is left alone, and so is one that had a home before
+/// ([`waiting`]): it waits for the user's choice. Only while this host is the
 /// referee of `log` and `central_here`, its link naming no central host:
 /// one linked anew confirms none, even while it referees itself.
 fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> Vec<Change> {
@@ -310,9 +342,10 @@ fn confirm_homes(before: &Log, log: &mut Log, central_here: bool, now: u64) -> V
         return Vec::new();
     }
     let homes = teammate_homes(log, Some(&me));
+    let waiting = waiting(log, &homes);
     let open: Map<String, BTreeSet<String>> = home_claims(log)
         .into_iter()
-        .filter(|(id, _)| !homes.contains_key(*id) && last_home_number(log, id) < 2)
+        .filter(|(id, _)| !homes.contains_key(*id) && !waiting.contains_key(*id))
         .map(|(id, claims)| (id.to_string(), claims.into_iter().map(String::from).collect()))
         .collect();
     if open.is_empty() {
@@ -356,12 +389,14 @@ fn permission_records(log: &Log, kind: RecordKind) -> Map<String, Record> {
 fn counting(log: &Log, kind: RecordKind) -> impl Fn(&Change) -> bool + '_ {
     let gate = permission_gate(log);
     let homes = if kind == TEAMMATE_ACCESS { teammate_homes(log, gate.map(|(_, referee)| referee)) } else { Homes::new() };
+    let took = took_over(log, gate.map(|(_, referee)| referee));
     move |c| {
         kept_from_before(log, c)
             || match gate {
-                // A teammate's access never counted from every member:
-                // before the referee, only its home's.
-                None if kind == TEAMMATE_ACCESS => by_home(c, &homes),
+                // A teammate's access never counted from every member. It
+                // counts from its home, and from the central host since it
+                // took over (X127).
+                _ if kind == TEAMMATE_ACCESS => by_home(c, &homes) || gate.is_some_and(|(_, r)| log_owner(&c.stamp.member) == Some(r) && came_after(c, took)),
                 // Nor did setup approvals: they are newer than the referee.
                 None => !central_only(kind.as_str()),
                 Some((me, referee)) => permission_counts(c, me, referee, &homes),
@@ -386,7 +421,11 @@ fn records_by_order(log: &Log, kind: RecordKind, keep: impl Fn(&Change) -> bool)
 /// thing, `paused_at`: the newest of the two.
 fn team_stamps(log: &Log) -> Map<String, crate::team::Stamps> {
     let mut out: Map<String, crate::team::Stamps> = Map::new();
-    let all = [latest_where(log, TEAMMATE, |_| true).0, latest_where(log, TEAMMATE_ACCESS, counting(log, TEAMMATE_ACCESS)).0, latest_where(log, ROUTINE, |_| true).0];
+    let counts = counting(log, TEAMMATE_ACCESS);
+    // Of one that waits for a home, whatever was set last.
+    let waiting = waiting(log, &teammate_homes(log, permission_gate(log).map(|(_, r)| r)));
+    let reach = |c: &Change| counts(c) || waiting.contains_key(c.id.as_str());
+    let all = [latest_where(log, TEAMMATE, |_| true).0, latest_where(log, TEAMMATE_ACCESS, reach).0, latest_where(log, ROUTINE, |_| true).0];
     for ((id, field), c) in all.into_iter().flatten() {
         let field = if field == "resumed_at" { "paused_at".to_string() } else { field };
         out.entry(id).or_default().entry(field).and_modify(|s| *s = s.clone().max(c.stamp.clone())).or_insert_with(|| c.stamp.clone());
@@ -580,6 +619,9 @@ const HOME: &str = "home";
 /// The fields of [`TEAMMATE`], which every member's change counts for.
 const TEAMMATE_FIELDS: [&str; 10] =
     ["workspace", "name", "role", "instructions", "color", "model", "effort", "reports_to", "hired_at", "paused_at"];
+/// The field of a host's own [`WORKER`] record that says which taking over
+/// it heard of last (X127).
+const HEARD: &str = "heard";
 /// The fields of [`TEAMMATE_ACCESS`]: what a teammate may reach and spend,
 /// and its un-pausing, which turns its spending back on.
 const ACCESS_FIELDS: [&str; 12] = [
@@ -728,8 +770,8 @@ fn may_change_access(log: &Log, me: &str, central_here: bool, t: &TeammateOnLog,
     }
     let names = names_in(log);
     let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_string());
-    let home = t.home.as_deref().map_or("no host".to_string(), |h| format!("{}, {}'s home,", name(h), t.name));
-    bail!("only {home} or the central host {} changes its {field}", name(central))
+    let home = t.home.as_deref().map_or(String::new(), |h| format!("{}, {}'s home, or ", name(h), t.name));
+    bail!("only {home}the central host {} changes its {field}", name(central))
 }
 
 /// Refuses `boss`, as whom teammate `id` of `workspace` reports to, unless
@@ -776,10 +818,11 @@ fn access_of(t: &Teammate, projects: Vec<String>) -> Vec<(&'static str, Value)> 
     out
 }
 
-/// The narrower of a teammate's access in `counts` and in `last`, field by
-/// field; one that `counts` does not hold stays as never set.
+/// The narrower of a teammate's access in `counts` and in `last`, every
+/// field: one never set is as at a hire.
 fn narrower_access(counts: &Record, last: &Record) -> Record {
-    let hired = json!({ "mode": "manual", "chat_mode": "manual", "max_sessions": crate::team::HIRED_MAX_SESSIONS, "spend_per_day": crate::team::HIRED_SPEND_PER_DAY });
+    let hired = json!({ "mode": "manual", "chat_mode": "manual", "max_sessions": crate::team::HIRED_MAX_SESSIONS, "spend_per_day": crate::team::HIRED_SPEND_PER_DAY,
+        "projects": [], "all_projects": false, "connectors": [], "board_changes": false, "approves_sessions": false, "edits_team": false });
     let of = |r: &Record, f: &str| counted(TEAMMATE_ACCESS, r, f).or(hired.get(f).cloned());
     let every = |r: &Record| of(r, "all_projects") == Some(json!(true));
     let narrower = |f: &str| {
@@ -801,13 +844,23 @@ fn narrower_access(counts: &Record, last: &Record) -> Record {
     ACCESS_FIELDS.iter().filter_map(|f| Some((f.to_string(), narrower(f)?))).collect()
 }
 
+/// What teammate `id`, which waits for a home, may reach once the central
+/// host `referee` gives it one on `host` (X127): the narrower of what those
+/// two set before and what was set last.
+fn access_on(log: &Log, id: &str, host: Option<&str>, referee: Option<&str>) -> Record {
+    let by = |keep: &dyn Fn(Option<&str>) -> bool| log.records_where(TEAMMATE_ACCESS, |c| keep(log_owner(&c.stamp.member))).remove(id).unwrap_or_default();
+    narrower_access(&by(&|m| m == host || m == referee), &by(&|_| true))
+}
+
 /// Takes into `t`, this host's own, what was narrowed in it on the log since
 /// it was `kept`, where it is `log` with `stamps` (X127): the narrower of each
 /// access value changed there, a pause, and a routine deleted there and not
-/// changed here. Each is taken once. Gives whether `t` changed.
+/// changed here. Each is taken once, but always while it waits for the
+/// user's choice of a home. Gives whether `t` changed.
 pub(crate) fn take_narrowed(t: &mut Teammate, kept: &mut crate::team::Kept, log: &Teammate, stamps: &crate::team::Stamps) -> Result<bool> {
     let [here, was, theirs] = [&*t, &kept.row, log].map(|t| access_of(t, t.project_ids.clone()).into_iter().map(|(f, v)| (f.to_string(), v)).collect::<Record>());
     let (narrower, mut row, mut base) = (narrower_access(&here, &theirs), json!(t), json!(kept.row));
+    let waits = matches!(log.home_wait, Some(moonlet_proto::types::HomeWait::Choose { .. }));
     for (f, stamp) in stamps.iter().filter(|(f, _)| *f != "paused_at" || log.paused) {
         let paused = json!(true);
         let (at, n) = match f.as_str() {
@@ -815,9 +868,10 @@ pub(crate) fn take_narrowed(t: &mut Teammate, kept: &mut crate::team::Kept, log:
             "projects" => ("project_ids", narrower.get(f)),
             _ => (f.as_str(), narrower.get(f)),
         };
-        let Some(n) = n.filter(|_| kept.stamps.get(f).is_none_or(|k| stamp > k)) else { continue };
+        let Some(n) = n.filter(|_| waits || kept.stamps.get(f).is_none_or(|k| stamp > k)) else { continue };
         // What it keeps of its own differs from the log's; the rest does not.
-        let taken = if here.get(f) == was.get(f) { n } else { &theirs[f] };
+        // While it waits, what was changed here stays to be sent.
+        let taken = if here.get(f) == was.get(f) { n } else if waits { &was[f] } else { &theirs[f] };
         for (of, was, now) in [(&mut row, &here, n), (&mut base, &was, taken)] {
             if was.get(f) != Some(now) {
                 of[at] = now.clone();
@@ -852,6 +906,13 @@ fn values_of(t: &Teammate, projects: Vec<String>) -> Vec<(RecordKind, String, St
     let of = |kind, id: &str, at: &str, l: Vec<(&'static str, Value)>| l.into_iter().map(|(f, v)| (kind, id.to_string(), format!("{at}{f}"), v)).collect::<Vec<_>>();
     let routines = t.routines.iter().flat_map(|r| of(ROUTINE, &r.id, &format!("{}/", r.id), routine_of(r).into_iter().chain([("teammate", json!(t.id)), ("since", json!(r.since))]).collect()));
     of(TEAMMATE, &t.id, "", plain_of(t)).into_iter().chain(of(TEAMMATE_ACCESS, &t.id, "", access_of(t, projects))).chain(routines).collect()
+}
+
+/// Whether `t`, this host's own, has a change since it was `kept` that goes on
+/// the log (X127).
+pub(crate) fn changed_here(t: &Teammate, kept: &Teammate) -> bool {
+    let of = |t: &Teammate| (t.paused, values_of(t, t.project_ids.clone()));
+    of(t) != of(kept)
 }
 
 /// `fields` of team record `kind` of `who`, each value as [`team_value`]
@@ -1022,9 +1083,9 @@ pub struct TeammateOnLog {
     /// The hosts that claim to be its first home, by worker id: more than
     /// one, and none confirmed, waits for the user's choice.
     pub claims: Vec<String>,
-    /// [`last_home_number`]: from 2 on it was moved, and with no home now it
-    /// waits for the user's choice too.
-    pub last_home: u64,
+    /// Its last home, when it waits for the user's choice of one
+    /// ([`waiting`]), and whether that host has not heard of it yet.
+    pub waits: Option<(String, bool)>,
     pub access: AccessOnLog,
     /// Its routines, oldest first.
     pub routines: Vec<RoutineOnLog>,
@@ -1075,7 +1136,10 @@ fn team_in(log: &Log) -> TeamOnLog {
     let referee = permission_gate(log).map(|(_, referee)| referee);
     let homes = teammate_homes(log, referee);
     let claims = home_claims(log);
-    let access = permission_records(log, TEAMMATE_ACCESS);
+    let mut access = permission_records(log, TEAMMATE_ACCESS);
+    let waiting = waiting(log, &homes);
+    let heard = log.records_where(WORKER, |c| log_owner(&c.stamp.member) == Some(&c.id));
+    let since = took_over(log, referee).and_then(set_to).map(|(_, v)| v);
     let pauses = latest_pauses(log);
     let mut stamps = team_stamps(log);
     let workspaces = teammate_workspaces(log, referee);
@@ -1095,6 +1159,11 @@ fn team_in(log: &Log) -> TeamOnLog {
         else {
             continue;
         };
+        let last = waiting.get(id.as_str()).copied();
+        if last.is_some() {
+            let resumed = access.remove(id).and_then(|mut r| r.remove("resumed_at")).map(|v| ("resumed_at".to_string(), v));
+            access.insert(id.clone(), access_on(log, id, log_owner(log.member()), referee).into_iter().chain(resumed).collect());
+        }
         let a = access.get(id);
         let resumed = number(TEAMMATE_ACCESS, a, "resumed_at").unwrap_or(0);
         teammates.push(TeammateOnLog {
@@ -1112,7 +1181,7 @@ fn team_in(log: &Log) -> TeamOnLog {
             home: homes.get(id).map(|(h, _)| h.clone()),
             home_epoch: homes.get(id).map_or(0, |(_, e)| *e),
             claims: claims.get(id.as_str()).map(|c| c.iter().map(|m| m.to_string()).collect()).unwrap_or_default(),
-            last_home: last_home_number(log, id),
+            waits: last.map(|h| (h.to_string(), since.is_none_or(|s| last != referee && heard.get(h).and_then(|r| r.get(HEARD)) != Some(s)))),
             access: AccessOnLog {
                 mode: text(TEAMMATE_ACCESS, a, "mode"),
                 chat_mode: text(TEAMMATE_ACCESS, a, "chat_mode"),
@@ -1440,9 +1509,30 @@ impl SessionManager {
     /// names no central host (X89). Only the central host writes the
     /// permissions that count from it alone, or acts as their referee. A
     /// permission set on it is written also when it has that value
-    /// already: a member may keep another from a central host before it.
+    /// already: a member may keep another from a central host before it. The
+    /// homes one gave itself while it was alone in its account count as none
+    /// once it links to another (X127), so it notes how far they go.
     pub fn set_central_here(&self, here: bool) {
-        self.central_here.store(here, std::sync::atomic::Ordering::SeqCst);
+        let was = self.central_here.swap(here, std::sync::atomic::Ordering::SeqCst);
+        let mut account = self.account.lock().unwrap();
+        let Some(a) = account.as_mut().filter(|a| was && !here && members_in(&a.log).len() == 1 && a.log.changes_of(TEAMMATE_HOME).next().is_some()) else { return };
+        let Some(me) = log_owner(a.log.member()).map(String::from) else { return };
+        let mut log = a.log.clone();
+        log.set(now_ms(), REFEREE, &me, "alone", json!(true));
+        match write_private(&a.path, &log) {
+            Ok(()) => a.log = log,
+            Err(e) => tracing::warn!("this host's teammates will ask for their homes: {e:#}"),
+        }
+    }
+
+    /// Tells the account that this host heard who the central host is, once
+    /// for each taking over, while a teammate waits for its home (X127).
+    pub(super) fn say_heard(&self) -> Result<()> {
+        self.change_team(|now_log, log, me| {
+            let since = took_over(now_log, permission_gate(now_log).map(|(_, r)| r)).and_then(set_to).map(|(_, v)| v.clone());
+            let said = now_log.records_where(WORKER, |c| log_owner(&c.stamp.member) == Some(me)).remove(me).and_then(|mut r| r.remove(HEARD));
+            Ok(since.filter(|s| said.as_ref() != Some(s)).map(|s| log.set(now_ms(), WORKER, me, HEARD, s)).into_iter().collect())
+        })
     }
 
     fn central_here(&self) -> bool {
@@ -2221,9 +2311,8 @@ impl SessionManager {
     /// the account (a cloud machine never does, X63), and, as
     /// [`crate::team::StaleHome`], from a number that is no longer its
     /// home's. A move to its home is nothing.
-    /// One whose home another central host gave takes, value by value, the
-    /// narrower of what `to` set before, which counts again, and what was set
-    /// last.
+    /// One that waits for a home gets it with team sync off or without a word
+    /// too, and what [`access_on`] gives. A pause stays.
     pub fn move_home(&self, id: &str, to: &str, epoch: u64) -> Result<()> {
         let here = self.central_here();
         self.change_team(|now_log, log, me| {
@@ -2235,7 +2324,11 @@ impl SessionManager {
             }
             let team = team_in(now_log);
             let t = team.teammates.iter().find(|t| t.id == id).with_context(|| format!("no teammate {id}"))?;
-            if !team_sync_enabled_in(now_log, &t.workspace) {
+            // Asked for by two hosts at once: the first one has it.
+            if let Some(home) = t.home.as_ref().filter(|_| epoch == 0) {
+                return if home == to { Ok(Vec::new()) } else { Err(anyhow::anyhow!("{} is already given to {}", t.name, names_in(now_log).get(home).unwrap_or(home))) };
+            }
+            if t.waits.is_none() && !team_sync_enabled_in(now_log, &t.workspace) {
                 bail!("{}'s team is not synced, so it runs on the host that has it", t.name);
             }
             if !members_in(now_log).contains(to) {
@@ -2248,10 +2341,15 @@ impl SessionManager {
                 return Ok(Vec::new());
             }
             let now = now_ms();
-            let by = |keep: &dyn Fn(&str) -> bool| now_log.records_where(TEAMMATE_ACCESS, |c| log_owner(&c.stamp.member).is_some_and(keep)).remove(id).unwrap_or_default();
-            let access = match t.home.is_none() && t.last_home > 0 {
-                true => narrower_access(&by(&|m| m == to || m == me), &by(&|_| true)),
-                false => permission_records(now_log, TEAMMATE_ACCESS).remove(id).unwrap_or_default(),
+            let access = match t.waits {
+                Some(_) => access_on(now_log, id, Some(to), Some(me)),
+                None => {
+                    // One with no home yet has what its new one set.
+                    let own = |c: &Change| log_owner(&c.stamp.member) == Some(to);
+                    let mut all = if t.home.is_some() { permission_records(now_log, TEAMMATE_ACCESS) } else { now_log.records_where(TEAMMATE_ACCESS, own) };
+                    let counts = all.remove(id).unwrap_or_default();
+                    narrower_access(&counts, &counts).into_iter().chain(counts).collect()
+                }
             };
             let mut changes: Vec<Change> = access
                 .into_iter()
@@ -2259,9 +2357,11 @@ impl SessionManager {
                 .filter_map(|(field, value)| Some((team_value(TEAMMATE_ACCESS, &field, &value)?, field)))
                 .map(|(value, field)| log.set(now, TEAMMATE_ACCESS, id, &field, value))
                 .collect();
+            // A resume the new home made before counts no more.
+            changes.extend(t.paused.then(|| log.set(now, TEAMMATE, id, "paused_at", json!(now))));
             // One the user chose among several claims has none fixed yet.
             let fixed = now_log.records_where(TEAMMATE_HOME, |c| log_owner(&c.stamp.member) == Some(me)).get(id).is_some_and(|r| r.contains_key("workspace"));
-            changes.extend(home_changes(log, now, id, to, epoch.max(t.last_home).max(1) + 1, (!fixed).then(|| json!(t.workspace))));
+            changes.extend(home_changes(log, now, id, to, last_home_number(now_log, id).max(1) + 1, (!fixed).then(|| json!(t.workspace))));
             Ok(changes)
         })
     }
@@ -2290,6 +2390,11 @@ impl SessionManager {
             }
             Ok(vec![log.delete(now_ms(), TEAMMATE, id)])
         })
+    }
+
+    /// Whether the account log says anything of teammate `id`.
+    pub(super) fn on_account(&self, id: &str) -> bool {
+        self.with_log(|log| log.first_change(TEAMMATE, id).is_some())
     }
 
     /// Whether the account log says teammate `id` was let go.
@@ -2375,12 +2480,11 @@ impl SessionManager {
     /// change counts there now, as under another central host; never one
     /// changed there since team sync was turned on last, and no access once
     /// its home is another host. Its project keys this host has no project
-    /// for (`known` holds those it has) stay. One let go here while it was
-    /// off, in `gone`, is let go, whichever home it has by now. A teammate let go elsewhere is left as the
-    /// log holds it. A value that does not fit is left out, and a teammate or
+    /// for (`known` holds those it has) stay. A teammate let go is left as the log
+    /// holds it. A value that does not fit is left out, and a teammate or
     /// a routine without what it needs is not written.
     /// Gives what it wrote.
-    pub(super) fn bring_team_on_log(&self, own: &[super::team_sync::OwnTeammate], known: &BTreeSet<String>, gone: &[String]) -> Result<Vec<Change>> {
+    pub(super) fn bring_team_on_log(&self, own: &[super::team_sync::OwnTeammate], known: &BTreeSet<String>) -> Result<Vec<Change>> {
         let mut wrote = Vec::new();
         self.change_team(|now_log, log, me| {
             let now = now_ms();
@@ -2413,17 +2517,27 @@ impl SessionManager {
                     continue;
                 }
                 let (Some(held), Some((kept, kept_keys))) = (held, kept) else { continue };
-                let reaches = !left && held.home.as_deref().is_none_or(|h| h == me);
-                let newer = |s: &Stamp| switches.get(&(t.workspace.clone(), "enabled".to_string())).is_some_and(|on| *s > on.stamp);
+                let reaches = !left && held.waits.is_none() && held.home.as_deref().is_none_or(|h| h == me);
+                // What this host kept was changed by nobody since.
+                let newer = |f: &str, s: &Stamp| kept.stamps.get(f) != Some(s) && switches.get(&(t.workspace.clone(), "enabled".to_string())).is_some_and(|on| *s > on.stamp);
                 let offers = |field: &str, changed: bool| {
                     let counts = held.stamps.get(field);
                     let passed = |k: &Stamp| access.get(&(t.id.clone(), field.to_string())).is_some_and(|c| c.stamp > *k);
                     let older = kept.stamps.get(field).is_some_and(|k| counts.is_none_or(|c| c < k) && !passed(k));
-                    (changed || older) && !counts.is_some_and(newer)
+                    (changed || older) && !counts.is_some_and(|c| newer(field, c))
                 };
                 let with_theirs = |keys: &[String]| keys.iter().chain(held.access.projects.iter().filter(|k| !known.contains(*k))).cloned().collect::<Vec<_>>();
                 let was = values_of(&kept.row, with_theirs(kept_keys));
-                for v in values_of(t, with_theirs(keys)).into_iter().filter(|v| (reaches || v.0 != TEAMMATE_ACCESS) && offers(&v.2, !was.contains(v)) && !now_log.is_deleted(v.0, &v.1)) {
+                let mut values = values_of(t, with_theirs(keys));
+                // Of one that waits for a home, what was narrowed here.
+                let waits = held.waits.is_some();
+                if waits {
+                    let own = access_of(t, with_theirs(keys)).into_iter().map(|(f, v)| (f.to_string(), v)).collect();
+                    let last = now_log.records_where(TEAMMATE_ACCESS, |_| true).remove(&t.id).unwrap_or_default();
+                    let narrower = narrower_access(&own, &last);
+                    values.iter_mut().filter(|v| v.0 == TEAMMATE_ACCESS).for_each(|v| v.3 = narrower.get(&v.2).unwrap_or(&v.3).clone());
+                }
+                for v in values.into_iter().filter(|v| (reaches || waits || v.0 != TEAMMATE_ACCESS) && offers(&v.2, !was.contains(v)) && !now_log.is_deleted(v.0, &v.1)) {
                     changes.extend(set_changed_team(now_log, log, now, v.0, &v.1, fitting(v.0, &t.name, [(v.2.rsplit('/').next().unwrap_or_default(), v.3)])));
                 }
                 if (reaches || t.paused) && offers("paused_at", t.paused != kept.row.paused) && t.paused != held.paused {
@@ -2435,14 +2549,9 @@ impl SessionManager {
                     changes.push(log.set(at, kind, &t.id, field, json!(at)));
                 }
                 let gone_here = |id: &str| kept.row.routines.iter().any(|k| k.id == id) && !t.routines.iter().any(|o| o.id == id);
-                let changed_since = |id: &str| held.stamps.iter().any(|(f, s)| f.split_once('/').is_some_and(|(r, _)| r == id) && newer(s));
+                let changed_since = |id: &str| held.stamps.iter().any(|(f, s)| f.split_once('/').is_some_and(|(r, _)| r == id) && newer(f, s));
                 for r in held.routines.iter().filter(|r| gone_here(&r.id) && !changed_since(&r.id)) {
                     changes.push(log.delete(now, ROUTINE, &r.id));
-                }
-            }
-            for id in gone {
-                if team.teammates.iter().any(|h| &h.id == id) {
-                    changes.push(log.delete(now, TEAMMATE, id));
                 }
             }
             wrote = changes.clone();
@@ -2748,7 +2857,9 @@ impl SessionManager {
     /// then writes its [`REFEREE`] record. From then on, on every member, a
     /// host's worker settings count only from that host and the central
     /// host, and a project's approval and copied files only from the
-    /// central host and the member reading them. `previous` is the central
+    /// central host and the member reading them. No teammate's home or access
+    /// carries over (X127), but under a former worker id of this host's.
+    /// `previous` is the central
     /// host whose word counted here until now; without one, or when it
     /// never refereed them, every member's did.
     pub fn referee_permissions(&self, previous: Option<&str>) {
@@ -2768,34 +2879,27 @@ impl SessionManager {
                 .filter_map(|n| log_owner(n))
                 .find(|w| *w != me && refereed_by(&a.log, w))
                 .map(String::from);
-            let previous = previous.map(String::from).or(former);
+            let renamed = former.filter(|_| previous.is_none());
+            let previous = previous.map(String::from).or(renamed.clone());
             let again = previous.as_deref().is_some_and(|p| p != me);
             if !self.central_here() || (refereed_by(&a.log, &me) && !again) {
                 return;
             }
             let before = previous.as_deref().filter(|p| refereed_by(&a.log, p));
-            // A teammate's access counts from its home before and after,
-            // so no member's change to it is made this host's own. The
-            // homes the central host before confirmed carry over, made
-            // this host's own below; with none before, no home counts yet,
-            // and this host confirms the claims once it referees.
-            let homes_before = teammate_homes(&a.log, before);
-            let homes_after = if before.is_some() { homes_before.clone() } else { teammate_homes(&a.log, Some(&me)) };
             let mut log = a.log.clone();
             let mut changes = Vec::new();
-            for kind in PERMISSIONS {
+            for kind in PERMISSIONS.into_iter().filter(|k| ![TEAMMATE_HOME, TEAMMATE_ACCESS].contains(k)) {
                 // Setup approvals never counted from every member: only
                 // those the central host before made its own carry over.
                 let counted = |c: &Change| {
                     kept_from_before(&a.log, c)
                         || match before {
-                            None if kind == TEAMMATE_ACCESS => by_home(c, &homes_before),
                             None => !central_only(kind.as_str()),
-                            Some(p) => permission_counts(c, Some(&me), p, &homes_before),
+                            Some(p) => permission_counts(c, Some(&me), p, &Homes::new()),
                         }
                 };
                 let (old, old_deleted) = latest_where(&a.log, kind, counted);
-                let (new, new_deleted) = latest_where(&a.log, kind, |c| permission_counts(c, Some(&me), &me, &homes_after));
+                let (new, new_deleted) = latest_where(&a.log, kind, |c| permission_counts(c, Some(&me), &me, &Homes::new()));
                 for ((id, field), c) in &old {
                     let ChangeOp::Set { value, .. } = &c.op else { continue };
                     let own = new.get(&(id.clone(), field.clone()));
@@ -2815,6 +2919,14 @@ impl SessionManager {
             }
             let now = now_ms();
             changes.push(log.set(now, REFEREE, &me, "since", json!(now)));
+            if let Some(p) = &renamed {
+                for ((id, field), c) in latest_where(&a.log, TEAMMATE_ACCESS, |c| log_owner(&c.stamp.member) == Some(p)).0 {
+                    changes.extend(set_to(c).map(|(_, v)| log.set_at(c.stamp.ms, c.stamp.n, TEAMMATE_ACCESS, &id, &field, v.clone())));
+                }
+                for (id, (host, epoch)) in teammate_homes(&a.log, Some(p)) {
+                    changes.extend(home_changes(&mut log, now, &id, if host == *p { &me } else { &host }, epoch, None));
+                }
+            }
             changes.extend(confirm_homes(&a.log, &mut log, self.central_here(), now));
             if let Err(e) = write_private(&a.path, &log) {
                 tracing::warn!("cannot referee the account's permissions: {e:#}");
@@ -2823,9 +2935,10 @@ impl SessionManager {
             a.log = log;
             changes
         };
-        // No value changes here, so nothing here reacts as to another
-        // member's change; the members get the record and the copies.
+        // The members get the record and the copies; here no home from before
+        // counts any more (X127).
         self.account_changed(changes);
+        self.sync_team();
     }
 
     /// Whether this member's central host referees the records that act as
@@ -6278,7 +6391,8 @@ mod tests {
     async fn a_move_is_refused_off_the_central_host_from_a_stale_number_or_to_a_worker_with_no_log() {
         let (_homes, mini, book, air) = moved_account().await;
         assert_eq!(book.move_home("t1", "air", 1).unwrap_err().to_string(), "only the central host moves a teammate's home");
-        let stale = mini.move_home("t1", "air", 0).unwrap_err();
+        assert_eq!(mini.move_home("t1", "air", 0).unwrap_err().to_string(), "Mira is already given to book", "asked for before it had one");
+        let stale = mini.move_home("t1", "air", 2).unwrap_err();
         assert!(stale.is::<crate::team::StaleHome>(), "{stale}");
         assert_eq!(stale.to_string(), "Mira's home moved meanwhile");
         assert_eq!(mini.move_home("t1", "cloud-1", 1).unwrap_err().to_string(), "cloud-1 is not a Mac of this account");

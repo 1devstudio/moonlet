@@ -1198,6 +1198,21 @@ fn runs_here() -> bool {
     true
 }
 
+impl Teammate {
+    /// What the card on a new home says it may reach there (X127).
+    pub fn home_access(&self) -> crate::methods::HomeAccess {
+        crate::methods::HomeAccess {
+            mode: self.mode.clone(),
+            chat_mode: self.chat_mode.clone(),
+            project_ids: self.project_ids.clone(),
+            all_projects: self.all_projects,
+            connectors: self.connectors.clone(),
+            max_sessions: self.max_sessions,
+            spend_per_day: self.spend_per_day,
+        }
+    }
+}
+
 /// Why a synced teammate does not run yet (X127).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1208,6 +1223,10 @@ pub enum HomeWait {
     /// Two hosts claimed to be its first home and reached the central host
     /// together: it waits for the user to choose its home there.
     Claims,
+    /// Another host became the central host since it had a home: it waits
+    /// for the user to give it one. `home_name` is its last one, `unheard`
+    /// when that host has not heard of the change yet.
+    Choose { unheard: bool },
     /// Its home moved to this host: it waits for the user to confirm, on
     /// this Mac, what it may reach here.
     Confirm,

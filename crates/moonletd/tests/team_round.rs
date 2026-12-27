@@ -324,7 +324,7 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
         !linked.iter().any(|w| w["id"] == json!(BOOK))
     })
     .await;
-    let e = mini.try_call("team.move_home", json!({ "teammate": mira.id, "to": AIR, "epoch": 0 })).await.unwrap_err();
+    let e = mini.try_call("team.move_home", json!({ "teammate": mira.id, "to": AIR, "epoch": 2 })).await.unwrap_err();
     assert!(e.starts_with("stale") && e.contains("Mira's home moved meanwhile"), "{e}");
     let moved: moonlet_proto::methods::TeamMoved = mini.call("team.move_home", json!({ "teammate": mira.id, "to": AIR, "epoch": 1 })).await;
     assert_eq!((moved.teammate.home.as_deref(), moved.teammate.home_epoch), (Some(AIR), 2));
@@ -332,6 +332,7 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
 
     let t = listed_when(&air, &mira.id, "the move on the Air", |t| t.home.as_deref() == Some(AIR)).await;
     assert_eq!((t.home_wait, t.runs_here, t.write_dirs.len()), (Some(moonlet_proto::types::HomeWait::Confirm), false, 0));
+    let shown = t.home_access();
     let e = air.try_call("team.chat", json!({ "id": mira.id })).await.unwrap_err();
     assert!(e.contains("Mira waits for your confirmation on this Mac"), "{e}");
 
@@ -340,7 +341,7 @@ async fn a_home_moved_while_its_old_home_is_offline_stops_there_as_it_links_agai
     let t = listed_when(&book, &mira.id, "the new home on the MacBook", |t| t.home.as_deref() == Some(AIR)).await;
     assert_eq!((t.runs_here, t.home_name.as_deref()), (false, Some(AIR_NAME)));
 
-    let t: Teammate = air.call("team.confirm_home", json!({ "id": mira.id, "epoch": 2 })).await;
+    let t: Teammate = air.call("team.confirm_home", json!({ "id": mira.id, "epoch": 2, "access": shown })).await;
     assert_eq!((t.home_wait, t.runs_here), (None, true));
 }
 
