@@ -2150,6 +2150,64 @@ mod tests {
         }
     }
 
+    /// X127: where team sync was never on, or the central host says it is
+    /// off, nothing asks, stops or changes: alone, linked, as another host
+    /// becomes the central host, as the Macs come back to the one before and
+    /// after a restart, each teammate stays as it was on its host, its chat
+    /// goes on with the same agent, and the account hears nothing of it.
+    #[tokio::test]
+    async fn with_team_sync_never_on_no_change_of_central_host_touches_a_teammate_or_its_chat() {
+        let bin = Path::new("/opt/moonlet");
+        for says_off in [false, true] {
+            let (home, solo, _) = host("solo").await;
+            solo.set_central_here(true);
+            solo.referee_permissions(None);
+            let h = hosts().await;
+            let on = [&solo, &h.mini, &h.air];
+            let mut chats = Vec::new();
+            for (m, name) in on.into_iter().zip(["Mira", "Noa", "Ida"]) {
+                let id = hire(m, name).id;
+                m.update_teammate(TeamUpdate { id: id.clone(), connectors: Some(vec!["linear".into()]), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+                let chat = m.teammate_chat(&id, bin).unwrap();
+                wait_until("its agent starts", || starts(m, &id).len() == 1).await;
+                chats.push((id, chat));
+            }
+            let agents = || on.iter().zip(&chats).map(|(m, (id, chat))| (m.terminals.list().iter().find(|i| i.id == *chat).and_then(|i| i.pid), starts(m, id).len())).collect::<Vec<_>>();
+            let rows = |m: &SessionManager| m.list_team().iter().map(|t| serde_json::to_value(t).unwrap()).collect::<Vec<_>>();
+            let was = (on.map(|m| rows(m)), agents());
+            assert!(was.1.iter().all(|(pid, starts)| pid.is_some() && *starts == 1));
+            let same = |when: &str| {
+                assert_eq!((on.map(|m| rows(m)), agents()), was, "{when}, says off: {says_off}");
+                assert!(on.iter().all(|m| m.list_team().iter().all(|t| m.runs_here(t).is_ok() && t.home_wait.is_none())), "{when}");
+                for m in on {
+                    let told: Vec<String> = m.account_changes_for(&Default::default()).into_iter().map(|c| c.kind).filter(|k| k.starts_with("team") && k != "team_sync" || k == "routine").collect();
+                    assert_eq!(told, Vec::<String>::new(), "{when}");
+                }
+            };
+            solo.sync_team();
+            same("alone");
+            if says_off {
+                h.mini.set_team_sync(&ws(&h.mini), false).unwrap();
+            }
+            joined(&h.mini, "mini", &[&h.air, &h.book, &solo]);
+            same("linked");
+            takes_over(&h.air, "mini");
+            joined(&h.air, "air", &[&h.book, &solo]);
+            same("another central host");
+            joined(&h.mini, "mini", &[&h.air, &h.book, &solo]);
+            written_by_itself(&h.book, "referee", "mini", "replaced_by", serde_json::json!("air"));
+            joined(&h.mini, "mini", &[&h.air, &h.book, &solo]);
+            same("back at the one before");
+            for (m, dir, name) in [(&solo, home.path(), "solo"), (&h.mini, h._homes[0].path(), "mini"), (&h.air, h._homes[2].path(), "air")] {
+                let again = reopen(dir, name);
+                again.set_central_here(name == "mini");
+                again.sync_team();
+                assert_eq!(rows(&again), rows(m), "{name} after a restart");
+                assert!(again.list_team().iter().all(|t| again.runs_here(t).is_ok()), "{name} after a restart");
+            }
+        }
+    }
+
     /// X127: a teammate's access never set counts as at a hire once its home
     /// moves: a value the new home wrote before, which did not count then,
     /// does not count by the move.
