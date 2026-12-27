@@ -1322,10 +1322,19 @@ export interface ChannelRow extends Channel {
   follow_up?: string[];
   /** What its sessions wait for the user to allow, oldest first. */
   permissions?: ChannelPermission[];
+  /** Its teammates' chats in it that work or wait for the user; those at rest, and all from an older daemon, are left out. */
+  chats?: ChannelChatState[];
 }
 
-/** A request to use a tool that a channel's session waits on the user for (X145). Answered with `chat.permission`. */
+/** What a teammate's chat in a channel does now (X145). */
+export interface ChannelChatState {
+  teammate: string;
+  state: "working" | "blocked";
+}
+
+/** What a channel's session, or a teammate's chat in the channel, waits on the user for (X145). Answered with `chat.permission`. */
 export interface ChannelPermission {
+  /** Empty for a teammate's chat in the channel, whose `session_name` is the channel's `#slug`. */
   session: string;
   session_name: string;
   /** The teammate that started the session; absent once the user took it over. */

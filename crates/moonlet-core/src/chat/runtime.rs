@@ -2249,10 +2249,7 @@ impl ChatManager {
             };
             let running = st.subagents.iter().filter(|a| a.status == "running").count() as u32;
             // The turn is not done while its background subagents run, so it alerts once at the end (X47).
-            let state = match agent_state(&st.status) {
-                AgentState::Done if running > 0 => AgentState::Working,
-                s => s,
-            };
+            let state = agent_state(super::shown_status(st));
             let _ = self.terms.report(chat.id, state, StateSource::Hook, message, inner.cfg.agent.clone().into());
             // Tests: a pause once the app was told the agent asks, as a
             // daemon killed at that moment would leave it.

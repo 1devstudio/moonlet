@@ -34,6 +34,12 @@ describe("the @ menu (X146)", () => {
     expect(mentionRows("NO", members, working).map((r) => r.id)).toEqual(["noa", "nora"]);
   });
 
+  it("says a teammate answering in the channel is working, and one that asks needs you", () => {
+    const m = (id: string, name: string) => ({ id, name, role: "", paused: false, atLimit: false });
+    const rows = mentionRows("", [m("marvin", "Marvin"), m("bob", "Bob"), m("ned", "Ned")], [], [{ teammate: "marvin", state: "working" }, { teammate: "bob", state: "blocked" }]);
+    expect(rows.map((r) => [r.name, r.state])).toEqual([["Marvin", "working"], ["Bob", "needs you"], ["Ned", "resting"]]);
+  });
+
   it("puts the name in place of what was typed", () => {
     expect(insertMention("ask @no about it", 7, 4, "Noa")).toEqual({ text: "ask @Noa about it", caret: 9 });
     expect(insertMention("@", 1, 0, "Bob")).toEqual({ text: "@Bob ", caret: 5 });

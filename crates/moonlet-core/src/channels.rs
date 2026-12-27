@@ -534,7 +534,7 @@ impl Channels {
                     ChannelState::Active => None,
                 };
                 let unread = h.posts.iter().filter(|p| p.seq > h.read && p.author != Author::User).count() as u64;
-                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, follow_up: if h.channel.state == ChannelState::Active { follow_up(&h.channel) } else { vec![] }, permissions: vec![] }
+                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, follow_up: if h.channel.state == ChannelState::Active { follow_up(&h.channel) } else { vec![] }, permissions: vec![], chats: vec![] }
             })
             .collect()
     }

@@ -151,9 +151,11 @@ function InboxAsk({ host, p, team }: { host: string; p: ChannelPermission; team:
           <Button size="sm" variant="ghost" onClick={() => answer(false)}>
             Reject
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => selectSession(host, p.session)}>
-            Open session
-          </Button>
+          {p.session && (
+            <Button size="sm" variant="ghost" onClick={() => selectSession(host, p.session)}>
+              Open session
+            </Button>
+          )}
         </>
       }
     >

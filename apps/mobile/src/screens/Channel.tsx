@@ -13,7 +13,7 @@ import { teamRows } from "@desktop/lib/team";
 import { openFromChannel, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { channelBoxes, channelOf, loadEarlier, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, sendBox, stopChannel, useChannelData } from "../lib/channelData";
-import { picked, postHead, summaryRow } from "../lib/channelView";
+import { picked, postHead, summaryRow, chatAsks, toolAsks } from "../lib/channelView";
 import { sessionState } from "../lib/inbox";
 import { teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { rowEnd } from "../lib/teamView";
@@ -142,7 +142,8 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   }, followUps(text, files.some((f) => f.ok), c.follow_up, team.filter((t) => t.workspace === c.workspace && !c.teammates.includes(t.id)).map((t): [string, string] => [t.id, t.name])));
   const working = (data?.sessions ?? []).filter((s) => s.channel === id && !s.archived && sessionState(data!, s) === "working");
   const running = filter === "all" && !archived ? runningLine(working, nameOf) : null;
-  const asks = !archived && (filter === "all" || filter === "blockers") ? (c.permissions ?? []) : [];
+  const asks = !archived && (filter === "all" || filter === "blockers") ? toolAsks(c) : [];
+  const inChat = !archived && (filter === "all" || filter === "blockers") ? chatAsks(c, nameOf) : [];
   const live = (data?.sessions ?? []).filter((s) => s.channel === id && !s.archived).length;
   const typed = mentionAt(text, caret);
   const mates = typed ? mentionRows(typed.query, members.map((m) => ({ id: m.id, name: m.name, role: team.find((t) => t.id === m.id)?.role ?? "", paused: m.end === "paused", atLimit: m.end === "limit" })), working) : [];
@@ -273,10 +274,18 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
                 <span className="text-[15px]">
                   <strong className="font-semibold">{[p.task, p.session_name].filter(Boolean).join(" · ")}</strong> waits for your approval.
                 </span>
-                <AskActions host={host} terminal={p.terminal} ask={p.ask} onOpen={() => openFromChannel(host, p.session, { kind: "channel", host, id })} />
+                <AskActions host={host} terminal={p.terminal} ask={p.ask} onOpen={p.session ? () => openFromChannel(host, p.session, { kind: "channel", host, id }) : undefined} />
               </article>
             );
           })}
+          {inChat.map((a) => (
+            <div key={a.id} role="status" className="flex min-h-11 items-center gap-2 rounded-[12px] border border-error/40 bg-error/10 px-3.5 text-[15px]">
+              <span className="min-w-0 flex-1">{a.text}</span>
+              <Btn tone="ghost" className="!px-1" onClick={() => showScreen({ kind: "agent", host, terminal: a.terminal })}>
+                Answer
+              </Btn>
+            </div>
+          ))}
           {running && (
             <div className="flex min-h-11 items-center gap-2 text-[13px] text-muted">
               <SquareTerminal size={15} className="flex-none text-faint" />

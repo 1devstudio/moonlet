@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChannelRow, Post, Teammate } from "@desktop/lib/protocol";
 import type { Task } from "@desktop/lib/tasks";
-import { channelHome, fileKind, linkable, memberRows, picked, postHead, shownChannels, summaryRow, taskAsk } from "./channelView";
+import { channelHome, fileKind, linkable, memberRows, picked, postHead, shownChannels, summaryRow, taskAsk, toolAsks, chatAsks } from "./channelView";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 100 * DAY;
@@ -63,6 +63,19 @@ describe("the summary row (X147)", () => {
     expect(summaryRow({ goal: "g", decisions: [p({}), p({}), p({})], open: [p({}), p({})], tasks: [task("completed"), task("completed"), task("ready")] })).toBe("Goal · 3 decisions · 2 open · 2/3 tasks");
     expect(summaryRow({ goal: "", decisions: [], open: [] })).toBe("Goal · no decisions · no tasks yet");
     expect(summaryRow({ goal: "", decisions: [p({})], open: [], tasks: [] })).toBe("Goal · 1 decision · 0 open · no tasks yet");
+  });
+});
+
+describe("what a channel's feed offers to approve (X147)", () => {
+  it("a teammate's chat's command, but not its question, which takes an answer", () => {
+    const asks = (tool: string) => ({ session: "", session_name: "#wiki-sync", teammate: "bob", terminal: 7, ask: { id: tool, tool } });
+    const row = { permissions: [asks("Bash"), asks("AskUserQuestion"), asks("ExitPlanMode")] } as unknown as ChannelRow;
+    expect(toolAsks(row).map((p) => p.ask.id)).toEqual(["Bash"]);
+    expect(toolAsks({})).toEqual([]);
+    expect(chatAsks(row, () => "Bob")).toEqual([
+      { id: "AskUserQuestion", terminal: 7, text: "Bob has a question for you" },
+      { id: "ExitPlanMode", terminal: 7, text: "Bob has a plan for you to approve" },
+    ]);
   });
 });
 

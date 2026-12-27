@@ -1616,10 +1616,11 @@ pub enum ChannelStateWord {
     Done,
 }
 
-/// A request to use a tool that a channel's session waits on the user for
-/// (X145). Answered as any chat's request is, with `chat.permission`.
+/// What a channel's session, or a teammate's chat in the channel, waits on
+/// the user for (X145). Answered as any chat's request is, with `chat.permission`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChannelPermission {
+    /// Empty for a teammate's chat in the channel, whose `session_name` is the channel's `#slug`.
     pub session: String,
     pub session_name: String,
     /// The teammate that started the session; `None` once the user took it over.
@@ -1650,6 +1651,17 @@ pub struct ChannelRow {
     /// What its sessions wait for the user to allow, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<ChannelPermission>,
+    /// The channel chats that work or wait for the user, by teammate; one at
+    /// rest is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<ChannelChatState>,
+}
+
+/// What a teammate's channel chat does now (X145): `working` or `blocked`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ChannelChatState {
+    pub teammate: String,
+    pub state: String,
 }
 
 /// A workspace's daily digest of its channels (X145), made at 8:00.

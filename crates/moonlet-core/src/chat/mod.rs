@@ -342,6 +342,12 @@ pub(crate) fn update(st: &mut ChatState, id: &str, f: impl FnOnce(&mut ChatItem)
     Some(Out::Item(Box::new(it.clone())))
 }
 
+/// A chat's status as its terminal and its channel show it: a turn that
+/// ended works on while its background subagents run (X47).
+pub(crate) fn shown_status(st: &ChatState) -> &str {
+    if st.status == "done" && st.subagents.iter().any(|a| a.status == "running") { "working" } else { &st.status }
+}
+
 /// Whether a transcript has a plan: an `ExitPlanMode` call with a plan in it.
 pub(crate) fn has_plan(items: &[ChatItem]) -> bool {
     items.iter().any(|i| i.tool.as_ref().is_some_and(|t| t.name == "ExitPlanMode" && t.input["plan"].as_str().is_some_and(|p| !p.trim().is_empty())))
