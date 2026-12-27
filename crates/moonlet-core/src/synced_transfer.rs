@@ -2840,6 +2840,240 @@ mod tests {
         assert_eq!(snapshot(&lap.store, &WikiDisk { shared: &lap.shared(), projects: &[], index: None }, &mut Seen::new(), &Marks::new()).unwrap().len(), 64);
     }
 
+    /// One byte past a page's 1 MiB: read off the disk, then refused.
+    const JUST_OVER: usize = 1_048_576 + 1;
+    /// One byte past 1 MiB and the 64 KiB left for marker lines: not read
+    /// whole at all.
+    const FAR_OVER: usize = 1_048_576 + 65_536 + 1;
+
+    /// STUB: no round says yet which pages it held back, so this gives
+    /// none. The fix fills it from what a round lists: each page's path and
+    /// why, from what the host kept of its last round.
+    fn held_back(_seen: &Seen) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn assert_held_back(seen: &Seen, len: usize) {
+        let held = held_back(seen);
+        let names: Vec<&str> = held.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(names, ["team/big.md"], "{len} bytes");
+        assert!(held[0].1.contains("1 MiB"), "{len} bytes: {}", held[0].1);
+    }
+
+    fn holds(page: Option<String>, text: &str) -> bool {
+        page.as_deref() == Some(text)
+    }
+
+    /// `team/big.md` and `team/small.md` agreed on every host, written first
+    /// on the member lap.
+    fn agreed_from_a_member() -> (Central, Host, Host) {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("team/big.md", "v1\n");
+        lap.write("team/small.md", "s1\n");
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        c.own_round(T0 + 1);
+        (c, lap, mini)
+    }
+
+    /// The same, written first on the central host.
+    fn agreed_from_the_central_host() -> (Central, Host) {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        c.write("team/big.md", "v1\n");
+        c.write("team/small.md", "s1\n");
+        c.own_round(T0);
+        lap.round(&mut c, T0 + 1).unwrap();
+        (c, lap)
+    }
+
+    fn a_members_big_page_stays_back(len: usize) {
+        let (mut c, mut lap, mut mini) = agreed_from_a_member();
+        let big = "b".repeat(len);
+        lap.write("team/big.md", &big);
+        lap.write("team/small.md", "s2\n");
+        lap.round(&mut c, T0 + 2).unwrap();
+        mini.round(&mut c, T0 + 3).unwrap();
+        c.own_round(T0 + 4);
+        // Again: a page held back one round is not taken for deleted the next.
+        lap.round(&mut c, T0 + 5).unwrap();
+        mini.round(&mut c, T0 + 6).unwrap();
+        assert_eq!(mini.page("team/small.md").as_deref(), Some("s2\n"), "{len} bytes");
+        assert_eq!(c.page("team/small.md").as_deref(), Some("s2\n"), "{len} bytes");
+        assert!(holds(lap.page("team/big.md"), &big), "{len} bytes: the big page was touched");
+        assert_eq!(mini.page("team/big.md").as_deref(), Some("v1\n"), "{len} bytes");
+        assert_eq!(c.page("team/big.md").as_deref(), Some("v1\n"), "{len} bytes");
+        assert_eq!(c.head.files["team/big.md"].blob, Some(sha(b"v1\n")), "{len} bytes: a delete or another text went out");
+    }
+
+    #[test]
+    fn a_members_page_just_past_1_mib_stays_back_and_the_rest_goes_round() {
+        a_members_big_page_stays_back(JUST_OVER);
+    }
+
+    #[test]
+    fn a_members_page_past_the_room_for_marks_stays_back_and_the_rest_goes_round() {
+        a_members_big_page_stays_back(FAR_OVER);
+    }
+
+    fn the_central_hosts_big_page_stays_back(len: usize) {
+        let (mut c, mut lap) = agreed_from_the_central_host();
+        let big = "b".repeat(len);
+        c.write("team/big.md", &big);
+        c.write("team/small.md", "s2\n");
+        c.own_round(T0 + 2);
+        lap.round(&mut c, T0 + 3).unwrap();
+        c.own_round(T0 + 4);
+        lap.round(&mut c, T0 + 5).unwrap();
+        assert_eq!(lap.page("team/small.md").as_deref(), Some("s2\n"), "{len} bytes");
+        assert!(holds(c.page("team/big.md"), &big), "{len} bytes: the big page was touched");
+        assert_eq!(lap.page("team/big.md").as_deref(), Some("v1\n"), "{len} bytes");
+        assert_eq!(c.head.files["team/big.md"].blob, Some(sha(b"v1\n")), "{len} bytes: a delete or another text went out");
+    }
+
+    #[test]
+    fn the_central_hosts_page_just_past_1_mib_stays_back_and_the_rest_goes_round() {
+        the_central_hosts_big_page_stays_back(JUST_OVER);
+    }
+
+    #[test]
+    fn the_central_hosts_page_past_the_room_for_marks_stays_back_and_the_rest_goes_round() {
+        the_central_hosts_big_page_stays_back(FAR_OVER);
+    }
+
+    #[test]
+    fn a_newer_version_from_another_host_does_not_overwrite_a_members_big_page() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap, mut mini) = agreed_from_a_member();
+            let big = "b".repeat(len);
+            lap.write("team/big.md", &big);
+            mini.write("team/big.md", "v2 from mini\n");
+            mini.round(&mut c, T0 + 2).unwrap();
+            lap.round(&mut c, T0 + 3).unwrap();
+            lap.round(&mut c, T0 + 4).unwrap();
+            mini.round(&mut c, T0 + 5).unwrap();
+            assert!(holds(lap.page("team/big.md"), &big), "{len} bytes: the big page was overwritten");
+            assert_eq!(mini.page("team/big.md").as_deref(), Some("v2 from mini\n"), "{len} bytes");
+            assert_eq!(c.head.files["team/big.md"].blob, Some(sha(b"v2 from mini\n")), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn a_newer_version_from_a_member_does_not_overwrite_the_central_hosts_big_page() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap) = agreed_from_the_central_host();
+            let big = "b".repeat(len);
+            c.write("team/big.md", &big);
+            lap.write("team/big.md", "v2 from lap\n");
+            lap.round(&mut c, T0 + 2).unwrap();
+            c.own_round(T0 + 3);
+            c.own_round(T0 + 4);
+            lap.round(&mut c, T0 + 5).unwrap();
+            assert!(holds(c.page("team/big.md"), &big), "{len} bytes: the big page was overwritten");
+            assert_eq!(lap.page("team/big.md").as_deref(), Some("v2 from lap\n"), "{len} bytes");
+            assert_eq!(c.head.files["team/big.md"].blob, Some(sha(b"v2 from lap\n")), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn a_members_big_page_cut_below_1_mib_goes_round_again() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap, mut mini) = agreed_from_a_member();
+            lap.write("team/big.md", &"b".repeat(len));
+            lap.round(&mut c, T0 + 2).unwrap();
+            lap.write("team/big.md", "cut\n");
+            lap.round(&mut c, T0 + 3).unwrap();
+            mini.round(&mut c, T0 + 4).unwrap();
+            assert_eq!(mini.page("team/big.md").as_deref(), Some("cut\n"), "{len} bytes");
+            assert_eq!(lap.page("team/big.md").as_deref(), Some("cut\n"), "{len} bytes");
+            assert!(held_back(&lap.seen).is_empty(), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn the_central_hosts_big_page_cut_below_1_mib_goes_round_again() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap) = agreed_from_the_central_host();
+            c.write("team/big.md", &"b".repeat(len));
+            c.own_round(T0 + 2);
+            c.write("team/big.md", "cut\n");
+            c.own_round(T0 + 3);
+            lap.round(&mut c, T0 + 4).unwrap();
+            assert_eq!(lap.page("team/big.md").as_deref(), Some("cut\n"), "{len} bytes");
+            assert_eq!(c.page("team/big.md").as_deref(), Some("cut\n"), "{len} bytes");
+            assert!(held_back(&c.own_seen).is_empty(), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn a_members_new_page_past_1_mib_reaches_no_other_host() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            let big = "b".repeat(len);
+            lap.write("team/big.md", &big);
+            lap.write("team/small.md", "s1\n");
+            lap.round(&mut c, T0).unwrap();
+            mini.round(&mut c, T0 + 1).unwrap();
+            c.own_round(T0 + 2);
+            assert_eq!(mini.page("team/small.md").as_deref(), Some("s1\n"), "{len} bytes");
+            assert!(holds(lap.page("team/big.md"), &big), "{len} bytes: the big page was touched");
+            assert!(mini.page("team/big.md").is_none(), "{len} bytes");
+            assert!(c.page("team/big.md").is_none(), "{len} bytes");
+            assert!(!c.head.files.contains_key("team/big.md"), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn the_central_hosts_new_page_past_1_mib_reaches_no_other_host() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let mut c = Central::new();
+            let mut lap = Host::new("lap");
+            let big = "b".repeat(len);
+            c.write("team/big.md", &big);
+            c.write("team/small.md", "s1\n");
+            c.own_round(T0);
+            lap.round(&mut c, T0 + 1).unwrap();
+            assert_eq!(lap.page("team/small.md").as_deref(), Some("s1\n"), "{len} bytes");
+            assert!(holds(c.page("team/big.md"), &big), "{len} bytes: the big page was touched");
+            assert!(lap.page("team/big.md").is_none(), "{len} bytes");
+            assert!(!c.head.files.contains_key("team/big.md"), "{len} bytes");
+        }
+    }
+
+    /// A page held back is named with why, on the host whose disk holds it,
+    /// synced before or new.
+    #[test]
+    fn a_members_page_held_back_is_named_with_why() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap, _mini) = agreed_from_a_member();
+            lap.write("team/big.md", &"b".repeat(len));
+            lap.round(&mut c, T0 + 2).unwrap();
+            assert_held_back(&lap.seen, len);
+            let mut new = Host::new("lap");
+            new.write("team/big.md", &"b".repeat(len));
+            new.round(&mut Central::new(), T0).unwrap();
+            assert_held_back(&new.seen, len);
+        }
+    }
+
+    #[test]
+    fn the_central_hosts_page_held_back_is_named_with_why() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, _lap) = agreed_from_the_central_host();
+            c.write("team/big.md", &"b".repeat(len));
+            c.own_round(T0 + 2);
+            assert_held_back(&c.own_seen, len);
+            let mut new = Central::new();
+            new.write("team/big.md", &"b".repeat(len));
+            new.own_round(T0);
+            assert_held_back(&new.own_seen, len);
+        }
+    }
+
     /// Kevin a112, B6: the head forgot the delete while mini was away, so
     /// mini's copy is left out of what it takes, and removed from its disk
     /// before its next detect: it never comes back as a new page.
@@ -3503,5 +3737,245 @@ mod tests {
         assert_eq!(skipped.len(), 1);
         assert_eq!(mini.page("team/b.md").as_deref(), Some("b\n"));
         assert!(!outside.path().join("x").exists());
+    }
+
+    impl Host {
+        /// A round as `round_sent`, giving the pages it could not write and
+        /// the texts the fetch brought.
+        fn counted_round(&mut self, c: &mut Central, now: u64) -> (usize, usize) {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, shared: &shared, projects: &self.projects, index_dir: &shared, index_name: "index.json", seen: &mut self.seen };
+            let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap };
+            let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, now, false).unwrap();
+            let me = self.clock.member().to_string();
+            receive(&c.store, &mut c.head, &folder, &me, &offer.bundle, &mut c.clock, now).unwrap();
+            let fetched = bundle_head(&c.store, &c.head, &offer.have, WIKI_RULE).unwrap();
+            let (mine, skipped) = take_round(&mut member, &offer, &fetched, WIKI_RULE, &mut self.clock, now).unwrap();
+            self.mine = mine;
+            (skipped, decode_bundle(&fetched).unwrap().blobs.len())
+        }
+    }
+
+    /// A page held back fails nothing: no page counts as not written, and a
+    /// newer version of it is fetched once, not at every round.
+    #[test]
+    fn a_round_with_a_page_held_back_is_whole_and_fetches_its_newer_version_once() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap, mut mini) = agreed_from_a_member();
+            lap.write("team/big.md", &"b".repeat(len));
+            mini.write("team/big.md", "v2 from mini\n");
+            mini.round(&mut c, T0 + 2).unwrap();
+            assert_eq!(lap.counted_round(&mut c, T0 + 3).0, 0, "{len} bytes");
+            assert_eq!(lap.counted_round(&mut c, T0 + 4), (0, 0), "{len} bytes: pages not written, texts fetched");
+        }
+    }
+
+    /// The copies set aside of a page held back keep their mark, and its
+    /// marker line still counts as shown: cut without the line, the page
+    /// clears the mark then.
+    #[test]
+    fn a_marked_page_held_back_clears_no_mark_until_it_is_read_again() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let mut c = Central::new();
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            let copy = two_edits_at_once(&mut c, &mut lap, &mut mini);
+            mini.round(&mut c, T0 + 6).unwrap();
+            lap.write("team/a.md", &"b".repeat(len));
+            lap.round(&mut c, T0 + 7).unwrap();
+            lap.round(&mut c, T0 + 8).unwrap();
+            assert!(c.head.files[&copy].of.as_ref().is_some_and(|a| !a.cleared), "{len} bytes: cleared while held back");
+            lap.write("team/a.md", "cut\n");
+            lap.round(&mut c, T0 + 9).unwrap();
+            assert!(c.head.files[&copy].of.as_ref().is_some_and(|a| a.cleared), "{len} bytes: the line shown before was forgotten");
+        }
+    }
+
+    #[test]
+    fn a_page_held_back_then_cut_and_edited_sends_the_edit() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap, mut mini) = agreed_from_a_member();
+            lap.write("team/big.md", &"b".repeat(len));
+            lap.round(&mut c, T0 + 2).unwrap();
+            lap.write("team/big.md", "v1\n");
+            lap.round(&mut c, T0 + 3).unwrap();
+            lap.write("team/big.md", "v3\n");
+            lap.round(&mut c, T0 + 4).unwrap();
+            mini.round(&mut c, T0 + 5).unwrap();
+            assert_eq!(mini.page("team/big.md").as_deref(), Some("v3\n"), "{len} bytes");
+        }
+    }
+
+    /// A page past the room for marks is over size by its size alone: it is
+    /// held back without being opened.
+    #[test]
+    fn a_page_past_the_room_for_marks_is_held_back_without_being_read() {
+        let lap = Host::new("lap");
+        lap.write("team/big.md", &"b".repeat(FAR_OVER));
+        lap.write("team/small.md", "s1\n");
+        let big = lap.shared().join("wiki/team/big.md");
+        chmod(&big, 0o000);
+        let read = snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new());
+        chmod(&big, 0o600);
+        assert_eq!(read.unwrap().into_keys().collect::<Vec<_>>(), ["team/small.md"]);
+    }
+
+    #[test]
+    fn the_central_hosts_page_held_back_keeps_no_newer_version_from_a_third_host() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap) = agreed_from_the_central_host();
+            c.members.insert("mini".into());
+            let mut mini = Host::new("mini");
+            mini.round(&mut c, T0 + 2).unwrap();
+            let big = "b".repeat(len);
+            c.write("team/big.md", &big);
+            lap.write("team/big.md", "v2 from lap\n");
+            lap.round(&mut c, T0 + 3).unwrap();
+            c.own_round(T0 + 4);
+            mini.round(&mut c, T0 + 5).unwrap();
+            assert_eq!(mini.page("team/big.md").as_deref(), Some("v2 from lap\n"), "{len} bytes");
+            assert!(holds(c.page("team/big.md"), &big), "{len} bytes: the big page was overwritten");
+        }
+    }
+
+    #[test]
+    fn an_index_past_1_mib_is_held_back_and_the_rest_goes_round() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            lap.write("index.md", "# Team wiki\n");
+            lap.write("team/small.md", "s1\n");
+            lap.round(&mut c, T0).unwrap();
+            mini.round(&mut c, T0 + 1).unwrap();
+            let big = "b".repeat(len);
+            lap.write("index.md", &big);
+            lap.write("team/small.md", "s2\n");
+            mini.write("index.md", "# Team wiki\nfrom mini\n");
+            mini.round(&mut c, T0 + 2).unwrap();
+            lap.round(&mut c, T0 + 3).unwrap();
+            mini.round(&mut c, T0 + 4).unwrap();
+            assert!(holds(lap.page("index.md"), &big), "{len} bytes: the big index was touched");
+            assert_eq!(mini.page("index.md").as_deref(), Some("# Team wiki\nfrom mini\n"), "{len} bytes");
+            assert_eq!(c.head.files["index.md"].blob, Some(sha(b"# Team wiki\nfrom mini\n")), "{len} bytes");
+            assert_eq!(mini.page("team/small.md").as_deref(), Some("s2\n"), "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn a_page_held_back_counts_nothing_toward_the_wikis_64_mib() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let lap = Host::new("lap");
+            for n in 0..64 {
+                lap.write(&format!("team/p{n}.md"), &"x".repeat(MIB as usize));
+            }
+            lap.write("team/big.md", &"b".repeat(len));
+            let read = snapshot(&lap.store, &lap.shared(), &[], &mut Seen::new(), &Marks::new());
+            assert_eq!(read.map(|disk| disk.len()).ok(), Some(64), "{len} bytes");
+        }
+    }
+
+    /// `team/big.md` sent by lap, then grown past the limit and held back
+    /// for one round. Rounds by the clock a purge is made by.
+    fn sent_then_held_back(len: usize) -> (Central, Host) {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        lap.write("team/big.md", "v1\n");
+        lap.round(&mut c, crate::account::now_ms()).unwrap();
+        lap.write("team/big.md", &"b".repeat(len));
+        lap.round(&mut c, crate::account::now_ms()).unwrap();
+        (c, lap)
+    }
+
+    /// As a page with a change not sent yet
+    /// (`a_page_changed_after_a_purge_its_host_had_not_heard_of_goes_too`):
+    /// a purge takes it.
+    #[test]
+    fn a_purge_takes_a_page_held_back() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap) = sent_then_held_back(len);
+            let at = c.purge_now(Some("team/big.md"));
+            lap.round(&mut c, at).unwrap();
+            assert_eq!(lap.page("team/big.md").map(|p| p.len()), None, "{len} bytes");
+            assert!(c.head.files.is_empty(), "{len} bytes: {:?}", c.head.files.keys());
+            assert!(!lap.mine.contains_key("team/big.md"), "{len} bytes");
+            assert_eq!(lap.store.get(&sha(b"v1\n")), None, "{len} bytes");
+        }
+    }
+
+    /// Cut in place before its host heard of the purge, it is an edit of the
+    /// purged version: nothing of it goes out.
+    #[test]
+    fn a_page_held_back_then_cut_in_place_after_its_purge_sends_nothing() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap) = sent_then_held_back(len);
+            let at = c.purge_now(Some("team/big.md"));
+            lap.write("team/big.md", "cut\n");
+            lap.round(&mut c, at).unwrap();
+            lap.round(&mut c, at + 1).unwrap();
+            assert_eq!(lap.page("team/big.md"), None, "{len} bytes");
+            assert!(c.head.files.is_empty(), "{len} bytes: {:?}", c.head.files.keys());
+            assert!(!lap.mine.contains_key("team/big.md"), "{len} bytes");
+            for store in [&c.store, &lap.store] {
+                assert_eq!(store.get(&sha(b"cut\n")), None, "{len} bytes");
+                assert_eq!(store.get(&sha(b"v1\n")), None, "{len} bytes");
+            }
+        }
+    }
+
+    /// Written anew once its host has carried the purge out, it is a new
+    /// page and goes out.
+    #[test]
+    fn a_page_written_anew_after_its_purge_took_it_held_back_goes_out() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap) = sent_then_held_back(len);
+            let at = c.purge_now(Some("team/big.md"));
+            lap.round(&mut c, at).unwrap();
+            assert_eq!(lap.page("team/big.md").map(|p| p.len()), None, "{len} bytes");
+            lap.write("team/big.md", "anew\n");
+            lap.round(&mut c, at + 1).unwrap();
+            c.own_round(at + 2);
+            assert_eq!(c.page("team/big.md").as_deref(), Some("anew\n"), "{len} bytes");
+            assert_eq!(lap.page("team/big.md").as_deref(), Some("anew\n"), "{len} bytes");
+        }
+    }
+
+    /// A delete made elsewhere while a page is held back: once cut, the
+    /// local text is kept as a copy set aside, never only removed.
+    #[test]
+    fn a_delete_that_arrives_while_a_page_is_held_back_sets_its_text_aside() {
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap, mut mini) = agreed_from_a_member();
+            let big = "b".repeat(len);
+            lap.write("team/big.md", &big);
+            lap.round(&mut c, T0 + 2).unwrap();
+            std::fs::remove_file(mini.shared().join("wiki/team/big.md")).unwrap();
+            mini.round(&mut c, T0 + 3).unwrap();
+            lap.round(&mut c, T0 + 4).unwrap();
+            assert!(holds(lap.page("team/big.md"), &big), "{len} bytes: the big page was removed");
+            lap.write("team/big.md", "cut\n");
+            lap.round(&mut c, T0 + 5).unwrap();
+            mini.round(&mut c, T0 + 6).unwrap();
+            lap.round(&mut c, T0 + 7).unwrap();
+            let copies: Vec<&String> = c.head.files.iter().filter(|(_, v)| v.of.as_ref().is_some_and(|a| a.page == "team/big.md")).map(|(path, _)| path).collect();
+            assert_eq!(copies.len(), 1, "{len} bytes: {:?}", c.head.files.keys());
+            assert_eq!(lap.page(copies[0]).as_deref(), Some("cut\n"), "{len} bytes");
+            assert_eq!(mini.page(copies[0]).as_deref(), Some("cut\n"), "{len} bytes");
+        }
+    }
+
+    /// A page held back passes the same checks as any page: a link, or a
+    /// name no page has, is not listed, however big.
+    #[test]
+    fn only_a_page_of_the_wiki_is_listed_as_held_back() {
+        let outside = tempfile::tempdir().unwrap();
+        let big = "b".repeat(FAR_OVER);
+        std::fs::write(outside.path().join("big"), &big).unwrap();
+        let mut lap = Host::new("lap");
+        std::os::unix::fs::symlink(outside.path().join("big"), lap.shared().join("wiki/team/link.md")).unwrap();
+        lap.write("team/Not_A_Slug.md", &big);
+        lap.write("team/real.md", &big);
+        lap.round(&mut Central::new(), T0).unwrap();
+        let held: Vec<String> = held_back(&lap.seen).into_iter().map(|(path, _)| path).collect();
+        assert_eq!(held, ["team/real.md"]);
     }
 }
