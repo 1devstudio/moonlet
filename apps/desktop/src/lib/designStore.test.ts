@@ -377,7 +377,7 @@ describe("a Design mode agent's permission mode", () => {
     expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(1);
   });
 
-  it("starts no agent for a design being removed, and starts one again when the removal fails", async () => {
+  it("starts no agent by itself for a design being removed, nor after a removal that failed", async () => {
     const gone = design({ slug: "to-remove", agent: 12 });
     answers["design.list"] = () => [gone];
     answers["design.agent.start"] = () => ({ ...gone, agent: 13, started: true });
@@ -387,8 +387,13 @@ describe("a Design mode agent's permission mode", () => {
       throw new Error("busy");
     };
     await expect(removeDesign("local", "w-1devstudio", "to-remove")).rejects.toThrow("busy");
+    // Some of its files may be gone: an agent would write them again.
+    await openDesignAgent("local", "w-1devstudio", gone, null);
     await settle();
-    expect(calls.map((c) => c.method).filter((m) => m !== "design.list" && m !== "design.check")).toEqual(["design.remove", "design.agent.start"]);
+    expect(calls.some((c) => c.method === "design.agent.start")).toBe(false);
+    // Start agent still does.
+    await startDesignAgent("local", "w-1devstudio", "to-remove");
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(1);
   });
 
   it("starts no agent for a design being removed when a start from before finds its agent running", async () => {

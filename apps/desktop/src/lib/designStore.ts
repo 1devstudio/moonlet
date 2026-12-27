@@ -783,21 +783,15 @@ export function agentStarting(s: DesignState, host: string, workspace: string, s
  *  a start that failed is not tried again on its own (Start agent is). */
 const opened = new Set<string>();
 
-/** The designs being removed: none gets an agent meanwhile. Each holds the
- *  start that waited for it, tried when the removal fails. */
-const removing = new Map<string, (() => void) | null>();
+/** The designs being removed: none gets an agent meanwhile. */
+const removing = new Set<string>();
 
 /** Opens a design's chat as its screen opens (X65): starts its agent when
  *  none runs (`agent`, the one its chat shows), unless it is another
  *  member's copy, or opening it started one already. */
 export async function openDesignAgent(host: string, workspace: string, design: Design, agent: number | null): Promise<void> {
   const key = itemKey(host, workspace, design.slug);
-  if (agent !== null || design.owner) return;
-  if (removing.has(key)) {
-    removing.set(key, () => void openDesignAgent(host, workspace, design, null));
-    return;
-  }
-  if (opened.has(key)) return;
+  if (agent !== null || design.owner || removing.has(key) || opened.has(key)) return;
   opened.add(key);
   try {
     await startDesignAgent(host, workspace, design.slug);
@@ -827,17 +821,14 @@ export async function createFromNewDesign(host: string, workspace: string, n: { 
 export async function removeDesign(host: string, workspace: string, slug: string): Promise<void> {
   // Its agent ends first, while its screen still shows: none starts for it.
   const item = itemKey(host, workspace, slug);
-  removing.set(item, null);
+  removing.add(item);
   try {
     await rpc(host, M.designRemove, designRef(workspace, slug));
   } catch (e) {
-    const waited = removing.get(item);
+    // Some of its files may be gone, and an agent would write them again:
+    // only Start agent starts one now.
+    opened.add(item);
     removing.delete(item);
-    if (waited) {
-      // The removal ended its agent, so it gets one again.
-      opened.delete(item);
-      waited();
-    }
     throw e;
   }
   const key = wsKey(host, workspace);

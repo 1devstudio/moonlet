@@ -210,7 +210,10 @@ async fn render_card(
 ) -> Result<Value, Failure> {
     if renderer.closing.load(Ordering::Relaxed) {
         if !gone(|| app.get_webview_window(LABEL).is_some(), CLOSING).await {
-            tracing::warn!("the closed render window is still there");
+            tracing::warn!("the closed render window is still there: closing it again");
+            if let Some(w) = app.get_webview_window(LABEL) {
+                let _ = w.destroy();
+            }
             return Err(Failure::Other(
                 "the last render window is still closing: try again".into(),
             ));
