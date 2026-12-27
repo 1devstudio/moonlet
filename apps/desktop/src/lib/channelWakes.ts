@@ -29,15 +29,19 @@ export function taskKeys(text: string): string[] {
   return [...new Set([...text.matchAll(TASK_KEY)].map((m) => m[1]))];
 }
 
-export const WAKE_HINT = "Only @mentioned or assigned teammates wake up.";
+export const WAKE_HINT = "Without an @mention, a message goes to whom you last talked with.";
 
 /** Why a named teammate is not woken. */
 export type NotWoken = "paused" | "limit" | null;
 
-/** Whom message `text` wakes, by id in the channel's order, and why the others it names are not woken. */
-export function wakeTargets(text: string, to: string[], teammates: [string, string][], ownerOf: (key: string) => string | undefined, state: (id: string) => NotWoken): { woken: string[]; held: string[] } {
+/** Whom a message `text` that wakes nobody by name is for: `followUp`, as the channel's row gives it, unless there is nothing to send, or it names one of `outside`, the workspace's teammates not in the channel, as (id, name). */
+export const followUps = (text: string, files: boolean, followUp: readonly string[] | undefined, outside: [string, string][]): readonly string[] => ((text.trim() || files) && !mentions(text, outside).length ? (followUp ?? []) : []);
+
+/** Whom message `text` wakes, by id in the channel's order, and why the others it is for are not woken. One that names nobody is for `followUp`, as `followUps` gives it. */
+export function wakeTargets(text: string, to: string[], teammates: [string, string][], ownerOf: (key: string) => string | undefined, state: (id: string) => NotWoken, followUp: readonly string[] = []): { woken: string[]; held: string[] } {
   const named = new Set([...mentions(text, teammates), ...to, ...taskKeys(text).flatMap((k) => ownerOf(k) ?? [])]);
-  const reached = teammates.filter(([id]) => named.has(id));
+  const byName = teammates.filter(([id]) => named.has(id));
+  const reached = byName.length ? byName : teammates.filter(([id]) => followUp.includes(id));
   return {
     woken: reached.filter(([id]) => !state(id)).map(([id]) => id),
     held: reached.flatMap(([id, name]) => {
@@ -48,8 +52,8 @@ export function wakeTargets(text: string, to: string[], teammates: [string, stri
 }
 
 /** The line under the composer for message `text` addressed to `to`, in a channel with `teammates` as (id, name): whom it wakes, in the channel's order, and whom it names but cannot wake. */
-export function wakeLine(text: string, to: string[], teammates: [string, string][], ownerOf: (key: string) => string | undefined, state: (id: string) => NotWoken): { text: string; hint: string | null } {
-  const { woken, held } = wakeTargets(text, to, teammates, ownerOf, state);
+export function wakeLine(text: string, to: string[], teammates: [string, string][], ownerOf: (key: string) => string | undefined, state: (id: string) => NotWoken, followUp: readonly string[] = []): { text: string; hint: string | null } {
+  const { woken, held } = wakeTargets(text, to, teammates, ownerOf, state, followUp);
   const names = teammates.filter(([id]) => woken.includes(id)).map(([, name]) => name);
   const head = names.length ? `Wakes ${names.join(", ")}` : "Wakes nobody";
   return { text: [head, ...held].join(" · "), hint: woken.length + held.length ? null : WAKE_HINT };

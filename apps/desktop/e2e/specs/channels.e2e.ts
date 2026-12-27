@@ -77,6 +77,10 @@ describe("feature channels", () => {
     await $('//button[@title="Send"]').click();
     await expect($(`${feed}//article[contains(normalize-space(),"@Bob build the search API")]`)).toBeDisplayed({ wait: 10_000 });
     await expect($(message)).toHaveValue("");
+    // The next one names nobody, and goes on with Bob.
+    await fill(message, "And filter by owner");
+    await expect($('//*[@aria-label="Wakes Bob"]')).toBeDisplayed({ wait: 10_000 });
+    await fill(message, "");
   });
 
   it("shows who is in the channel in Invite, and folds the panel away", async () => {

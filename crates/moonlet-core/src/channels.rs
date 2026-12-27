@@ -106,6 +106,7 @@ impl Channels {
             last_seq: 0,
             paused: None,
             run_from: 0,
+            talking_with: vec![],
         };
         self.save(&channel)?;
         held.push(Held { channel: channel.clone(), posts: Vec::new(), read: 0 });
@@ -225,6 +226,9 @@ impl Channels {
             h.channel.paused = None;
             h.channel.run_from = post.seq;
         }
+        if let Some(id) = speaks_to_the_user(&post) {
+            h.channel.talking_with = vec![id.clone()];
+        }
         // It is posted: an error now would have it posted again.
         self.save_after_post(&h.channel);
         // The user read what came before their own post.
@@ -280,8 +284,31 @@ impl Channels {
                 h.channel.run_from = h.channel.last_seq;
                 self.save_after_post(&h.channel);
             }
+            drop(held);
+            self.settled(&post);
         }
         Ok(post)
+    }
+
+    /// The user settled `post`, an Ask, a Blocker or a Decision: that is
+    /// talking with its author.
+    fn settled(&self, post: &Post) {
+        if let Author::Teammate { id } = &post.author {
+            self.talks_with(&post.channel, std::slice::from_ref(id));
+        }
+    }
+
+    /// The user talks with teammates `with` in channel `id` from now on,
+    /// those still in it; with none of them, as before.
+    pub fn talks_with(&self, id: &str, with: &[String]) {
+        let mut held = self.held.lock().unwrap();
+        if let Some(h) = held.iter_mut().find(|h| h.channel.id == id) {
+            let here: Vec<String> = with.iter().filter(|t| h.channel.teammates.contains(t)).cloned().collect();
+            if !here.is_empty() {
+                h.channel.talking_with = here;
+                self.save_after_post(&h.channel);
+            }
+        }
     }
 
     /// Pauses channel `id` when its teammates posted [`RUNAWAY_REPLIES`]
@@ -462,14 +489,16 @@ impl Channels {
 
     /// The user approves (records) or rejects proposed Decision `post_id`.
     pub fn decide(&self, id: &str, post_id: &str, approve: bool, now: u64) -> Result<Post> {
-        self.change(id, post_id, |p| {
+        let post = self.change(id, post_id, |p| {
             if p.decision != Some(DecisionState::Proposed) {
                 bail!("it is not a proposed decision");
             }
             let decision = if approve { DecisionState::Recorded { by: Author::User, at: now } } else { DecisionState::Rejected { by: Author::User, at: now } };
             p.decision = Some(decision.clone());
             Ok(Line::Decision { post: p.id.clone(), decision })
-        })
+        })?;
+        self.settled(&post);
+        Ok(post)
     }
 
     /// Changes post `post_id` of channel `id` by `f`, which returns the
@@ -505,7 +534,7 @@ impl Channels {
                     ChannelState::Active => None,
                 };
                 let unread = h.posts.iter().filter(|p| p.seq > h.read && p.author != Author::User).count() as u64;
-                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, permissions: vec![], chats: vec![] }
+                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, follow_up: if h.channel.state == ChannelState::Active { follow_up(&h.channel) } else { vec![] }, permissions: vec![], chats: vec![] }
             })
             .collect()
     }
@@ -921,6 +950,32 @@ pub fn wakes(post: &Post, teammates: &[String], owner_of: &dyn Fn(&str) -> Optio
     teammates.iter().filter(|id| named(id) && Some(id.as_str()) != author).cloned().collect()
 }
 
+/// Whether post `post`, when it wakes nobody by name, goes to whom the user
+/// last talked with ([`follow_up`]): only what the user says or asks.
+pub fn follows_up(post: &Post) -> bool {
+    post.author == Author::User && matches!(post.kind, PostKind::Message | PostKind::Ask)
+}
+
+/// Whom a message of the user's that names nobody is for (X145): those of
+/// channel `c` the user last talked with, else its only teammate.
+pub fn follow_up(c: &Channel) -> Vec<String> {
+    let with: Vec<String> = c.teammates.iter().filter(|id| c.talking_with.contains(id)).cloned().collect();
+    if with.is_empty() && c.teammates.len() == 1 { c.teammates.clone() } else { with }
+}
+
+/// The teammate that speaks to the user in post `p`: what it addresses to
+/// other teammates, or @mentions them in, is not said to the user.
+fn speaks_to_the_user(p: &Post) -> Option<&String> {
+    match &p.author {
+        Author::Teammate { id } if p.to.is_empty() && p.kind != PostKind::SideTalk && p.mentions.iter().all(|m| m == id) => Some(id),
+        _ => None,
+    }
+}
+
+/// What a channel chat reads under a message it got by [`follow_up`].
+pub const FOLLOW_UP_NOTE: &str = "This message names nobody. You have it because the user last talked with you here, or you are the channel's only teammate. \
+     Answer it if it is for you. If it is for another teammate of the channel, pass it on with `channel post --to <name>`. If it needs no reply, post nothing.";
+
 /// Post `p` of channel `c` as the channel chat it wakes reads it (ADR
 /// 0017): `who` wrote it, `teammate` when that is a teammate, whose words
 /// are marked as not the user's (as X131); `to_you` when addressed to the
@@ -1042,6 +1097,7 @@ pub fn intro_message(c: &Channel, me: &str, team: &[(String, String)], pinned: &
         "\nHow the channel works:\n\
          - Post with `{bin} channel post {slug} <text>`. Add `--type ask`, `handoff`, `decision`, `blocker` or `done` for a typed post, and `--to <name>` to address a teammate of the channel.\n\
          - A post wakes only the teammates it @mentions or addresses, and the owners of the tasks it names. Nobody else is woken.\n\
+         - A message of the user's that names nobody wakes whoever the user last talked with. When that is you: answer it if it is for you, pass it on with `--to <name>` if it is for another teammate, and post nothing if it needs no reply.\n\
          - Ask the channel's teammates with an Ask here, not with `team ask`.\n\
          - Your Decisions wait for the user's approval.\n\
          - Post without a type to another teammate (side talk) only when you need to.\n",
@@ -1136,6 +1192,7 @@ mod tests {
             last_seq: 0,
             paused: None,
             run_from: 0,
+            talking_with: vec![],
         };
         assert_eq!(c, want);
         // It outlives the daemon.

@@ -11,7 +11,7 @@ import { agentsLine, taskChip } from "../lib/channelPanel";
 import { summaryBar } from "../lib/channelPinned";
 import { answerPost, channelBoxes, channelsOf, decidePost, inviteTeammate, loadEarlier, membersOf, pinnedOf, postsOf, renameChannel, reopenChannel, resumeChannel, sendBox, stopChannel, useChannels } from "../lib/channelStore";
 import { boardColumn } from "../lib/channelTasks";
-import { taskOwner, WAKE_HINT, wakeTargets } from "../lib/channelWakes";
+import { followUps, taskOwner, WAKE_HINT, wakeTargets } from "../lib/channelWakes";
 import { channelBars, inviteMenu, named, runningLine } from "../lib/channels";
 import { cx } from "../lib/cx";
 import type { Post, Session } from "../lib/protocol";
@@ -106,7 +106,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const wakes = wakeTargets(text, [], pairs, (key) => taskOwner(key, pinned?.tasks ?? [], c.tasks ?? []), (tid) => {
     const end = members.find((m) => m.id === tid)?.end;
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
-  });
+  }, followUps(text, held.length > 0, c.follow_up, team.filter((t) => t.workspace === c.workspace && !c.teammates.includes(t.id)).map((t): [string, string] => [t.id, t.name])));
   const poster = (p: Post) => (p.author.kind === "teammate" ? posterOf(team, p.author.id) : { name: p.author.kind === "user" ? "You" : "moonlet" });
   const strip = agentsLine(members, working, c.chats);
   const summary = pinned ? summaryBar(pinned) : null;

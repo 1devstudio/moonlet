@@ -1490,6 +1490,11 @@ pub struct Channel {
     /// post, answer or **Let them continue**.
     #[serde(default)]
     pub run_from: u64,
+    /// Whom the user last talked with here, by id: whom a post of the user's
+    /// woke, whose Ask or Decision the user settled, or who posted
+    /// to the user since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub talking_with: Vec<String>,
 }
 
 /// A task a teammate made from its chat in a channel (X145).
@@ -1639,6 +1644,10 @@ pub struct ChannelRow {
     pub needs_you: bool,
     /// Teammates' posts after the user's read position.
     pub unread: u64,
+    /// Whom the user's next message wakes when it names nobody, by id: whom
+    /// the user last talked with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_up: Vec<String>,
     /// What its sessions wait for the user to allow, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<ChannelPermission>,
