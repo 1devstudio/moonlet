@@ -348,6 +348,9 @@ async fn an_archive_setting_made_before_a_mac_joins_a_central_host_stays_its_own
 async fn a_mac_that_joins_brings_no_wider_archive_setting_to_its_central_host() {
     let (mini, addr) = central(&[]).await;
     let book = mac(BOOK, "Alex's MacBook Pro").await;
+    let air = mac(AIR, "Alex's MacBook Air").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    macs_known(&mini, 2).await;
     let _: Value = mini.call("git.set_settings", json!({ "archive_branch": "keep" })).await;
     let _: Value = book.call("git.set_settings", json!({ "archive_branch": "always", "delete_remote_branch": true })).await;
 
@@ -362,6 +365,77 @@ async fn a_mac_that_joins_brings_no_wider_archive_setting_to_its_central_host() 
 
     let _: Value = mini.call("git.set_settings", json!({ "delete_remote_branch": false })).await;
     within(Duration::from_secs(10), "studio-mini's switch on the MacBook", || async { git(&book).await["delete_remote_branch"] == false }).await;
+}
+
+/// Until Settings on `d` lists `n` Macs in its account, itself included.
+async fn macs_known(d: &Daemon, n: usize) {
+    within(Duration::from_secs(15), "the account's Macs in Settings", || async { d.call::<Vec<Value>>("worker.settings", json!({})).await.len() == n }).await;
+}
+
+/// `central`'s branch prefix on each of `members`, set now: what it set
+/// before has arrived there too.
+async fn caught_up(central: &Daemon, members: &[&Daemon], prefix: &str) {
+    let _: Value = central.call("git.set_settings", json!({ "branch_prefix": prefix })).await;
+    for d in members {
+        within(Duration::from_secs(15), "the central host's prefix", || async { git(d).await["branch_prefix"] == prefix }).await;
+    }
+}
+
+/// X55: studio-max set Always while it was alone, joined studio-mini, and
+/// is the central host once studio-mini is off: Always is still its own,
+/// and the MacBooks go by theirs.
+#[tokio::test]
+async fn an_archive_setting_made_while_alone_stays_that_macs_when_it_becomes_the_central_host() {
+    let (mut mini, mini_addr) = central(&[]).await;
+    let (book, air) = tokio::join!(mac(BOOK, "Alex's MacBook Pro"), mac(AIR, "Alex's MacBook Air"));
+    // At an address of its own: a host links to none of its own.
+    let (home, port) = (tempfile::tempdir().unwrap(), free_port());
+    std::fs::write(home.path().join("link.json"), json!({ "central": null, "worker": { "id": "22222222-2222-4222-8222-222222222222", "name": "studio-max", "enabled": false } }).to_string()).unwrap();
+    std::fs::write(home.path().join("mobile.json"), format!(r#"{{ "enabled": true, "port": {port} }}"#)).unwrap();
+    let max = Daemon::start(home, &[("MOONLET_MOBILE_ADDRS", "::1"), ("MOONLET_WORKER_PING_MS", "200")]).await;
+    let max_addr = format!("[::1]:{port}");
+    listening_again(&max, &max_addr).await;
+    let _: Value = max.call("git.set_settings", json!({ "archive_branch": "always" })).await;
+    for (d, name) in [(&max, "studio-max"), (&book, "Alex's MacBook Pro"), (&air, "Alex's MacBook Air")] {
+        link(d, &mini, &mini_addr, name).await;
+    }
+    for d in [&max, &book, &air] {
+        macs_known(d, 4).await;
+    }
+    mini.stop();
+    let _: Value = max.call("link.set", json!({ "central": null })).await;
+    link(&book, &max, &max_addr, "Alex's MacBook Pro").await;
+    link(&air, &max, &max_addr, "Alex's MacBook Air").await;
+    caught_up(&max, &[&book, &air], "max/").await;
+    for (d, branch) in [(&max, "always"), (&book, "merged"), (&air, "merged")] {
+        assert_eq!(git(d).await["archive_branch"], branch);
+    }
+}
+
+/// X55: studio-mini set Always and the delete on origin while it was
+/// alone. The Macs that join it keep their own, until studio-mini's app sets
+/// a field again: then that counts on every Mac.
+#[tokio::test]
+async fn an_archive_setting_made_while_alone_is_no_joining_macs_until_it_is_set_again() {
+    let (mini, addr) = central(&[]).await;
+    let (book, air) = tokio::join!(mac(BOOK, "Alex's MacBook Pro"), mac(AIR, "Alex's MacBook Air"));
+    std::fs::write(air.home.path().join("git.toml"), "archive_branch = \"keep\"\n").unwrap();
+    let wide = json!({ "archive_branch": "always", "delete_remote_branch": true });
+    let _: Value = mini.call("git.set_settings", wide.clone()).await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    macs_known(&mini, 3).await;
+    caught_up(&mini, &[&book, &air], "one/").await;
+    for (d, branch, origin) in [(&mini, "always", true), (&book, "merged", false), (&air, "keep", false)] {
+        let g = git(d).await;
+        assert_eq!((&g["archive_branch"], &g["delete_remote_branch"]), (&json!(branch), &json!(origin)));
+    }
+    let _: Value = mini.call("git.set_settings", wide).await;
+    caught_up(&mini, &[&book, &air], "two/").await;
+    for d in [&mini, &book, &air] {
+        let g = git(d).await;
+        assert_eq!((&g["archive_branch"], &g["delete_remote_branch"]), (&json!("always"), &json!(true)));
+    }
 }
 
 #[tokio::test]

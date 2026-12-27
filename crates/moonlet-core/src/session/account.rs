@@ -829,6 +829,12 @@ fn names_in(log: &Log) -> Map<String, String> {
     log.records(MEMBER).into_iter().filter_map(|(name, r)| Some((log_owner(&name)?.to_string(), r.get("name")?.as_str()?.to_string()))).collect()
 }
 
+/// Whether `log` names a member besides its own, as the list of the
+/// account's Macs in Settings does.
+fn has_others(log: &Log) -> bool {
+    names_in(log).keys().any(|id| Some(id.as_str()) != log_owner(log.member()))
+}
+
 /// Refuses access field `field` of teammate `t` from host `me` unless it
 /// is the teammate's home or the central host of `log` (X127): its referee,
 /// the one named before while a member linked anew waits for its new one.
@@ -2753,10 +2759,10 @@ impl SessionManager {
     /// account holds none of yet and that are not the defaults. A member
     /// writes the branch prefix stamped as old as can be, so the central
     /// host's and any later change win. An archive field is written only by
-    /// the central host, and only with the value that removes least, so no
-    /// start makes a Mac remove more than its own `git.toml` says; any other
-    /// stays this host's own until the account sets the field. Gives the
-    /// archive fields this host keeps so.
+    /// the central host with other Macs in its account, and only with the
+    /// value that removes least, so no start makes a Mac remove more than its
+    /// own `git.toml` says; any other stays this host's own until the account
+    /// sets the field. Gives the archive fields this host keeps so.
     pub fn seed_git_settings(&self, own: &moonlet_proto::types::GitSettings, central: bool) -> Result<Vec<String>> {
         let own = serde_json::to_value(own)?;
         let defaults = serde_json::to_value(moonlet_proto::types::GitSettings::default())?;
@@ -2771,7 +2777,7 @@ impl SessionManager {
             for (kind, fields) in [(GIT_DEFAULTS, &GIT_DEFAULTS_FIELDS[..]), (GIT_ARCHIVE, &GIT_ARCHIVE_FIELDS[..])] {
                 for f in fields {
                     let Some(value) = changed(f).filter(|_| !holds.contains_key(*f)) else { continue };
-                    if kind == GIT_ARCHIVE && !(central && value == careful_archive_value(f)) {
+                    if kind == GIT_ARCHIVE && !(central && has_others(&a.log) && value == careful_archive_value(f)) {
                         kept.push(f.to_string());
                     } else if central {
                         changes.push(log.set(now_ms(), kind, GIT, f, value));
@@ -2801,7 +2807,9 @@ impl SessionManager {
     /// central host, and counts once it made the change its own. A field
     /// that is not the account's, or a value that does not fit, is
     /// refused, and nothing is set. On a member, one with the value that
-    /// counts, or that its app still asks for, stays as it is.
+    /// counts, or that its app still asks for, stays as it is. On a central
+    /// host with no other Mac in its account, an archive field is left to
+    /// its own `git.toml`, unless the log holds a value that counts over it.
     pub fn set_git_account(&self, fields: &serde_json::Map<String, Value>) -> Result<()> {
         for (field, value) in fields {
             if !account_git_field(field) {
@@ -2822,6 +2830,7 @@ impl SessionManager {
                 let asked: BTreeSet<(&str, u64)> = a.log.asks().iter().map(|r| (r.member.as_str(), r.seq)).collect();
                 records_by_order(&a.log, GIT_ARCHIVE, |c| asked.contains(&(c.stamp.member.as_str(), c.seq)) || counts(c)).remove(GIT).unwrap_or_default()
             };
+            let alone = self.central_here() && !has_others(&a.log);
             let mut log = a.log.clone();
             let mut plain = Vec::new();
             let mut asked = Vec::new();
@@ -2831,6 +2840,9 @@ impl SessionManager {
                 } else {
                     (GIT_DEFAULTS, &defaults, &mut plain)
                 };
+                if alone && kind == GIT_ARCHIVE && !had.contains_key(field) {
+                    continue;
+                }
                 // Set again on the central host, an archive field is written
                 // again: a member may keep another from one before it (X89).
                 if had.get(field) != Some(value) || (kind == GIT_ARCHIVE && self.central_here()) {
@@ -6146,6 +6158,20 @@ mod tests {
         }
     }
 
+    /// [`refereed_account`], each of the two members named on every Mac, as
+    /// a daemon names its own.
+    async fn named_account() -> ([tempfile::TempDir; 3], Arc<SessionManager>, Arc<SessionManager>, Arc<SessionManager>) {
+        let all = refereed_account().await;
+        let (_, mini, book, air) = &all;
+        book.name_member("Alex's MacBook Pro");
+        air.name_member("Alex's MacBook Air");
+        for m in [book, air, book] {
+            sync(m, mini);
+            sync(mini, m);
+        }
+        all
+    }
+
     /// A host's own Git settings with branch prefix `prefix`.
     fn own_git(prefix: &str) -> moonlet_proto::types::GitSettings {
         moonlet_proto::types::GitSettings { branch_prefix: prefix.into(), ..Default::default() }
@@ -6237,6 +6263,11 @@ mod tests {
         let (_a, mini) = central("mini").await;
         let (_b, book) = member("book").await;
         let (_c, studio) = central("studio").await;
+        let (_d, air) = member("air").await;
+        for (m, name) in [(&book, "Alex's MacBook Pro"), (&air, "Alex's MacBook Air")] {
+            m.name_member(name);
+        }
+        joins(&air, &studio).await;
         let merged = git_fields(serde_json::json!({ "archive_branch": "merged" }));
         studio.set_git_account(&merged).unwrap();
         joins(&book, &mini).await;
@@ -6253,6 +6284,81 @@ mod tests {
         studio.set_git_account(&merged).unwrap();
         exchange(&book, &studio);
         assert_eq!((here(&book).archive_branch, here(&book).warn_unpushed), (BranchOnArchive::Merged, true));
+    }
+
+    /// X55: an archive field set in the app of a Mac with no other in its
+    /// account stays that Mac's own: once it joined another and then became
+    /// the central host, the other Macs go by their own.
+    #[tokio::test]
+    async fn an_archive_setting_made_on_a_mac_alone_stays_its_own_when_it_becomes_the_central_host() {
+        use moonlet_proto::types::{BranchOnArchive, GitSettings};
+        let (_a, mini) = central("mini").await;
+        let (_b, studio) = central("studio").await;
+        let (_c, book) = member("book").await;
+        for (m, name) in [(&mini, "studio-mini"), (&studio, "studio-max"), (&book, "Alex's MacBook Pro")] {
+            m.name_member(name);
+        }
+        studio.set_git_account(&git_fields(serde_json::json!({ "archive_branch": "always" }))).unwrap();
+        joins(&studio, &mini).await;
+        joins(&book, &mini).await;
+        made_central(&studio);
+        joins(&book, &studio).await;
+        let own = GitSettings { archive_branch: BranchOnArchive::Always, ..Default::default() };
+        assert_eq!(studio.git_settings_over(own.clone()), own);
+        assert_eq!(book.git_settings_over(GitSettings::default()), GitSettings::default());
+    }
+
+    /// X55: what a Mac alone set stays its own when others join it, also
+    /// after it started again, until its app sets the field once they are
+    /// there: then that counts on every Mac.
+    #[tokio::test]
+    async fn an_archive_setting_made_on_a_mac_alone_is_no_other_macs_until_it_is_set_again() {
+        use moonlet_proto::types::{BranchOnArchive, GitSettings, WorktreeOnArchive};
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        let (_c, air) = member("air").await;
+        for (m, name) in [(&mini, "studio-mini"), (&book, "Alex's MacBook Pro"), (&air, "Alex's MacBook Air")] {
+            m.name_member(name);
+        }
+        // Keep first, and a start with it, then what removes more.
+        mini.set_git_account(&git_fields(serde_json::json!({ "archive_branch": "keep" }))).unwrap();
+        mini.seed_git_settings(&GitSettings { archive_branch: BranchOnArchive::Keep, ..Default::default() }, true).unwrap();
+        let wide = git_fields(serde_json::json!({ "archive_branch": "always", "delete_remote_branch": true }));
+        mini.set_git_account(&wide).unwrap();
+        joins(&book, &mini).await;
+        joins(&air, &mini).await;
+        let always = GitSettings { archive_branch: BranchOnArchive::Always, delete_remote_branch: true, ..Default::default() };
+        let keep = GitSettings { archive_worktree: WorktreeOnArchive::Keep, archive_branch: BranchOnArchive::Keep, ..Default::default() };
+        mini.seed_git_settings(&always, true).unwrap();
+        let macs = [(&mini, always.clone()), (&book, GitSettings::default()), (&air, keep.clone())];
+        for m in [&book, &air] {
+            exchange(m, &mini);
+        }
+        for (m, own) in &macs {
+            assert_eq!(&m.git_settings_over(own.clone()), own);
+        }
+        mini.set_git_account(&wide).unwrap();
+        for m in [&book, &air] {
+            exchange(m, &mini);
+        }
+        assert_eq!(mini.git_settings_over(always.clone()), always);
+        assert_eq!(book.git_settings_over(GitSettings::default()), always);
+        assert_eq!(air.git_settings_over(keep.clone()), GitSettings { archive_worktree: WorktreeOnArchive::Keep, ..always });
+    }
+
+    /// X55: on a Mac alone whose log holds a value that counts there, what
+    /// its app sets takes effect all the same.
+    #[tokio::test]
+    async fn an_archive_setting_made_on_a_mac_alone_counts_over_one_its_log_holds() {
+        use moonlet_proto::types::{BranchOnArchive, GitSettings};
+        let (_a, mini) = central("mini").await;
+        mini.name_member("studio-mini");
+        mini.apply_account(vec![git_written_by_itself(&mini, "git_archive", "archive_branch", serde_json::json!("keep"))]);
+        let own = GitSettings { archive_branch: BranchOnArchive::Always, ..Default::default() };
+        assert_eq!(mini.git_settings_over(own.clone()).archive_branch, BranchOnArchive::Keep);
+        moment().await;
+        mini.set_git_account(&git_fields(serde_json::json!({ "archive_branch": "always" }))).unwrap();
+        assert_eq!(mini.git_settings_over(own).archive_branch, BranchOnArchive::Always);
     }
 
     /// Kevin's must-fix: an archive field a member's log holds without the
@@ -6309,7 +6415,7 @@ mod tests {
     /// never waited for.
     #[tokio::test]
     async fn a_member_sees_the_archive_settings_it_asked_until_the_central_host_takes_them() {
-        let (_homes, mini, book, _air) = refereed_account().await;
+        let (_homes, mini, book, _air) = named_account().await;
         book.set_git_account(&git_fields(serde_json::json!({ "delete_remote_branch": true, "archive_branch": "always", "branch_prefix": "mz/" }))).unwrap();
         assert_eq!(serde_json::to_value(book.git_asked()).unwrap(), serde_json::json!({ "archive_branch": "always", "delete_remote_branch": true }));
         // Asked again with another value: the latest is what waits.
@@ -6380,7 +6486,7 @@ mod tests {
     #[tokio::test]
     async fn the_central_host_brings_its_own_git_settings_once() {
         use moonlet_proto::types::{BranchOnArchive, GitSettings};
-        let (_homes, mini, book, _air) = refereed_account().await;
+        let (_homes, mini, book, _air) = named_account().await;
         let own = GitSettings {
             branch_prefix: "studio/".into(),
             archive_branch: BranchOnArchive::Keep,
@@ -6415,7 +6521,7 @@ mod tests {
     #[tokio::test]
     async fn the_upgrade_alone_makes_no_mac_remove_more_than_its_own_git_settings_say() {
         use moonlet_proto::types::{BranchOnArchive, GitSettings, WorktreeOnArchive};
-        let (_homes, mini, book, air) = refereed_account().await;
+        let (_homes, mini, book, air) = named_account().await;
         let wide = GitSettings { archive_branch: BranchOnArchive::Always, delete_remote_branch: true, warn_unpushed: false, archive_on_merge: true, archive_on_close: true, ..Default::default() };
         let keep = GitSettings { archive_worktree: WorktreeOnArchive::Keep, archive_branch: BranchOnArchive::Keep, ..Default::default() };
         let macs = [(&mini, wide.clone()), (&book, GitSettings::default()), (&air, keep.clone())];
@@ -6445,7 +6551,7 @@ mod tests {
     #[tokio::test]
     async fn the_central_hosts_own_keep_reaches_every_mac_at_the_upgrade() {
         use moonlet_proto::types::{BranchOnArchive, GitSettings, WorktreeOnArchive};
-        let (_homes, mini, book, air) = refereed_account().await;
+        let (_homes, mini, book, air) = named_account().await;
         let keep = GitSettings { archive_worktree: WorktreeOnArchive::Keep, archive_branch: BranchOnArchive::Keep, ..Default::default() };
         assert_eq!(mini.seed_git_settings(&keep, true).unwrap(), Vec::<String>::new());
         sync(&mini, &book);
@@ -6459,7 +6565,7 @@ mod tests {
     #[tokio::test]
     async fn a_central_host_with_default_archive_settings_changes_nothing_on_a_member() {
         use moonlet_proto::types::{BranchOnArchive, GitSettings, WorktreeOnArchive};
-        let (_homes, mini, book, _air) = refereed_account().await;
+        let (_homes, mini, book, _air) = named_account().await;
         mini.seed_git_settings(&GitSettings::default(), true).unwrap();
         sync(&mini, &book);
         let careful = GitSettings { archive_worktree: WorktreeOnArchive::Keep, archive_branch: BranchOnArchive::Keep, ..Default::default() };
@@ -6499,7 +6605,7 @@ mod tests {
     /// field, and then the account's counts.
     #[tokio::test]
     async fn a_members_own_archive_setting_stays_its_own_until_the_account_sets_it() {
-        let (_homes, mini, book, _air) = refereed_account().await;
+        let (_homes, mini, book, _air) = named_account().await;
         let own = moonlet_proto::types::GitSettings { delete_remote_branch: true, archive_on_merge: true, ..Default::default() };
         assert_eq!(book.seed_git_settings(&own, false).unwrap(), ["delete_remote_branch", "archive_on_merge"]);
         assert_eq!(book.permission_asks(), vec![]);
