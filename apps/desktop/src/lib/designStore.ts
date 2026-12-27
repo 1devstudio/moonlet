@@ -354,17 +354,21 @@ export function shownDesignPlace(s: DesignState, host: string, workspace: string
 /** **Share with every workspace** (X95): moves workspace `workspace`'s
  *  design into the library, and shows it there. */
 export async function shareDesign(host: string, workspace: string, slug: string): Promise<void> {
-  const shared = await rpc<string>(host, M.designShare, { workspace, slug });
-  await Promise.all([loadDesigns(host, workspace, true), loadDesigns(host, LIBRARY, true)]);
-  showDesign(host, workspace, shared, true);
+  await whileLeaving(itemKey(host, workspace, slug), async () => {
+    const shared = await rpc<string>(host, M.designShare, { workspace, slug });
+    await Promise.all([loadDesigns(host, workspace, true), loadDesigns(host, LIBRARY, true)]);
+    showDesign(host, workspace, shared, true);
+  });
 }
 
 /** **Stop sharing** (X95): moves the shared design into `workspace`, the
  *  one it is viewed from, and shows it there. */
 export async function unshareDesign(host: string, workspace: string, slug: string): Promise<void> {
-  const moved = await rpc<string>(host, M.designUnshare, { workspace: LIBRARY, slug, into: workspace });
-  await Promise.all([loadDesigns(host, workspace, true), loadDesigns(host, LIBRARY, true)]);
-  showDesign(host, workspace, moved);
+  await whileLeaving(itemKey(host, LIBRARY, slug), async () => {
+    const moved = await rpc<string>(host, M.designUnshare, { workspace: LIBRARY, slug, into: workspace });
+    await Promise.all([loadDesigns(host, workspace, true), loadDesigns(host, LIBRARY, true)]);
+    showDesign(host, workspace, moved);
+  });
 }
 
 /** **Move to workspace** (X104): makes session `session`'s design a
@@ -783,15 +787,28 @@ export function agentStarting(s: DesignState, host: string, workspace: string, s
  *  a start that failed is not tried again on its own (Start agent is). */
 const opened = new Set<string>();
 
-/** The designs being removed: none gets an agent meanwhile. */
-const removing = new Set<string>();
+/** The designs being removed, shared or unshared: the daemon stops their
+ *  agent first, while their screen still shows, and none starts meanwhile. */
+const leaving = new Set<string>();
+
+/** Runs `leave`, which takes design `key` from its place. One that comes to
+ *  that place later is another one, with a start of its own. */
+async function whileLeaving(key: string, leave: () => Promise<void>): Promise<void> {
+  leaving.add(key);
+  try {
+    await leave();
+    opened.delete(key);
+  } finally {
+    leaving.delete(key);
+  }
+}
 
 /** Opens a design's chat as its screen opens (X65): starts its agent when
  *  none runs (`agent`, the one its chat shows), unless it is another
  *  member's copy, or opening it started one already. */
 export async function openDesignAgent(host: string, workspace: string, design: Design, agent: number | null): Promise<void> {
   const key = itemKey(host, workspace, design.slug);
-  if (agent !== null || design.owner || removing.has(key) || opened.has(key)) return;
+  if (agent !== null || design.owner || leaving.has(key) || opened.has(key)) return;
   opened.add(key);
   try {
     await startDesignAgent(host, workspace, design.slug);
@@ -819,27 +836,22 @@ export async function createFromNewDesign(host: string, workspace: string, n: { 
 
 /** Removes a design and stops its agent. */
 export async function removeDesign(host: string, workspace: string, slug: string): Promise<void> {
-  // Its agent ends first, while its screen still shows: none starts for it.
   const item = itemKey(host, workspace, slug);
-  removing.add(item);
-  try {
-    await rpc(host, M.designRemove, designRef(workspace, slug));
-  } catch (e) {
-    // Some of its files may be gone, and an agent would write them again:
-    // only Start agent starts one now.
-    opened.add(item);
-    removing.delete(item);
-    throw e;
-  }
-  const key = wsKey(host, workspace);
-  useDesign.setState((s) => ({ designShown: s.designShown[key] === slug ? { ...s.designShown, [key]: null } : s.designShown }));
-  const timer = itemKey(host, workspace, slug);
-  clearTimeout(checkTimers[timer]);
-  delete checkTimers[timer];
-  await loadDesigns(host, workspace, true).catch(() => {});
-  // A design made later under its name is another one.
-  opened.delete(item);
-  removing.delete(item);
+  await whileLeaving(item, async () => {
+    try {
+      await rpc(host, M.designRemove, designRef(workspace, slug));
+    } catch (e) {
+      // Some of its files may be gone, and an agent would write them again:
+      // only Start agent starts one now.
+      opened.add(item);
+      throw e;
+    }
+    const key = wsKey(host, workspace);
+    useDesign.setState((s) => ({ designShown: s.designShown[key] === slug ? { ...s.designShown, [key]: null } : s.designShown }));
+    clearTimeout(checkTimers[item]);
+    delete checkTimers[item];
+    await loadDesigns(host, workspace, true).catch(() => {});
+  });
 }
 
 /** **Update** (X65): a session design's two copies of its design system

@@ -1168,6 +1168,27 @@ describe("shared designs (X95)", () => {
     expect(shownDesignPlace(useDesign.getState(), "local", "w-site")).toBe("w-site");
   });
 
+  it("starts no agent at the old place while a design is shared or unshared, and one when it is back", async () => {
+    const starts = () => calls.filter((c) => c.method === "design.agent.start").map((c) => c.params);
+    const fresh = design({ slug: "back-and-forth", agent: null });
+    answers["design.list"] = () => [];
+    answers["design.agent.start"] = () => ({ ...fresh, agent: 12, started: true });
+    // Moving it stops its chat first, its screen still open.
+    answers["design.share"] = async () => (await openDesignAgent("local", "w-1devstudio", fresh, null), "back-and-forth");
+    answers["design.unshare"] = async () => (await openDesignAgent("local", "library", fresh, null), "back-and-forth");
+    await shareDesign("local", "w-1devstudio", "back-and-forth");
+    await unshareDesign("local", "w-1devstudio", "back-and-forth");
+    expect(starts()).toEqual([]);
+    await openDesignAgent("local", "w-1devstudio", fresh, null);
+    await shareDesign("local", "w-1devstudio", "back-and-forth");
+    await unshareDesign("local", "w-1devstudio", "back-and-forth");
+    await openDesignAgent("local", "w-1devstudio", fresh, null);
+    expect(starts()).toEqual([
+      { workspace: "w-1devstudio", slug: "back-and-forth", mode: "manual" },
+      { workspace: "w-1devstudio", slug: "back-and-forth", mode: "manual" },
+    ]);
+  });
+
   it("Move to workspace makes a session design a workspace design and shows it", async () => {
     answers["design.adopt"] = () => "settings-page";
     answers["design.list"] = () => [design({ slug: "settings-page", name: "Settings page" })];
