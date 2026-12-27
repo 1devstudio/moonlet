@@ -23,7 +23,8 @@ export function autoArchiveNote(a: AutoArchive | null | undefined, host: string)
 /** The Archived list's line under a session its host archived. */
 export function archivedReason(a: AutoArchive | null | undefined): string | null {
   if (a?.state !== "archived") return null;
-  return a.merged ? `Archived when #${a.pr} merged` : `Archived when #${a.pr} was closed`;
+  const why = a.merged ? `Archived when #${a.pr} merged` : `Archived when #${a.pr} was closed`;
+  return a.reason ? `${why} · ${a.reason}` : why;
 }
 
 /** The toast for an archive by its host that left the branch on origin,

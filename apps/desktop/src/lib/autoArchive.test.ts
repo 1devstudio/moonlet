@@ -30,6 +30,12 @@ describe("a session archived when its PR merged (X116)", () => {
     expect(archivedReason(null)).toBeNull();
   });
 
+  it("says in the Archived list that the branch was kept on origin", () => {
+    expect(archivedReason({ pr: 12, state: "archived", merged: true, reason: "kept on origin: it has commits its merged PR doesn't have" })).toBe(
+      "Archived when #12 merged · kept on origin: it has commits its merged PR doesn't have",
+    );
+  });
+
   it("says when the host kept the archived session's branch on origin", () => {
     const record = { pr: 12, state: "archived" as const, merged: true };
     const kept = { ...record, reason: "kept on origin: it has commits its merged PR doesn't have" };
