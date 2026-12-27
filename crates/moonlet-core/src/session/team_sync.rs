@@ -3819,6 +3819,45 @@ mod tests {
         }
     }
 
+    /// X127, X148: a change of one routine an agent asked for before team
+    /// sync was turned on is made once the user allows it with team sync on.
+    /// One whose routine was changed on another host meanwhile is refused.
+    #[tokio::test]
+    async fn an_agents_change_of_a_routine_waits_over_team_sync_turned_on_and_is_refused_once_it_changed_elsewhere() {
+        use moonlet_proto::types::RoutineWhen;
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        h.book.set_cli(bin);
+        let noa = hire(&h.book, "Noa");
+        h.book.update_teammate(TeamUpdate { id: noa.id.clone(), edits_team: Some(true), routine: Some(routine("Standup", "9:00")), ..Default::default() }, bin).unwrap();
+        let asks_for = |at: &str| {
+            let (chat, token) = (h.book.teammate_chat(&noa.id, bin).unwrap(), h.book.team.token(&noa.id).unwrap());
+            let id = h.book.list_team()[0].routines[0].id.clone();
+            let later = moonlet_proto::types::Routine { id, ..routine("Standup", at) };
+            let changes = TeamUpdate { routine: Some(later), ..Default::default() };
+            h.book.team_set(chat, methods::TeamSet { terminal: chat, token, teammate: "Noa".into(), changes }, bin).unwrap().ask.unwrap()
+        };
+        let ask = asks_for("10:00");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        h.book.answer_settings_ask(&ask.id, true, bin).unwrap();
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.list_team()[0].routines[0].when, RoutineWhen::Schedule { at: "10:00".into() });
+        }
+
+        let ask = asks_for("11:00");
+        let changed = moonlet_proto::types::Routine { id: h.air.list_team()[0].routines[0].id.clone(), ..routine("Standup", "8:00") };
+        h.air.update_teammate(TeamUpdate { id: noa.id.clone(), routine: Some(changed), ..Default::default() }, bin).unwrap();
+        h.sync();
+        let refused = h.book.answer_settings_ask(&ask.id, true, bin).unwrap_err().to_string();
+        assert_eq!(refused, "Standup changed after this was asked: deny it, and have it asked again");
+        assert_eq!(h.book.settings_asks().len(), 1, "it waits on, to be denied");
+        for m in h.all() {
+            assert_eq!(m.list_team()[0].routines[0].when, RoutineWhen::Schedule { at: "8:00".into() });
+        }
+    }
+
     /// X127: a connector taken away on the central host ends the running
     /// agent on the home at once, so it does nothing more with it, and the
     /// next message starts it without; one given starts it again with it

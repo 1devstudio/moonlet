@@ -842,6 +842,15 @@ impl Team {
         }
     }
 
+    /// Routine `r` of teammate `id`, as it was before
+    /// [`Self::renumber_routines`], with the id it has now.
+    pub fn with_id_now(&self, id: &str, mut r: moonlet_proto::types::Routine) -> moonlet_proto::types::Routine {
+        if let Some(now) = self.renumbered.lock().unwrap().get(&(id.to_string(), r.id.clone())) {
+            r.id.clone_from(now);
+        }
+        r
+    }
+
     /// Teammate `id` as this host, its home, last took it from the log.
     pub fn kept(&self, id: &str) -> Option<Kept> {
         self.saved.lock().unwrap().kept.get(id).cloned()

@@ -3326,7 +3326,8 @@ impl SessionManager {
             (false, _) => Ok(None),
             (true, crate::team::ProfileChange::Update(u)) => self.update_teammate(u.clone(), bin).map(Some),
             (true, crate::team::ProfileChange::OfRoutine(u, was)) => {
-                crate::team::check_routine_as_asked(before.as_ref(), was).and_then(|()| self.update_teammate(u.clone(), bin)).map(Some)
+                let was = self.team.with_id_now(&ask.teammate, was.clone());
+                crate::team::check_routine_as_asked(before.as_ref(), &was).and_then(|()| self.update_teammate(u.clone(), bin)).map(Some)
             }
             (true, crate::team::ProfileChange::Hire(h)) => self.hire_teammate(h.clone()).map(Some),
         };
