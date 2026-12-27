@@ -6331,6 +6331,21 @@ mod tests {
         }
     }
 
+    /// The upgrade (X55): a central host whose own archive settings are the
+    /// defaults changes nothing on a member, whatever that one's own are.
+    #[tokio::test]
+    async fn a_central_host_with_default_archive_settings_changes_nothing_on_a_member() {
+        use moonlet_proto::types::{BranchOnArchive, GitSettings, WorktreeOnArchive};
+        let (_homes, mini, book, _air) = refereed_account().await;
+        mini.seed_git_settings(&GitSettings::default(), true).unwrap();
+        sync(&mini, &book);
+        let careful = GitSettings { archive_worktree: WorktreeOnArchive::Keep, archive_branch: BranchOnArchive::Keep, ..Default::default() };
+        let less = GitSettings { archive_branch: BranchOnArchive::Always, delete_remote_branch: true, warn_unpushed: false, archive_on_merge: true, archive_on_close: true, ..Default::default() };
+        for own in [careful, less] {
+            assert_eq!(book.git_settings_over(own.clone()), own);
+        }
+    }
+
     /// The upgrade (X55): a member brings its own branch prefix only while
     /// the account has none, and the central host's, brought at the same
     /// time while apart, wins over it.
