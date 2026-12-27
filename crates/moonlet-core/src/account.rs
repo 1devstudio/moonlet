@@ -284,12 +284,12 @@ impl Log {
     }
 
     /// Puts the last move at its time by the new central host's clock, as
-    /// that names its account at `theirs`, this member's clock being
-    /// `ahead` of it: what is set there after the move is later. No move
-    /// before counts as later than that one. Never raised.
-    pub fn put_moves_right(&mut self, ahead: u64, theirs: u64) {
-        let Some(last) = self.former_centrals.last() else { return };
-        let at = last.at.saturating_sub(ahead).min(theirs.saturating_sub(1));
+    /// that names its account at `theirs`, when this member's clock says
+    /// `mine`: before `theirs`, and no move before it is later.
+    pub fn put_moves_right(&mut self, mine: u64, theirs: u64) {
+        let Some(last) = self.former_centrals.last_mut() else { return };
+        last.at = last.at.saturating_add(theirs).saturating_sub(mine).min(theirs.saturating_sub(1));
+        let at = last.at;
         for f in &mut self.former_centrals {
             f.at = f.at.min(at);
         }

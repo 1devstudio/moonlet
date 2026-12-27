@@ -561,6 +561,11 @@ impl SessionManager {
     /// `clocks` is the time then by this member's clock and by its own;
     /// none from an older one.
     pub fn central_account_named(&self, account: Option<String>, clocks: Option<(u64, u64)>) -> bool {
+        self.account_named_at(now_ms(), account, clocks)
+    }
+
+    /// [`Self::central_account_named`], at wall time `now_ms`.
+    fn account_named_at(&self, now_ms: u64, account: Option<String>, clocks: Option<(u64, u64)>) -> bool {
         let here = self.central_here();
         let mut guard = self.account.lock().unwrap();
         let Some(a) = guard.as_mut() else {
@@ -581,10 +586,10 @@ impl SessionManager {
             let open = |r: &&ChangeRef| a.log.get(&r.member, r.seq).is_some_and(|c| !taken_over(&a.log, c, before));
             log.set_asks(a.log.asks().iter().filter(open).cloned().collect());
         }
-        let again = log.set_account(now_ms(), account);
+        let again = log.set_account(now_ms, account);
         if let Some((mine, theirs)) = clocks {
             // Named again, it put the moves left right before.
-            log.put_moves_right(if again { 0 } else { mine.saturating_sub(theirs) }, theirs);
+            log.put_moves_right(if again { theirs } else { mine }, theirs);
         }
         log.set_former_account(former);
         if let Err(e) = write_private(&a.path, &log) {
@@ -3670,6 +3675,85 @@ mod tests {
         approves_four_hours_behind(&studio, 0, &[]);
         exchange(&book, &studio);
         assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+    }
+
+    const MINUTE: i64 = 60 * 1000;
+
+    /// The approval of project `shop` as `m` sets it at `ms`.
+    fn approves_at(m: &SessionManager, ms: u64, commands: &[&str]) {
+        let key = crate::account::identity_key(&shop()).unwrap();
+        writes_at(m, ms, "heavy_approval", &key, "approved", serde_json::json!({ "commands": commands, "env": [] }));
+    }
+
+    /// `m` linked anew at `ms` by its own clock.
+    fn linked_anew_at(m: &SessionManager, ms: u64) {
+        m.set_central_here(false);
+        m.account_named_at(ms, None, None);
+    }
+
+    /// The MacBook's clock is four hours behind; studio-mini's is right, or
+    /// two hours ahead. studio-mini narrowed the approval half an hour
+    /// before the link's change, and studio had a wider one half an hour
+    /// before that. studio removes it half an hour after the change, before
+    /// its first answer or after.
+    #[tokio::test]
+    async fn on_a_member_whose_clock_is_behind_the_later_approval_counts_before_and_after_the_links_change() {
+        for (mini_ahead, removed_first) in [(0, false), (2 * HOUR, false), (0, true), (2 * HOUR, true)] {
+            let (_a, mini) = central("mini").await;
+            let (_b, book) = member("book").await;
+            let (_c, studio) = central("studio").await;
+            joins(&book, &mini).await;
+            let moved = now_ms().saturating_add_signed(4 * HOUR);
+            let after = |ms: i64| moved.saturating_add_signed(ms);
+            let by_book = |ms: i64| after(ms - 4 * HOUR);
+            approves_at(&studio, after(-60 * MINUTE), &["pnpm check", "pnpm lint"]);
+            approves_at(&mini, after(mini_ahead - 30 * MINUTE), &["pnpm check"]);
+            exchange(&book, &mini);
+            linked_anew_at(&book, by_book(0));
+            if removed_first {
+                approves_at(&studio, after(30 * MINUTE), &[]);
+            }
+            exchange_at(&book, &studio, Some((by_book(HOUR), after(HOUR))));
+            if !removed_first {
+                assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])), "studio-mini {mini_ahead} ms ahead");
+                approves_at(&studio, after(HOUR), &[]);
+                exchange_at(&book, &studio, Some((by_book(HOUR), after(HOUR))));
+            }
+            assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])), "studio-mini {mini_ahead} ms ahead");
+        }
+    }
+
+    /// The MacBook's clock was four hours behind as its link moved to max,
+    /// and right as it moved on to studio: each change keeps the time it
+    /// has by the clock of the central host it went to.
+    #[tokio::test]
+    async fn a_clock_behind_at_one_change_of_central_host_and_right_at_the_next_moves_neither_twice() {
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        let (_c, max) = central("max").await;
+        let (_d, studio) = central("studio").await;
+        joins(&book, &mini).await;
+        let moved = now_ms().saturating_add_signed(4 * HOUR);
+        let after = |ms: i64| moved.saturating_add_signed(ms);
+        let by_book = |ms: i64| after(ms - 4 * HOUR);
+        for m in [&max, &studio] {
+            approves_at(m, after(-2 * HOUR), &["pnpm check", "pnpm lint"]);
+        }
+        // An hour before the link's change, by a clock three hours ahead.
+        approves_at(&mini, after(2 * HOUR), &["pnpm check"]);
+        exchange(&book, &mini);
+        linked_anew_at(&book, by_book(0));
+        exchange_at(&book, &max, Some((by_book(10 * MINUTE), after(10 * MINUTE))));
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+        approves_at(&max, after(30 * MINUTE), &[]);
+        exchange_at(&book, &max, Some((by_book(40 * MINUTE), after(40 * MINUTE))));
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+        linked_anew_at(&book, after(HOUR));
+        exchange_at(&book, &studio, Some((after(2 * HOUR), after(2 * HOUR))));
+        assert_eq!(book.heavy_approval(&shop()), Some((vec![], vec![])));
+        approves_at(&studio, after(3 * HOUR), &["pnpm test"]);
+        exchange_at(&book, &studio, Some((after(3 * HOUR), after(3 * HOUR))));
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm test"]), vec![])));
     }
 
     /// The MacBook's clock, four hours ahead at its link's change, was put
