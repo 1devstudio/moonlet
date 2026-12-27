@@ -118,6 +118,29 @@ pub fn locate(snapshot: &Value, key: &str) -> Result<(String, String)> {
     }
 }
 
+/// The board called `name`, in any letter case: its id, and its name as
+/// the user wrote it.
+pub fn board(snapshot: &Value, name: &str) -> Result<(String, String)> {
+    let named = |b: &Value| Some((text(b, &["id"])?.to_string(), text(b, &["name"])?.to_string()));
+    let all: Vec<(String, String)> = boards(snapshot).filter_map(named).collect();
+    match all.iter().find(|(_, n)| n.eq_ignore_ascii_case(name.trim())) {
+        Some(b) => Ok(b.clone()),
+        None => bail!("no board named {name} in this workspace; its boards: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// The ids of every board called `name`, in any letter case.
+pub fn ids_named(snapshot: &Value, name: &str) -> Vec<String> {
+    let named = boards(snapshot).filter(|b| text(b, &["name"]).is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    named.filter_map(|b| text(b, &["id"])).map(str::to_string).collect()
+}
+
+/// Whether the columns of `board` are known: a board shows some before the
+/// app saves them.
+pub fn has_columns(snapshot: &Value, board: &str) -> bool {
+    boards(snapshot).any(|b| text(b, &["id"]) == Some(board) && b["columns"].as_array().is_some_and(|c| !c.is_empty()))
+}
+
 /// The column of `board` that `name` means, as the board writes it: the
 /// app matches a column by its exact name.
 pub fn column(snapshot: &Value, board: &str, name: &str) -> Result<String> {

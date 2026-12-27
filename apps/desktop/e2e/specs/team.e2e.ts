@@ -328,6 +328,30 @@ describe("team", () => {
     await expect($('//table[@aria-label="Teammates"]//tr[@data-teammate="Rhea"]')).toHaveText(expect.stringContaining("QA"));
   });
 
+  // X148: a routine an agent asked for, on a teammate that acts unasked.
+  it("allows a routine an agent asked for, and lists it in the Routines tab", async () => {
+    for (const t of rpc<Teammate[]>(w, "team.list", {})) rpc(w, "team.let_go", { id: t.id });
+    const [project] = rpc<{ id: string }[]>(w, "project.list", {});
+    const s = rpc<{ id: string; path: string; workspace_id: string }>(w, "session.create", { project_id: project.id, name: "Routine ask", agent: "none" });
+    const nell = rpc<Teammate>(w, "team.hire", { workspace: s.workspace_id, name: "Nell", role: "QA" });
+    rpc(w, "team.update", { id: nell.id, board_changes: true });
+    await expect(row("Nell")).toBeDisplayed();
+    rpc(w, "terminal.create", {
+      cwd: s.path,
+      session_id: s.id,
+      command: ["/bin/sh", "-c", `"${path.join(BIN_DIR, "moonlet")}" team routine add Nell --name Smoke --at 18:00 --working-days --do 'Run the smoke test.'; exec sleep 600`],
+      title: "e2e-team",
+    });
+    await row("Nell").click();
+    const card = $('//div[@role="group"][@aria-label="Profile change"]');
+    await expect(card).toHaveText(expect.stringContaining("Routine Smoke: new, every working day at 18:00"));
+    await expect(card).toHaveText(expect.stringContaining("Run the smoke test."));
+    await card.$('.//button[normalize-space()="Allow"]').click();
+    await expect(card).not.toBeExisting();
+    await $(tab("Routines")).click();
+    await expect($('//aside[@aria-label="Routines"]//div[@data-routine="Smoke"]')).toHaveText(expect.stringContaining("Weekdays at 18:00."));
+  });
+
   // Long Markdown instructions scroll inside the card, which keeps to 30% of
   // the window, so Allow stays in view.
   it("shows long instructions an agent asked for as Markdown that scrolls above Allow", async () => {

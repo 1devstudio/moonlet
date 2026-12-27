@@ -646,6 +646,7 @@ const LOCAL_METHODS: &[&str] = &[
     // teammate that may change profiles (X141). Proven by the caller's
     // processes; what widens a teammate's reach waits for the app.
     m::TEAM_SHOW,
+    m::TEAM_ROUTINES,
     m::TEAM_SET,
     m::TEAM_HIRE_ASK,
 ];
@@ -10589,7 +10590,7 @@ impl Daemon {
                 let r: m::TeamWikiSearch = params(p)?;
                 ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki_search(&r.workspace, &r.query)).await? })
             }
-            m::TEAM_SHOW | m::TEAM_SET | m::TEAM_HIRE_ASK => {
+            m::TEAM_SHOW | m::TEAM_ROUTINES | m::TEAM_SET | m::TEAM_HIRE_ASK => {
                 // Only the caller's own processes say who it is: a terminal
                 // a request names is the caller's word (X127).
                 let Some(terminal) = self.calling_terminal(conn).await else {
@@ -10599,6 +10600,11 @@ impl Daemon {
                     let r: m::TeamShow = params(p)?;
                     let token = self.chat_agents_token(conn, terminal, &r.token).await;
                     return ok(w.team_show(terminal, token, &r.teammate).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?);
+                }
+                if method == m::TEAM_ROUTINES {
+                    let r: m::TeamRoutines = params(p)?;
+                    let token = self.chat_agents_token(conn, terminal, &r.token).await;
+                    return ok(w.team_routines(terminal, token, r.teammate.as_deref()).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?);
                 }
                 if method == m::TEAM_HIRE_ASK {
                     let mut r: m::TeamHireAsk = params(p)?;
@@ -10625,7 +10631,12 @@ impl Daemon {
             }
             m::TEAM_ROSTER => {
                 let r: m::TeamTerminal = params(p)?;
-                ok(w.team_roster(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?)
+                ok(match self.calling_terminal(conn).await {
+                    Some(t) => w.team_roster(t),
+                    // The caller's word: a teammate's chat only, never a session (X148).
+                    None => w.team_roster_of_chat(r.terminal),
+                }
+                .map_err(internal)?)
             }
             m::TEAM_ASK => {
                 let r: m::TeamAskRequest = params(p)?;

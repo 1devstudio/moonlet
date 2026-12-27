@@ -108,8 +108,13 @@ pub const TEAM_TASKS: &str = "team.tasks";
 /// to move a task, comment on it or read its comments (X127).
 pub const TEAM_TASK_REQUEST: &str = "team.task_request";
 /// [`TeamTerminal`] → [`TeamMember`]s: the teammates of the workspace of
-/// the teammate whose chat asks (X131).
+/// the teammate whose chat asks (X131), or of the session whose agent does
+/// (X148).
 pub const TEAM_ROSTER: &str = "team.roster";
+/// [`TeamRoutines`] → [`TeammateRoutines`]s (X148): the routines of the
+/// caller's workspace, for the callers of [`TEAM_SET`]; a teammate that may
+/// not change profiles reads its own.
+pub const TEAM_ROUTINES: &str = "team.routines";
 /// [`TeamAskRequest`] → [`TeamAsk`]: a teammate's chat asks another
 /// teammate of its workspace, whose chat gets the question (X131).
 pub const TEAM_ASK: &str = "team.ask";
@@ -2737,6 +2742,14 @@ pub struct TeamUpdate {
     /// Its routines, as a whole (X132).
     #[serde(default)]
     pub routines: Option<Vec<crate::types::Routine>>,
+    /// One routine added, with an empty id, or changed, by its id (X127):
+    /// the others stay as the daemon holds them, so a routine made on
+    /// another host after the app read the list is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<crate::types::Routine>,
+    /// One routine deleted, by its id (X127); the others stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_routine: Option<String>,
     /// Its limits (X132): 0 is no limit.
     #[serde(default)]
     pub max_sessions: Option<u32>,
@@ -2780,6 +2793,23 @@ pub struct TeamSetDone {
     pub changed: Vec<String>,
     #[serde(default)]
     pub ask: Option<crate::types::SettingsAsk>,
+}
+
+/// `team.routines` (X148): those of the teammate named, or with none of
+/// every teammate the caller may read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamRoutines {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub teammate: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeammateRoutines {
+    pub teammate: String,
+    pub routines: Vec<crate::types::Routine>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
