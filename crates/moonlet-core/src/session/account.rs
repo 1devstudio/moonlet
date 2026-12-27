@@ -634,17 +634,29 @@ fn git_field_fits(field: &str, value: &Value) -> bool {
     }
 }
 
-/// The account-wide Git settings in `log` (X55), by field: each that fits,
-/// as never set otherwise. The branch prefix counts from every member; the
-/// archive fields act as a permission, counting from the central host
-/// alone once it referees them, and from nobody before.
+/// The value of an archive field that removes least (X55).
+fn careful_archive_value(field: &str) -> Value {
+    match field {
+        "archive_worktree" | "archive_branch" => json!("keep"),
+        _ => json!(field == "warn_unpushed"),
+    }
+}
+
+/// The account-wide Git settings in `log` (X55), by field. The branch
+/// prefix counts from every member, as never set where it does not fit.
+/// The archive fields act as a permission, counting from the central host
+/// alone once it referees them, and from nobody before; one it set to a
+/// value this version does not know counts as the most careful one.
 fn git_account_in(log: &Log) -> Map<String, Value> {
     let mut out = Map::new();
     for (record, fields) in [(log.records(GIT_DEFAULTS), &GIT_DEFAULTS_FIELDS[..]), (permission_records(log, GIT_ARCHIVE), &GIT_ARCHIVE_FIELDS[..])] {
         let Some(r) = record.get(GIT) else { continue };
         for f in fields {
-            if let Some(v) = r.get(*f).filter(|v| git_field_fits(f, v)) {
+            let Some(v) = r.get(*f) else { continue };
+            if git_field_fits(f, v) {
                 out.insert(f.to_string(), v.clone());
+            } else if GIT_ARCHIVE_FIELDS.contains(f) {
+                out.insert(f.to_string(), careful_archive_value(f));
             }
         }
     }
@@ -6194,10 +6206,25 @@ mod tests {
         book.apply_account(vec![odd.clone()]);
         sync(&book, &mini);
         assert_eq!(mini.take_over("book", &[moonlet_proto::types::ChangeRef { member: odd.stamp.member.clone(), seq: odd.seq }]), 0);
-        // Even the central host's own reads as never set.
-        mini.apply_account(vec![git_written_by_itself(&mini, "git_archive", "archive_worktree", serde_json::json!("delete"))]);
         let own = moonlet_proto::types::GitSettings::default();
         assert_eq!(mini.git_settings_over(own.clone()), own);
+    }
+
+    /// X55: an archive value of the central host's that this version does
+    /// not know, as a later one may set, counts as the one that removes
+    /// least, never as a Mac's own wider one.
+    #[tokio::test]
+    async fn an_archive_value_of_the_central_host_that_is_not_known_removes_least() {
+        use moonlet_proto::types::{BranchOnArchive, GitSettings, WorktreeOnArchive};
+        let (_homes, mini, book, _air) = refereed_account().await;
+        let own = GitSettings { archive_branch: BranchOnArchive::Always, delete_remote_branch: true, warn_unpushed: false, archive_on_merge: true, archive_on_close: true, ..Default::default() };
+        assert_eq!(book.git_settings_over(own.clone()), own);
+        for field in ["archive_worktree", "archive_branch", "delete_remote_branch", "warn_unpushed", "archive_on_merge", "archive_on_close"] {
+            mini.apply_account(vec![git_written_by_itself(&mini, "git_archive", field, serde_json::json!("after 30 days"))]);
+        }
+        sync(&mini, &book);
+        let careful = GitSettings { archive_worktree: WorktreeOnArchive::Keep, archive_branch: BranchOnArchive::Keep, delete_remote_branch: false, warn_unpushed: true, archive_on_merge: false, archive_on_close: false, ..Default::default() };
+        assert_eq!(book.git_settings_over(own), careful);
     }
 
     /// X55, X89: what the central host before set of the archive settings
