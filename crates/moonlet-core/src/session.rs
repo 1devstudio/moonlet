@@ -1159,12 +1159,12 @@ impl SessionManager {
         }
         let named = crate::channels::wakes(post, &c.teammates, &|key| self.task_owner(&c.id, key));
         let follows = named.is_empty() && crate::channels::follows_up(post) && !self.names_an_outsider(c, &post.text);
-        if post.author == moonlet_proto::types::Author::User && !named.is_empty() {
-            self.channels.talks_with(&c.id, named.clone());
+        let woken = if follows { crate::channels::follow_up(c) } else { named };
+        if post.author == moonlet_proto::types::Author::User && !woken.is_empty() {
+            self.channels.talks_with(&c.id, &woken);
             // The apps read the channel as the post came: again, with this.
             self.emit_channel(c);
         }
-        let woken = if follows { crate::channels::follow_up(c) } else { named };
         for id in woken {
             let Some(t) = self.team.get(&id) else { continue };
             let note = if follows { format!("\n\n{}", crate::channels::FOLLOW_UP_NOTE) } else { String::new() };
@@ -9144,6 +9144,35 @@ done
         user("Also check the mobile build");
         let st = chats.state(chat_of("Noa")).unwrap();
         assert!(st.items.iter().any(|i| i.text.contains("> Also check the mobile build")) || st.queued.iter().any(|q| q.text.contains("> Also check the mobile build")));
+    }
+
+    /// X145: whom the user talks with stays as teammates come and go: the
+    /// only teammate once one joins, and not one that left.
+    #[tokio::test]
+    async fn whom_the_user_talks_with_stays_as_teammates_come_and_go() {
+        use moonlet_proto::types::PostKind;
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), ..Default::default() }).unwrap().id;
+        let (bob, noa, dieter) = (hire("Bob"), hire("Noa"), hire("Dieter"));
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![noa.clone()], task: None }).unwrap();
+        let user = |text: &str| mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let members = |ids: &[&String]| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) }).unwrap();
+        let next = || mgr.channel_list(None).remove(0).follow_up;
+
+        user("What is left to do?");
+        members(&[&noa, &bob, &dieter]);
+        assert_eq!(next(), [noa.clone()]);
+
+        let noas = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        let req = methods::ChannelTeammatePost { terminal: noas, token: String::new(), channel: "board-search".into(), text: "Ship behind a flag?".into(), kind: Some(PostKind::Ask), to: vec![], options: vec![], files: vec![] };
+        let ask = mgr.channel_teammate_post(noas, &mgr.team.token(&noa).unwrap(), req, bin).unwrap();
+        members(&[&bob, &dieter]);
+        user("@Bob is the API up?");
+        mgr.channel_answer(methods::ChannelAnswer { id: c.id.clone(), post: ask.id, option: None, text: Some("Yes.".into()) }, bin).unwrap();
+        assert_eq!(next(), [bob]);
     }
 
     /// X145: a message for a teammate outside the channel is not for the one

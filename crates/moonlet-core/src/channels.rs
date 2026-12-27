@@ -294,16 +294,20 @@ impl Channels {
     /// talking with its author.
     fn settled(&self, post: &Post) {
         if let Author::Teammate { id } = &post.author {
-            self.talks_with(&post.channel, vec![id.clone()]);
+            self.talks_with(&post.channel, std::slice::from_ref(id));
         }
     }
 
-    /// The user talks with teammates `with` in channel `id` from now on.
-    pub fn talks_with(&self, id: &str, with: Vec<String>) {
+    /// The user talks with teammates `with` in channel `id` from now on,
+    /// those still in it; with none of them, as before.
+    pub fn talks_with(&self, id: &str, with: &[String]) {
         let mut held = self.held.lock().unwrap();
         if let Some(h) = held.iter_mut().find(|h| h.channel.id == id) {
-            h.channel.talking_with = with;
-            self.save_after_post(&h.channel);
+            let here: Vec<String> = with.iter().filter(|t| h.channel.teammates.contains(t)).cloned().collect();
+            if !here.is_empty() {
+                h.channel.talking_with = here;
+                self.save_after_post(&h.channel);
+            }
         }
     }
 
