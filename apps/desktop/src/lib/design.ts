@@ -154,12 +154,20 @@ export function isDesignModeChange(change: DesignChanged): boolean {
 /** A design agent's first message is its brief, then the design system's
  *  README and the design rules, as the daemon writes it (`design/agent.rs`
  *  `design_launch`: the brief, `\n\n---\n`, then `This is the design "`).
+ *  An agent that starts on pages already written (its design was copied or
+ *  moved, or it starts again) is told so in one line before the brief, as
+ *  `daemon.rs` words it.
  *  The chat shows that message (`first`) as the brief alone, under a note
  *  that says what went with it; null for any other message, a later one
  *  that starts with the brief included. */
 export function briefShown(text: string, brief: string | undefined, first: boolean): string | null {
   const b = brief?.trim();
-  return first && b && text.startsWith(`${b}\n\n---\nThis is the design "`) ? b : null;
+  if (!first || !b) return null;
+  const sent = `${b}\n\n---\nThis is the design "`;
+  if (text.startsWith(sent)) return b;
+  const at = text.indexOf(`: its pages are written already. Read them, then wait for what the user asks. Its brief was: ${sent}`);
+  const opening = text.slice(0, Math.max(at, 0));
+  return opening.startsWith("This design") && !opening.includes("\n") ? b : null;
 }
 
 /** The design screen's line under the name: "moonlet desktop · 3 pages". */

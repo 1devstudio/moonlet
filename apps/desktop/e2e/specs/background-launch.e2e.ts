@@ -11,4 +11,16 @@ describe("e2e launch", () => {
     expect(front).toMatch(/^\//);
     expect(front).not.toBe(APP);
   });
+
+  // The terminal and the editor draw on animation frames.
+  it("draws behind the windows that cover it", async () => {
+    const drawn = await browser.executeAsync((done: (v: string) => void) => {
+      const late = setTimeout(() => done(`no frame in 5 s, ${document.visibilityState}`), 5_000);
+      requestAnimationFrame(() => {
+        clearTimeout(late);
+        done(document.visibilityState);
+      });
+    });
+    expect(drawn).toBe("visible");
+  });
 });

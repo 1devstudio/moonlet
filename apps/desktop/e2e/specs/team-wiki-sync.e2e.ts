@@ -152,6 +152,9 @@ describe("team wiki between hosts", () => {
   it("turns the sync off again, saying what stays", async () => {
     await $(wikiMenu).click();
     await $(menuItem("Wiki sync settings…")).click();
+    // Off and disabled until its state is read: a click before that does nothing.
+    await expect($(syncSwitch)).toHaveAttribute("aria-checked", "true");
+    await expect($(syncSwitch)).toBeEnabled();
     await $(syncSwitch).click();
     const ask = dialog("Stop syncing the wiki of Personal?");
     await expect($(ask)).toHaveText(expect.stringContaining("Purges you already made are still carried out on every host."));

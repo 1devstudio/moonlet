@@ -595,7 +595,38 @@ fn main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
     } else {
         builder
     };
+    #[cfg(target_os = "macos")]
+    if in_background() {
+        // Before it shows: WebKit looks at the setting only then.
+        let window = builder.visible(false).build()?;
+        draw_while_covered(&window)?;
+        window.show()?;
+        return Ok(window);
+    }
     builder.build()
+}
+
+/// Keeps `window` drawing while other windows cover it, as they do an e2e
+/// run's (X12): WebKit otherwise takes it for hidden and stops its animation
+/// frames, so the terminal and the editor stay blank.
+#[cfg(target_os = "macos")]
+fn draw_while_covered(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    window.with_webview(|webview| {
+        let view: *mut AnyObject = webview.inner().cast();
+        // SAFETY: `inner` is the window's live WKWebView, and this runs on the
+        // main thread. The private setter takes a BOOL, and is sent only once
+        // the view says it answers it.
+        unsafe {
+            let settable: bool = msg_send![view, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)];
+            if settable {
+                let _: () = msg_send![view, _setWindowOcclusionDetectionEnabled: Bool::NO];
+            } else {
+                tracing::warn!("WebKit cannot draw a covered window: keep the e2e window in view");
+            }
+        }
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
