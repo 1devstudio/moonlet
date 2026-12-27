@@ -505,7 +505,7 @@ impl Channels {
                     ChannelState::Active => None,
                 };
                 let unread = h.posts.iter().filter(|p| p.seq > h.read && p.author != Author::User).count() as u64;
-                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, permissions: vec![] }
+                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, follow_up: vec![], permissions: vec![] }
             })
             .collect()
     }
@@ -921,6 +921,32 @@ pub fn wakes(post: &Post, teammates: &[String], owner_of: &dyn Fn(&str) -> Optio
     teammates.iter().filter(|id| named(id) && Some(id.as_str()) != author).cloned().collect()
 }
 
+/// Whether post `post`, when it wakes nobody by name, goes to whom the user
+/// last talked with ([`follow_up`]): only what the user says or asks.
+pub fn follows_up(post: &Post) -> bool {
+    post.author == Author::User && matches!(post.kind, PostKind::Message | PostKind::Ask)
+}
+
+/// Whom a message of the user's that names nobody is for (X145), after
+/// `posts` of a channel with `teammates`: the last teammate that spoke to
+/// the user, or those the user named since. What teammates address to each
+/// other does not count. With no such post, a channel's only teammate.
+pub fn follow_up(posts: &[Post], teammates: &[String], owner_of: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let talked = posts.iter().rev().find_map(|p| {
+        let with = match &p.author {
+            Author::User => wakes(p, teammates, owner_of),
+            Author::Teammate { id } if p.to.is_empty() && p.kind != PostKind::SideTalk && teammates.contains(id) => vec![id.clone()],
+            Author::Teammate { .. } | Author::Moonlet => vec![],
+        };
+        (!with.is_empty()).then_some(with)
+    });
+    talked.unwrap_or_else(|| if teammates.len() == 1 { teammates.to_vec() } else { vec![] })
+}
+
+/// What a channel chat reads under a message it got by [`follow_up`].
+pub const FOLLOW_UP_NOTE: &str = "This message names nobody. You have it because the user last talked with you here, or you are the channel's only teammate. \
+     Answer it if it is for you. If it is for another teammate of the channel, pass it on with `channel post --to <name>`. If it needs no reply, post nothing.";
+
 /// Post `p` of channel `c` as the channel chat it wakes reads it (ADR
 /// 0017): `who` wrote it, `teammate` when that is a teammate, whose words
 /// are marked as not the user's (as X131); `to_you` when addressed to the
@@ -1042,6 +1068,7 @@ pub fn intro_message(c: &Channel, me: &str, team: &[(String, String)], pinned: &
         "\nHow the channel works:\n\
          - Post with `{bin} channel post {slug} <text>`. Add `--type ask`, `handoff`, `decision`, `blocker` or `done` for a typed post, and `--to <name>` to address a teammate of the channel.\n\
          - A post wakes only the teammates it @mentions or addresses, and the owners of the tasks it names. Nobody else is woken.\n\
+         - A message of the user's that names nobody wakes whoever the user last talked with. When that is you: answer it if it is for you, pass it on with `--to <name>` if it is for another teammate, and post nothing if it needs no reply.\n\
          - Ask the channel's teammates with an Ask here, not with `team ask`.\n\
          - Your Decisions wait for the user's approval.\n\
          - Post without a type to another teammate (side talk) only when you need to.\n",

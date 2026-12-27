@@ -109,7 +109,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const wakes = wakeTargets(text, [], pairs, (key) => taskOwner(key, pinned?.tasks ?? [], c.tasks ?? []), (tid) => {
     const end = members.find((m) => m.id === tid)?.end;
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
-  });
+  }, text.trim() || held.length ? c.follow_up : []);
   const poster = (p: Post) => (p.author.kind === "teammate" ? posterOf(team, p.author.id) : { name: p.author.kind === "user" ? "You" : "moonlet" });
   const strip = agentsLine(members, working);
   const summary = pinned ? summaryBar(pinned) : null;

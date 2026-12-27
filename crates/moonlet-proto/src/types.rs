@@ -1638,6 +1638,10 @@ pub struct ChannelRow {
     pub needs_you: bool,
     /// Teammates' posts after the user's read position.
     pub unread: u64,
+    /// Whom the user's next message wakes when it names nobody, by id: whom
+    /// the user last talked with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follow_up: Vec<String>,
     /// What its sessions wait for the user to allow, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<ChannelPermission>,

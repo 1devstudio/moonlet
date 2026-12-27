@@ -1318,6 +1318,8 @@ export interface ChannelRow extends Channel {
   needs_you: boolean;
   /** Teammates' posts after the user's read position. */
   unread: number;
+  /** Whom the user's next message wakes when it names nobody, by id: whom the user last talked with. */
+  follow_up?: string[];
   /** What its sessions wait for the user to allow, oldest first. */
   permissions?: ChannelPermission[];
 }

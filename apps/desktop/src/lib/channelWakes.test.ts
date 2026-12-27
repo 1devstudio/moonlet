@@ -31,7 +31,7 @@ describe("whom a message wakes (X146, as X145)", () => {
     expect(wakeLine("@Noa re-run it once @Bob pushes", [], team, none, fine)).toEqual({ text: "Wakes Bob, Noa", hint: null });
     // The owner of a task it names wakes too.
     expect(wakeLine("Is SAN-15 done?", [], team, (k) => (k === "SAN-15" ? "dieter" : undefined), fine)).toEqual({ text: "Wakes Dieter", hint: null });
-    expect(wakeLine("Looks good", [], team, none, fine)).toEqual({ text: "Wakes nobody", hint: "Only @mentioned or assigned teammates wake up." });
+    expect(wakeLine("Looks good", [], team, none, fine)).toEqual({ text: "Wakes nobody", hint: "Without an @mention, a message goes to whom you last talked with." });
     // A teammate at its limit or paused is named, not woken.
     const states = (id: string) => (id === "bob" ? "limit" : id === "dieter" ? "paused" : null);
     expect(wakeLine("@Bob @Noa @Dieter ship it", [], team, none, states)).toEqual({ text: "Wakes Noa · Bob is at its daily limit · Dieter is paused", hint: null });
@@ -39,6 +39,22 @@ describe("whom a message wakes (X146, as X145)", () => {
     expect(wakeTargets("@Bob @Noa @Dieter ship it", [], team, none, states)).toEqual({ woken: ["noa"], held: ["Bob is at its daily limit", "Dieter is paused"] });
     expect(wakeTargets("Looks good", [], team, none, fine)).toEqual({ woken: [], held: [] });
     expect(wakeLine("ship it", ["bob"], team, none, states)).toEqual({ text: "Wakes nobody · Bob is at its daily limit", hint: null });
+  });
+});
+
+describe("a message that names nobody (X145)", () => {
+  const none = () => undefined;
+  const fine = () => null;
+
+  it("wakes whom the user last talked with", () => {
+    expect(wakeLine("And does it filter by owner?", [], team, none, fine, ["bob"])).toEqual({ text: "Wakes Bob", hint: null });
+    expect(wakeLine("And now?", [], team, none, () => "limit", ["bob"])).toEqual({ text: "Wakes nobody · Bob is at its daily limit", hint: null });
+  });
+
+  it("a name comes first", () => {
+    expect(wakeTargets("@Noa test it", [], team, none, fine, ["bob"])).toEqual({ woken: ["noa"], held: [] });
+    // Noa is named but cannot wake: the message is still Noa's, not Bob's.
+    expect(wakeTargets("@Noa test it", [], team, none, (id) => (id === "noa" ? "paused" : null), ["bob"])).toEqual({ woken: [], held: ["Noa is paused"] });
   });
 });
 
