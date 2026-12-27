@@ -173,6 +173,45 @@ describe("artifacts", () => {
     await expect($(chip)).not.toBeExisting();
   });
 
+  it("a teammate's chat has the same @ picker, and refers to the plan by itself", async () => {
+    const pia = rpc<{ id: string }>(w, "team.hire", { workspace, name: "Pia", role: "CTO" });
+    try {
+      const { chat } = rpc<{ chat: number }>(w, "team.chat", { id: pia.id });
+      await $('//section[@aria-label="Team"]//div[@role="button"][@data-teammate="Pia"]').click();
+      await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Pia");
+      const input = '//section[@aria-label="Chat input"]//textarea';
+      const key = (k: string) =>
+        browser.execute(
+          (xp: string, name: string) => {
+            const el = document.evaluate(xp, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue as HTMLElement;
+            el.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+          },
+          input,
+          k,
+        );
+      const picker = '//section[@aria-label="Chat input"]//div[.//span[normalize-space()="↑↓ move"]]';
+      await fill(input, "Review @product");
+      await expect($(`${picker}//div[normalize-space()="Plans"]`)).toBeDisplayed();
+      await expect($(`${picker}//button[.//span[normalize-space()=${JSON.stringify(SESSION)}]]`)).toBeDisplayed();
+      await key("Tab");
+      await key("Enter");
+      const chip = `//section[@aria-label="Chat input"]//span[@title=${JSON.stringify(`${SESSION}: a live reference, read only`)}]`;
+      await expect($(chip)).toBeDisplayed();
+      await fill(input, "Review the plan");
+      await key("Enter");
+      await expect($(chip)).not.toBeExisting();
+      // Its agent gets the plan's line, its copy in the chat's own folder.
+      const sent = () => rpc<{ items: { kind: string; text: string }[] }>(w, "chat.state", { id: chat }).items.filter((i) => i.kind === "user").at(-1)?.text ?? "";
+      await browser.waitUntil(() => sent().endsWith("Review the plan"), { timeout: 15_000, timeoutMsg: "the message never reached the teammate's agent" });
+      expect(sent()).toMatch(new RegExp(`^Artifact "${SESSION}" \\(plan, live, read only\\): /.+/artifacts/refs/chat-${chat}/plan-search-products\\. It always holds the latest version; it changes only in its home\\.\\n\\nReview the plan$`));
+      // A chat is no session: the plan lists it as used by none.
+      const plan = rpc<{ id: string; used_by: string[] }[]>(w, "artifact.list", { workspace }).find((a) => a.id === `plan:${sessionId}:search-products`)!;
+      expect(plan.used_by).not.toContain(`chat-${chat}`);
+    } finally {
+      rpc(w, "team.let_go", { id: pia.id });
+    }
+  });
+
   it("starts a session from the plan, which refers to it from its first message", async () => {
     await $(artifactsRow).click();
     await fill('//input[@aria-label="Search artifacts"]', "");
@@ -200,6 +239,45 @@ describe("artifacts", () => {
     await browser.waitUntil(() => first() !== "", { timeout: 15_000, timeoutMsg: "the new session's agent never got its first message" });
     expect(first()).toMatch(new RegExp(`^Artifact "${SESSION}" \\(plan, live, read only\\): /.+/artifacts/refs/${started}/plan-search-products\\. It always holds the latest version; it changes only in its home\\.\\n\\nImplement the plan\\.$`));
     rpc(w, "session.archive", { id: started });
+  });
+
+  it("New session's @ lists the plan and the project's files; a plan becomes what it starts from", async () => {
+    await $('button[title="New session"]').click();
+    const dialog = '//div[@role="dialog"][@aria-label="New session"]';
+    const prompt = `${dialog}//textarea`;
+    const project = $(`(${dialog}//div[@role="group"][@aria-label="Project and task"]//button)[1]`);
+    await project.waitForDisplayed({ timeout: 10_000 });
+    if (!(await project.getText()).startsWith(PROJECT)) {
+      await project.click();
+      await $(`//div[@data-menu-panel]//button[starts-with(normalize-space(), "${PROJECT}")]`).click();
+    }
+    const picker = `${dialog}//div[.//span[normalize-space()="↑↓ move"]]`;
+    await fill(prompt, "See @READ");
+    await expect($(`${picker}//button[.//span[normalize-space()="README.md"]]`)).toBeDisplayed({ wait: 10_000 });
+    // Escape closes the picker, not the composer; an edit opens it again.
+    await browser.keys("Escape");
+    await expect($(picker)).not.toBeExisting();
+    await expect($(prompt)).toBeDisplayed();
+    await fill(prompt, "See @README");
+    await expect($(`${picker}//button[.//span[normalize-space()="README.md"]]`)).toBeDisplayed();
+    await browser.keys("Enter");
+    // getValue, because toHaveValue trims.
+    expect(await $(prompt).getValue()).toBe("See @README.md ");
+    // It covers the buttons below, so it goes once the focus leaves the prompt.
+    await fill(prompt, "See @README");
+    await expect($(picker)).toBeDisplayed();
+    await $(`${dialog}//button[@title="Branch options"]`).click();
+    await expect($(picker)).not.toBeExisting();
+    await browser.keys("Escape");
+    await expect($(prompt)).toBeDisplayed();
+    await fill(prompt, "Follow @product");
+    await expect($(`${picker}//button[.//span[normalize-space()=${JSON.stringify(SESSION)}]]`)).toBeDisplayed();
+    await browser.keys("Tab");
+    await browser.keys("Enter");
+    await expect($(`${dialog}//*[@role="group"][@aria-label=${JSON.stringify(`Plan ${SESSION}`)}]`)).toBeDisplayed();
+    expect(await $(prompt).getValue()).toBe("Follow ");
+    await browser.keys("Escape");
+    await expect($(dialog)).not.toBeExisting();
   });
 
   it("copies the plan to another workspace from its ⋯ menu", async () => {

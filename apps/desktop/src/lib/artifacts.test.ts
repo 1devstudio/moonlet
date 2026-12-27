@@ -267,6 +267,14 @@ describe("sentArtifacts", () => {
     });
   });
 
+  it("reads that an artifact was lost while a design's agent was stopped", () => {
+    expect(sentArtifacts("An artifact you referred to moved or was deleted, and its copy is gone: design:workspace:0f9e8d7c6b5a:old-page\n\ngo on")).toEqual({
+      refs: [],
+      notes: [{ kind: "deleted", text: "An artifact moved or was deleted; its copy is gone" }],
+      rest: "go on",
+    });
+  });
+
   it("takes a note only when it names a folder", () => {
     expect(sentArtifacts("The tests changed since you last read it: see above\n\nok")).toBeNull();
   });

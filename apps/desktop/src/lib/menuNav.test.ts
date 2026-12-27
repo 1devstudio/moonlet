@@ -23,6 +23,8 @@ describe("firstActive (X50 board switcher)", () => {
     expect(firstActive(items, "open")).toBe(2);
     expect(firstActive(items, "search")).toBe(1);
     expect(firstActive([{ label: "OPS" }], "open")).toBe(0);
+    // Invite: nothing is picked by a ↵ until a name is typed.
+    expect(firstActive(items, "idle")).toBe(null);
     expect(firstActive([{ kind: "label", label: "x" }], "open")).toBe(null);
   });
 });

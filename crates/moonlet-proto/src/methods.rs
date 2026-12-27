@@ -108,8 +108,13 @@ pub const TEAM_TASKS: &str = "team.tasks";
 /// to move a task, comment on it or read its comments (X127).
 pub const TEAM_TASK_REQUEST: &str = "team.task_request";
 /// [`TeamTerminal`] → [`TeamMember`]s: the teammates of the workspace of
-/// the teammate whose chat asks (X131).
+/// the teammate whose chat asks (X131), or of the session whose agent does
+/// (X148).
 pub const TEAM_ROSTER: &str = "team.roster";
+/// [`TeamRoutines`] → [`TeammateRoutines`]s (X148): the routines of the
+/// caller's workspace, for the callers of [`TEAM_SET`]; a teammate that may
+/// not change profiles reads its own.
+pub const TEAM_ROUTINES: &str = "team.routines";
 /// [`TeamAskRequest`] → [`TeamAsk`]: a teammate's chat asks another
 /// teammate of its workspace, whose chat gets the question (X131).
 pub const TEAM_ASK: &str = "team.ask";
@@ -149,6 +154,73 @@ pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
 pub const TEAM_BOARD_ANSWER: &str = "team.board_answer";
 /// `{}` → [`TeamAsk`]s of this host, oldest first (X131).
 pub const TEAM_ASKS: &str = "team.asks";
+/// [`ChannelList`] → `ChannelRow[]`: the channels of a workspace, or of
+/// every one, in the order made, as their rows show them (X145).
+pub const CHANNEL_LIST: &str = "channel.list";
+/// [`ChannelCreate`] → `Channel` (X145).
+pub const CHANNEL_CREATE: &str = "channel.create";
+/// [`ChannelRead`] → `Post[]`: a page of a channel's posts, oldest first.
+pub const CHANNEL_READ: &str = "channel.read";
+/// [`ChannelPost`] → `Post`: the user posts in a channel (X145).
+pub const CHANNEL_POST: &str = "channel.post";
+/// [`ChannelTeammatePost`] → `Post`: a teammate's chat posts in a channel
+/// it is in (X145).
+pub const CHANNEL_TEAMMATE_POST: &str = "channel.teammate_post";
+/// [`ChannelTeammateRead`] → the posts as text: a teammate's chat reads a
+/// channel it is in (X145).
+pub const CHANNEL_TEAMMATE_READ: &str = "channel.teammate_read";
+/// [`ChannelTeammateCreate`] → `Channel`: a teammate's chat creates a
+/// channel in its workspace, with itself in it (X145).
+pub const CHANNEL_TEAMMATE_CREATE: &str = "channel.teammate_create";
+/// [`ChannelTeammateAnswer`] → `Post`: a teammate's chat answers an Ask or a
+/// Blocker addressed to it (X145).
+pub const CHANNEL_TEAMMATE_ANSWER: &str = "channel.teammate_answer";
+/// [`ChannelTeammateUpload`] → [`ChannelUploadBegun`]: a teammate's chat
+/// starts sending a file to attach to a post in a channel it is in (X145).
+pub const CHANNEL_TEAMMATE_UPLOAD_BEGIN: &str = "channel.teammate_upload_begin";
+/// [`ChannelTeammateUploadPart`] → `{received}`.
+pub const CHANNEL_TEAMMATE_UPLOAD_PART: &str = "channel.teammate_upload_part";
+/// [`ChannelTeammateUploadId`] → `ChannelFile`: checks the size and the hash.
+pub const CHANNEL_TEAMMATE_UPLOAD_FINISH: &str = "channel.teammate_upload_finish";
+/// [`ChannelAnswer`] → `Post`: the user answers an Ask or a Blocker (X145).
+pub const CHANNEL_ANSWER: &str = "channel.answer";
+/// [`ChannelDecide`] → `Post`: the user approves or rejects a teammate's
+/// proposed Decision (X145).
+pub const CHANNEL_DECIDE: &str = "channel.decide";
+/// [`ChannelSummary`] → the summary closing a channel would save, as a
+/// draft, or as a teammate of it rewrote it (X145).
+pub const CHANNEL_SUMMARY: &str = "channel.summary";
+/// [`ChannelClose`] → [`ChannelClosed`]: the user saves a channel's summary
+/// to its projects' wikis and archives it (X145).
+pub const CHANNEL_CLOSE: &str = "channel.close";
+/// `{id}` → `Channel`: the user makes an archived channel active again (X145).
+pub const CHANNEL_REOPEN: &str = "channel.reopen";
+/// [`ChannelUpdate`] → `Channel`: the user renames a channel, which changes
+/// its slug, or edits its goal (X145).
+pub const CHANNEL_UPDATE: &str = "channel.update";
+/// `{id}` → `Channel`: the user stops a channel; it wakes nobody until the
+/// user posts (X145).
+pub const CHANNEL_STOP: &str = "channel.stop";
+/// `{id}` → `Channel`: the user lets a channel's teammates continue after a
+/// runaway pause (X145).
+pub const CHANNEL_RESUME: &str = "channel.resume";
+/// `{workspace}` → `ChannelDigest` or null: the workspace's latest daily
+/// digest of its channels (X145).
+pub const CHANNEL_DIGEST: &str = "channel.digest";
+/// `{id}` → `ChannelPinned` (X145).
+pub const CHANNEL_PINNED: &str = "channel.pinned";
+/// [`ChannelMarkRead`] → `{}`: the user read a channel up to a post (X145).
+pub const CHANNEL_MARK_READ: &str = "channel.mark_read";
+/// [`ChannelUploadBegin`] → [`ChannelUploadBegun`]: starts sending a file
+/// to attach, or says it is stored already (X145).
+pub const CHANNEL_UPLOAD_BEGIN: &str = "channel.upload_begin";
+/// [`ChannelUploadPart`] → `{received}`.
+pub const CHANNEL_UPLOAD_PART: &str = "channel.upload_part";
+/// [`ChannelUploadId`] → `ChannelFile`: checks the size and the hash.
+pub const CHANNEL_UPLOAD_FINISH: &str = "channel.upload_finish";
+/// [`ChannelAttachment`] → [`ChannelAttachmentPart`]: a part of a file one
+/// of the channel's posts names (X145).
+pub const CHANNEL_ATTACHMENT: &str = "channel.attachment";
 /// A teammate's chat allows or refuses a permission request of one of its
 /// sessions (X137): `TeamPermission` → `{}`. The teammate's own chat only.
 pub const TEAM_PERMISSION: &str = "team.permission";
@@ -635,7 +707,9 @@ pub const ARTIFACT_EDIT: &str = "artifact.edit";
 /// session's reference folder, given to the session's agents. App only
 /// (entry 7 lets an agent refer its own session). Params:
 /// [`ArtifactAttach`]; the answer is `{folder, line}`, the line the
-/// message sent with it carries.
+/// message sent with it carries. A chat with no session (a teammate's, a
+/// design's) is referred to it by `chat`, in a reference folder of its own
+/// that goes when the chat closes.
 pub const ARTIFACT_ATTACH: &str = "artifact.attach";
 /// Keeps `text` as a version of the plan `key` of a session, marked
 /// `saved`: a plan its agent wrote (X129). The app may save for any
@@ -653,7 +727,7 @@ pub const ARTIFACT_COPY: &str = "artifact.copy";
 /// App only. Params: [`ArtifactTo`]; the answer is its id there.
 pub const ARTIFACT_MOVE: &str = "artifact.move";
 /// Every artifact this host's sessions refer to, each with those sessions:
-/// `{id: [session]}`.
+/// `{id: [session]}`. Chats with no session are not listed.
 pub const ARTIFACT_USED: &str = "artifact.used";
 
 // Phones (X39)
@@ -967,6 +1041,11 @@ pub const EV_PROJECTS_CHANGED: &str = "projects.changed";
 pub const EV_SESSIONS_CHANGED: &str = "sessions.changed";
 /// A teammate was hired, changed or let go (X127).
 pub const EV_TEAM_CHANGED: &str = "team.changed";
+/// `{workspace, id}`: a channel was made or changed (X145).
+pub const EV_CHANNEL_CHANGED: &str = "channel.changed";
+/// `{post}`: a post was added to a channel, or answered or decided; a
+/// client replaces the post with the same id (X145).
+pub const EV_CHANNEL_POST: &str = "channel.post";
 pub const EV_WORKSPACES_CHANGED: &str = "workspaces.changed";
 pub const EV_SECTIONS_CHANGED: &str = "sections.changed";
 pub const EV_PROFILES_CHANGED: &str = "profiles.changed";
@@ -2321,6 +2400,284 @@ pub struct SessionFork {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelList {
+    #[serde(default)]
+    pub workspace: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChannelCreate {
+    pub workspace: String,
+    pub name: String,
+    /// Project ids; a channel may have none.
+    #[serde(default)]
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub goal: String,
+    /// Teammate ids.
+    #[serde(default)]
+    pub teammates: Vec<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelRead {
+    pub id: String,
+    /// Posts before this sequence number; none is from the newest.
+    #[serde(default)]
+    pub before: Option<u64>,
+    /// Only these kinds; none is every kind.
+    #[serde(default)]
+    pub kinds: Vec<crate::types::PostKind>,
+    /// Only what waits for the user, all of it: the other fields say nothing then.
+    #[serde(default)]
+    pub waiting: bool,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelPost {
+    pub id: String,
+    pub text: String,
+    /// None is a message.
+    #[serde(default)]
+    pub kind: Option<crate::types::PostKind>,
+    /// Teammate ids.
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// Stored files, by hash, with the name the post shows.
+    #[serde(default)]
+    pub files: Vec<ChannelFileRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelFileRef {
+    pub sha256: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUploadBegin {
+    pub workspace: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUploadBegun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<String>,
+    pub have: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUploadPart {
+    pub upload: String,
+    pub offset: u64,
+    /// Base64, at most 4 MiB once decoded.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUploadId {
+    pub upload: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelAttachment {
+    /// The channel's id.
+    pub id: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelAttachmentPart {
+    /// Base64, at most 4 MiB once decoded.
+    pub data: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelAnswer {
+    /// The channel's id.
+    pub id: String,
+    /// The post's id.
+    pub post: String,
+    #[serde(default)]
+    pub option: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelMarkRead {
+    pub id: String,
+    pub seq: u64,
+}
+
+/// A teammate's chat posts in a channel (X145); `token` proves the chat.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammatePost {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The channel's slug, without the `#`.
+    pub channel: String,
+    pub text: String,
+    /// None is a message, or side talk when addressed to a teammate.
+    #[serde(default)]
+    pub kind: Option<crate::types::PostKind>,
+    /// Teammates of the channel, by name.
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// Files sent first with `channel.teammate_upload_*`, by hash.
+    #[serde(default)]
+    pub files: Vec<ChannelFileRef>,
+}
+
+/// A teammate's chat starts sending a file for a post in a channel (X145).
+/// The teammate's process reads the file; the daemon never opens a path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateUpload {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The channel's slug, with or without the `#`.
+    pub channel: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateUploadPart {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    pub upload: String,
+    pub offset: u64,
+    /// Base64, at most 4 MiB once decoded.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateUploadId {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    pub upload: String,
+}
+
+/// A teammate's chat reads a channel it is in (X145).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateRead {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The channel's slug, with or without the `#`.
+    pub channel: String,
+    /// Only the posts after this sequence number; the last 50 without it.
+    #[serde(default)]
+    pub since: Option<u64>,
+}
+
+/// A teammate's chat creates a channel (X145).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateCreate {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    pub name: String,
+    /// Projects of the workspace it may work in, by name; may be none.
+    #[serde(default)]
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub goal: String,
+    /// Other teammates of the workspace, by name; the creator is added.
+    #[serde(default)]
+    pub teammates: Vec<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+}
+
+/// A teammate's chat answers an Ask or a Blocker addressed to it (X145).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelTeammateAnswer {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    /// The channel's slug, without the `#`.
+    pub channel: String,
+    /// The post's id.
+    pub post: String,
+    #[serde(default)]
+    pub option: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelDigestRequest {
+    pub workspace: String,
+}
+
+/// What the user changes of a channel (X145); what is none stays.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelUpdate {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub goal: Option<String>,
+    /// Every teammate the channel has from now on, by id.
+    #[serde(default)]
+    pub teammates: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelSummary {
+    pub id: String,
+    /// A teammate of the channel, by id, whose chat in it rewrites the draft.
+    #[serde(default)]
+    pub rewrite_with: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelClose {
+    pub id: String,
+    /// The summary as the user left it, Markdown.
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelClosed {
+    pub channel: crate::types::Channel,
+    /// The wiki pages written, such as `projects/jaunt/board-search.md`.
+    pub pages: Vec<String>,
+    /// The channel's projects whose name cannot be a wiki folder's, so
+    /// whose wiki got no page.
+    pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelDecide {
+    /// The channel's id.
+    pub id: String,
+    /// The post's id.
+    pub post: String,
+    pub approve: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TeamHire {
     pub workspace: String,
     pub name: String,
@@ -2385,6 +2742,14 @@ pub struct TeamUpdate {
     /// Its routines, as a whole (X132).
     #[serde(default)]
     pub routines: Option<Vec<crate::types::Routine>>,
+    /// One routine added, with an empty id, or changed, by its id (X127):
+    /// the others stay as the daemon holds them, so a routine made on
+    /// another host after the app read the list is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<crate::types::Routine>,
+    /// One routine deleted, by its id (X127); the others stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_routine: Option<String>,
     /// Its limits (X132): 0 is no limit.
     #[serde(default)]
     pub max_sessions: Option<u32>,
@@ -2428,6 +2793,23 @@ pub struct TeamSetDone {
     pub changed: Vec<String>,
     #[serde(default)]
     pub ask: Option<crate::types::SettingsAsk>,
+}
+
+/// `team.routines` (X148): those of the teammate named, or with none of
+/// every teammate the caller may read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeamRoutines {
+    pub terminal: TerminalId,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub teammate: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TeammateRoutines {
+    pub teammate: String,
+    pub routines: Vec<crate::types::Routine>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3071,9 +3453,14 @@ pub struct ArtifactTo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactAttach {
-    pub session: String,
+    /// The session referred to it; `chat` names a chat with no session instead.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// A chat with no session, such as a teammate's, referred to it alone.
+    #[serde(default)]
+    pub chat: Option<crate::TerminalId>,
     pub id: String,
-    /// The agent's CLI: its terminal, which must be the session's.
+    /// The agent's CLI: its terminal, which must be the session's or the chat.
     #[serde(default)]
     pub terminal: Option<crate::TerminalId>,
 }

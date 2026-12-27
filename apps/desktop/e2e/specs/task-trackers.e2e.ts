@@ -658,7 +658,7 @@ describe("Jira and ClickUp trackers", () => {
     const row = (name: string) => `${dialog}//div[@role="row"][@aria-label="${name}"]`;
     await expect($(row("QA Testing"))).toBeDisplayed({ wait: 10_000 });
     // Each column lists its statuses by name.
-    await expect($(`${row("Done")}//span[normalize-space()="Ready to Deploy · Closed"]`)).toBeDisplayed();
+    await expect($(`${row("Done")}//span[normalize-space()="Ready To Deploy · Closed"]`)).toBeDisplayed();
     await choose(`${row("QA Testing")}//select`, "in_progress");
     await expect($(`${row("QA Testing")}//select`)).toHaveAttribute("data-changed", "true");
     await expect($(`${row("Open")}//select`)).not.toHaveAttribute("data-changed");

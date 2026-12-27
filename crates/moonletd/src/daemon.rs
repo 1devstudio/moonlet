@@ -632,6 +632,13 @@ const LOCAL_METHODS: &[&str] = &[
     m::TEAM_ROSTER,
     m::TEAM_ASK,
     m::TEAM_ANSWER,
+    m::CHANNEL_TEAMMATE_POST,
+    m::CHANNEL_TEAMMATE_ANSWER,
+    m::CHANNEL_TEAMMATE_READ,
+    m::CHANNEL_TEAMMATE_CREATE,
+    m::CHANNEL_TEAMMATE_UPLOAD_BEGIN,
+    m::CHANNEL_TEAMMATE_UPLOAD_PART,
+    m::CHANNEL_TEAMMATE_UPLOAD_FINISH,
     // `moonlet team allow|deny` from the chat of a teammate that approves
     // what its sessions ask (X137).
     m::TEAM_PERMISSION,
@@ -639,6 +646,7 @@ const LOCAL_METHODS: &[&str] = &[
     // teammate that may change profiles (X141). Proven by the caller's
     // processes; what widens a teammate's reach waits for the app.
     m::TEAM_SHOW,
+    m::TEAM_ROUTINES,
     m::TEAM_SET,
     m::TEAM_HIRE_ASK,
 ];
@@ -808,6 +816,27 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
     m::TEAM_WIKI,
     m::TEAM_WIKI_READ,
     m::TEAM_WIKI_SEARCH,
+    // Channels (X147), as the user on the Mac's app: never the
+    // `channel.teammate_*` methods, which are a teammate's chat's.
+    m::CHANNEL_LIST,
+    m::CHANNEL_READ,
+    m::CHANNEL_PINNED,
+    m::CHANNEL_CREATE,
+    m::CHANNEL_UPDATE,
+    m::CHANNEL_POST,
+    m::CHANNEL_ANSWER,
+    m::CHANNEL_DECIDE,
+    m::CHANNEL_MARK_READ,
+    m::CHANNEL_ATTACHMENT,
+    m::CHANNEL_UPLOAD_BEGIN,
+    m::CHANNEL_UPLOAD_PART,
+    m::CHANNEL_UPLOAD_FINISH,
+    m::CHANNEL_STOP,
+    m::CHANNEL_RESUME,
+    m::CHANNEL_SUMMARY,
+    m::CHANNEL_CLOSE,
+    m::CHANNEL_REOPEN,
+    m::CHANNEL_DIGEST,
 ];
 
 /// What a phone's `team.hire` and `team.update` carry (X134): what the
@@ -817,13 +846,17 @@ pub(crate) const PHONE_METHODS: &[&str] = &[
 /// connectors, its projects once hired, and who it is.
 const PHONE_TEAM_HIRE: &[&str] = &["workspace", "name", "role", "instructions", "color", "project_ids", "all_projects"];
 const PHONE_TEAM_UPDATE: &[&str] = &["id", "paused", "routines", "max_sessions", "spend_per_day", "raise_today", "board_changes", "reports_to"];
+/// What a phone's `channel.update` carries (X147): not the channel's
+/// projects, nor a field added later.
+const PHONE_CHANNEL_UPDATE: &[&str] = &["id", "name", "goal", "teammates"];
 
-/// A phone's `team.hire` or `team.update` cut down to what a phone sets;
-/// any other request as it is.
-pub(crate) fn phone_team_params(method: &str, mut p: Value) -> Value {
+/// A phone's `team.hire`, `team.update` or `channel.update` cut down to what
+/// a phone sets; any other request as it is.
+pub(crate) fn phone_params(method: &str, mut p: Value) -> Value {
     let kept = match method {
         m::TEAM_HIRE => PHONE_TEAM_HIRE,
         m::TEAM_UPDATE => PHONE_TEAM_UPDATE,
+        m::CHANNEL_UPDATE => PHONE_CHANNEL_UPDATE,
         _ => return p,
     };
     if let Some(o) = p.as_object_mut() {
@@ -834,6 +867,9 @@ pub(crate) fn phone_team_params(method: &str, mut p: Value) -> Value {
 
 /// What a phone hears when it asks for anything else.
 pub(crate) const PHONE_REFUSED: &str = "a phone does not do that";
+
+/// What a paired Mac hears when it asks for a channel.
+const NO_CHANNELS: &str = "channels are for this Mac's app and your phones";
 
 /// Whether `conn` is a paired phone's, decided when it connected: over the
 /// tailnet from its device's kind, routed here over SSH by the proxy's
@@ -1995,11 +2031,11 @@ impl Daemon {
         Ok(to)
     }
 
-    /// Refers session `session` to artifact `id`, live and read only
-    /// (X114): its copy in the session's reference folder, which the
-    /// session's agents get to read. Returns `{folder, line}`.
+    /// Refers `session` to artifact `id`, live and read only (X114): its
+    /// copy in the referrer's reference folder, which the session's agents,
+    /// or the one chat a chat key names, get to read. `session` is a
+    /// session's id or a chat's key (`refs::chat_key`). Returns `{folder, line}`.
     async fn attach_artifact(&self, session: &str, id: &str) -> Result<Value, RpcError> {
-        self.sessions.session(session).map_err(|_| RpcError::new("invalid_params", format!("no session \"{session}\"")))?;
         let src = self.artifact_source(id).await?;
         let folder = self.refs.add(session, id, &src.folder, moonlet_core::paths::now_ms()).map_err(internal)?;
         let lock = lock_of(&self.ref_locks, &format!("{session}\n{id}"));
@@ -2010,8 +2046,13 @@ impl Daemon {
         self.refs.see(session, id, &version).map_err(internal)?;
         drop(held);
         let dir = self.refs.session_dir(session).display().to_string();
+        let chat = moonlet_core::artifact::refs::chat_of(session);
         for t in self.terminals.list() {
-            if t.session_id.as_deref() == Some(session)
+            let referring = match chat {
+                Some(chat) => t.id == chat,
+                None => t.session_id.as_deref() == Some(session),
+            };
+            if referring
                 && self.chats.is_chat(t.id)
                 && t.agent.as_deref() == Some("claude")
                 && let Err(e) = self.chats.refer_dir(t.id, &dir)
@@ -2022,6 +2063,18 @@ impl Daemon {
         self.terminals.emit(Message::event(m::EV_ARTIFACT_CHANGED, serde_json::json!({ "id": id })));
         let line = format!("Artifact \"{}\" ({}, live, read only): {}. It always holds the latest version; it changes only in its home.", src.name, src.kind, folder.display());
         Ok(serde_json::json!({ "folder": folder, "line": line }))
+    }
+
+    /// Refers chat `chat`, which has no session, to artifact `id` (X114).
+    /// One closed while the copy was made refers to nothing: closing it
+    /// ended its references before the copy was in place.
+    async fn attach_to_chat(&self, chat: moonlet_proto::TerminalId, id: &str) -> Result<Value, RpcError> {
+        let attached = self.attach_artifact(&moonlet_core::artifact::refs::chat_key(chat), id).await;
+        if !self.chats.is_chat(chat) {
+            self.forget_chat_refs(chat);
+            return Err(RpcError::new("invalid_params", format!("no chat {chat}")));
+        }
+        attached
     }
 
     /// Builds artifact `src`'s next copy beside `folder`, with the version
@@ -2062,7 +2115,7 @@ impl Daemon {
                     let Some(r) = self.refs.of(&session).into_iter().find(|r| r.id == id) else { continue };
                     if self.refs.see(&session, id, GONE).unwrap_or(false) {
                         let folder = self.refs.session_dir(&session).join(&r.name);
-                        self.chats.tell_session(&session, &format!("The artifact in {} was deleted in its home; that folder keeps its last copy.", folder.display()));
+                        self.tell_referrer(&session, &format!("The artifact in {} was deleted in its home; that folder keeps its last copy.", folder.display()));
                     }
                 }
                 return;
@@ -2097,12 +2150,42 @@ impl Daemon {
                 }
                 continue;
             }
-            self.chats.tell_session(&session, &format!("{} changed since you last read it: {}", src.name, folder.display()));
+            self.tell_referrer(&session, &format!("{} changed since you last read it: {}", src.name, folder.display()));
             if let Err(e) = self.commit_copy(staged, &folder).await {
                 tracing::warn!(id, session, "putting an artifact's copy in place failed: {e:?}");
                 // Not in place, so not seen: the next change copies it again.
                 let _ = self.refs.unsee(&session, id, r.seen.as_deref());
             }
+        }
+    }
+
+    /// Tells the chats of referrer `key` `line` before their next message
+    /// (X114): a session's chats, or the one chat a chat key names.
+    fn tell_referrer(&self, key: &str, line: &str) {
+        match moonlet_core::artifact::refs::chat_of(key) {
+            Some(chat) => {
+                if let Err(e) = self.chats.tell_chat(chat, line) {
+                    tracing::debug!(chat, "telling a chat of its artifact failed: {e:#}");
+                }
+            }
+            None => {
+                self.chats.tell_session(key, line);
+            }
+        }
+    }
+
+    /// Ends the references of chat `chat`, which has closed, and removes
+    /// its copies (X114): a chat id can come back after a restart.
+    fn forget_chat_refs(&self, chat: moonlet_proto::TerminalId) {
+        if let Err(e) = self.refs.forget_session(&moonlet_core::artifact::refs::chat_key(chat)) {
+            tracing::warn!(chat, "ending a closed chat's references failed: {e:#}");
+        }
+    }
+
+    /// Ends the references of every chat that has closed (X114).
+    fn forget_closed_chats_refs(&self) {
+        for chat in self.refs.chats().into_iter().filter(|c| !self.chats.is_chat(*c)) {
+            self.forget_chat_refs(chat);
         }
     }
 
@@ -2120,19 +2203,28 @@ impl Daemon {
         let mut events = self.terminals.subscribe_events();
         let d = self.clone();
         tokio::spawn(async move {
-            // What changed while moonlet was not running is copied first.
+            // A chat that closed while moonlet was not running refers to
+            // nothing; what changed meanwhile is copied first.
+            d.forget_closed_chats_refs();
             d.refresh_every_artifact().await;
             loop {
                 let msg = match events.recv().await {
                     Ok(m) => m,
                     // Changes were missed: every copy is checked again.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        d.forget_closed_chats_refs();
                         d.refresh_every_artifact().await;
                         continue;
                     }
                     Err(_) => return,
                 };
                 let Message::Event { name, data } = msg else { continue };
+                if name == m::EV_TERMINAL_REMOVED {
+                    if let Ok(r) = serde_json::from_value::<m::TerminalRef>(data) {
+                        d.forget_chat_refs(r.id);
+                    }
+                    continue;
+                }
                 let id = match name.as_str() {
                     m::EV_ARTIFACT_CHANGED => data["id"].as_str().map(String::from),
                     m::EV_DESIGN_CHANGED => {
@@ -2241,7 +2333,7 @@ impl Daemon {
         })
         .await?;
         designs.extend(self.session_designs_of_workspace(workspace).await);
-        let used = self.refs.all();
+        let used = self.refs.used();
         Ok(designs
             .into_iter()
             .filter(|d| d.kind != DesignKind::Project)
@@ -2285,7 +2377,7 @@ impl Daemon {
                 home: moonlet_proto::types::ArtifactHome { workspace: Some(workspace.to_string()), ..Default::default() },
                 updated_at: plan.updated_at(),
                 version: plan.latest().map(|v| v.n),
-                used_by: self.refs.referrers(&plan.id()),
+                used_by: self.refs.sessions_referring(&plan.id()),
             };
         }
         let session = self.sessions.session(&plan.session).ok();
@@ -2301,7 +2393,7 @@ impl Daemon {
             },
             updated_at: plan.updated_at(),
             version: plan.latest().map(|v| v.n),
-            used_by: self.refs.referrers(&plan.id()).into_iter().filter(|s| *s != plan.session).collect(),
+            used_by: self.refs.sessions_referring(&plan.id()).into_iter().filter(|s| *s != plan.session).collect(),
         }
     }
 
@@ -2374,7 +2466,12 @@ impl Daemon {
         if phone_caller(conn) && !PHONE_METHODS.contains(&method) {
             return Err(RpcError::new("forbidden", PHONE_REFUSED));
         }
-        let p = if phone_caller(conn) { phone_team_params(method, p) } else { p };
+        // Another of the user's Macs has channels of its own: here it would
+        // post and approve as the user (X145).
+        if conn.phone.is_some() && !phone_caller(conn) && method.starts_with("channel.") {
+            return Err(RpcError::new("forbidden", NO_CHANNELS));
+        }
+        let p = if phone_caller(conn) { phone_params(method, p) } else { p };
         if let Some(r) = self.artifact_call(conn, method, &p) {
             return r;
         }
@@ -2391,8 +2488,26 @@ impl Daemon {
             }
             m::ARTIFACT_ATTACH => {
                 let r: m::ArtifactAttach = params(p)?;
-                self.own_session_or_app(conn, r.terminal, &r.session, "an agent refers only its own session to an artifact", "referring a session to an artifact")?;
-                ok(self.attach_artifact(&r.session, &r.id).await?)
+                match (r.session, r.chat) {
+                    (Some(session), None) => {
+                        self.own_session_or_app(conn, r.terminal, &session, "an agent refers only its own session to an artifact", "referring a session to an artifact")?;
+                        self.sessions.session(&session).map_err(|_| RpcError::new("invalid_params", format!("no session \"{session}\"")))?;
+                        ok(self.attach_artifact(&session, &r.id).await?)
+                    }
+                    (None, Some(chat)) => {
+                        if !unproven_local(conn) {
+                            app_only(conn, "referring a chat to an artifact")?;
+                        } else if r.terminal != Some(chat) {
+                            return Err(RpcError::new("forbidden", "an agent refers only its own chat to an artifact"));
+                        }
+                        let info = self.terminals.list().into_iter().find(|t| t.id == chat && t.chat).ok_or_else(|| RpcError::new("invalid_params", format!("no chat {chat}")))?;
+                        if info.session_id.is_some() {
+                            return Err(RpcError::new("invalid_params", "a chat in a session refers to artifacts through its session"));
+                        }
+                        ok(self.attach_to_chat(chat, &r.id).await?)
+                    }
+                    _ => Err(RpcError::new("invalid_params", "name a session or a chat")),
+                }
             }
             m::ARTIFACT_SAVE => {
                 let r: m::ArtifactSave = params(p)?;
@@ -2418,7 +2533,7 @@ impl Daemon {
                 let r: m::ArtifactTo = params(p)?;
                 ok(self.move_artifact_to(&r.id, &r.workspace).await?)
             }
-            m::ARTIFACT_USED => ok(self.refs.all()),
+            m::ARTIFACT_USED => ok(self.refs.used()),
             m::DAEMON_INFO => ok(self.info()),
             m::DAEMON_SHUTDOWN => {
                 // Only the host itself: a paired device would end every
@@ -4829,12 +4944,12 @@ impl Daemon {
                     )
                 });
                 let conversation = if fresh { Conversation::New } else { Conversation::Last };
-                self.start_design_agent_with(&at, intro, mode, conversation).await.map_err(|e| match e.downcast_ref::<DesignBusy>() {
+                let (_, started) = self.start_design_agent_with(&at, intro, mode, conversation).await.map_err(|e| match e.downcast_ref::<DesignBusy>() {
                     Some(busy) => RpcError::new("busy", busy.to_string()),
                     None => RpcError::new("agent", format!("{e:#}")),
                 })?;
                 let design = blocking(move || store.design(&at)).await?;
-                ok(self.design_info(design, &self.terminals.list()))
+                ok(moonlet_proto::types::DesignAgentStarted { design: self.design_info(design, &self.terminals.list()), started })
             }
             m::DESIGN_REMOVE => {
                 let r: m::DesignRef = params(p)?;
@@ -5057,15 +5172,16 @@ impl Daemon {
     /// whose last conversation was kept goes on from it instead (see
     /// [`Self::start_design_agent_with`]).
     async fn start_design_agent(&self, at: &DesignAt, intro: Option<String>, mode: Option<String>) -> anyhow::Result<u32> {
-        self.start_design_agent_with(at, intro, mode, Conversation::Last).await
+        Ok(self.start_design_agent_with(at, intro, mode, Conversation::Last).await?.0)
     }
 
     /// [`Self::start_design_agent`], which `conversation` says how to begin:
     /// `Last` goes on from the conversation kept for the design, if any,
     /// sending nothing until the user's next message; `New` (New
     /// conversation) stops a running agent, refused within its turn
-    /// ([`DesignBusy`]), and forgets a kept conversation first.
-    async fn start_design_agent_with(&self, at: &DesignAt, intro: Option<String>, mode: Option<String>, conversation: Conversation) -> anyhow::Result<u32> {
+    /// ([`DesignBusy`]), and forgets a kept conversation first. Gives the
+    /// agent, and whether it started: not when it was running already.
+    async fn start_design_agent_with(&self, at: &DesignAt, intro: Option<String>, mode: Option<String>, conversation: Conversation) -> anyhow::Result<(u32, bool)> {
         use moonlet_core::design::agent;
         use moonlet_proto::types::{DesignAgent, DesignAgentKind};
         let lock = self.lock_of(at, DesignLock::Agent);
@@ -5077,7 +5193,7 @@ impl Daemon {
         let fresh = conversation == Conversation::New;
         if let Some(running) = self.design_agent(at).await.map_err(|e| anyhow::anyhow!("{}", e.message))? {
             if !fresh {
-                return Ok(running.id);
+                return Ok((running.id, false));
             }
             // Under the lock, so no turn starts between the look and the stop.
             if matches!(running.agent_state, moonlet_proto::types::AgentState::Working | moonlet_proto::types::AgentState::Blocked) {
@@ -5123,7 +5239,7 @@ impl Daemon {
         // A shared design has no workspace (X95): its system's first source's.
         let profile = if workspace == LIBRARY { source.and_then(|p| self.workspace_holding(&p)) } else { Some(workspace.clone()) };
         let Some(kept) = kept else {
-            return self.agent_chat(&launch, mode, tag, profile, |id| self.design.set_design_agent(at, id));
+            return self.agent_chat(&launch, mode, tag, profile, |id| self.design.set_design_agent(at, id)).map(|id| (id, true));
         };
         // Its kept conversation, in the folder it is in now.
         let info = self.chats.create_moved(agent_chat_create(&launch, mode, tag, profile)?, kept.state, &kept.cwd, kept.claude.as_deref().map(Path::new))?;
@@ -5133,7 +5249,26 @@ impl Daemon {
             let _ = self.terminals.kill(info.id, true);
             return Err(e);
         }
-        Ok(info.id)
+        // What it referred to, it refers to still (X114): the copies are
+        // this chat's now, and its next message says where.
+        let (mut lost, mut found) = (Vec::new(), Vec::new());
+        for artifact in kept.refs {
+            let line = match self.attach_to_chat(info.id, &artifact).await {
+                Ok(v) => v["line"].as_str().unwrap_or_default().to_string(),
+                // It moved or was deleted while no chat had the conversation.
+                Err(e) => {
+                    tracing::warn!(chat = info.id, artifact, "a design's agent no longer refers to an artifact: {}", e.message);
+                    lost.push(format!("An artifact you referred to moved or was deleted, and its copy is gone: {artifact}"));
+                    continue;
+                }
+            };
+            found.push(line);
+        }
+        // The notes lead, as the app reads a message (`sentArtifacts`).
+        for line in lost.iter().chain(&found) {
+            self.tell_referrer(&moonlet_core::artifact::refs::chat_key(info.id), line);
+        }
+        Ok((info.id, true))
     }
 
     /// Stops the chat `agent` of workspace design `at`, keeping its
@@ -5144,7 +5279,8 @@ impl Daemon {
                 // Resolved while the folder is there, as Claude Code named its transcript's folder.
                 let cwd = std::fs::canonicalize(&agent.cwd).map(|p| p.display().to_string()).unwrap_or_else(|_| agent.cwd.clone());
                 let claude = self.chats.claude_folder(agent.id).ok().map(|p| p.display().to_string());
-                let kept = moonlet_core::design::designs::KeptConversation { cwd, claude, state };
+                let refs = self.refs.of(&moonlet_core::artifact::refs::chat_key(agent.id)).into_iter().map(|r| r.id).collect();
+                let kept = moonlet_core::design::designs::KeptConversation { cwd, claude, refs, state };
                 if let Err(e) = self.design.keep_conversation(at, &kept) {
                     tracing::warn!("design {}'s conversation is not kept: {e:#}", at.slug);
                 }
@@ -5890,12 +6026,16 @@ impl Daemon {
                     sessions.run_due_routines(now, offset);
                     // Memory is gone through at night (X133).
                     sessions.run_nightly(now, offset);
+                    // Each workspace's channels get a digest at 8:00 (X145).
+                    sessions.make_digests(now, offset);
                     // Each workspace's wiki is copied once a day (X142).
                     sessions.copy_wikis(now, offset, &|ws| from_central.contains(ws));
                     // And its index catches up with its pages (X142 5f).
                     sessions.index_wikis();
                     // What a teammate's sessions ask goes to the teammate that approves it (X137).
                     if let Ok(bin) = moonlet_cli_path() {
+                        // A new day ends a limit: what waited is sent (X145).
+                        sessions.catch_up(&bin);
                         sessions.hand_session_asks(&bin);
                     }
                 })
@@ -6911,6 +7051,7 @@ impl Daemon {
                 pr_unlinked: moonlet_core::session::unlinked_of_record(record.get("pr_unlinked")),
                 spawned_by: None,
                 teammate: None,
+                channel: None,
                 taken_from: None,
                 task: None,
                 task_unlinked: false,
@@ -7310,6 +7451,7 @@ impl Daemon {
                 pr_unlinked: moonlet_core::session::unlinked_of_record(record.get("pr_unlinked")),
                 spawned_by: None,
                 teammate: None,
+                channel: None,
                 taken_from: None,
                 task: None,
                 task_unlinked: false,
@@ -9717,6 +9859,7 @@ impl Daemon {
                     pr_unlinked: moonlet_core::session::unlinked_of_record(r.get("pr_unlinked")),
                     spawned_by: None,
                     teammate: None,
+                    channel: None,
                     taken_from: None,
                     task: None,
                     task_unlinked: false,
@@ -10373,6 +10516,8 @@ impl Daemon {
                 // Only what its kind needs goes on: the user allows what is
                 // shown, and the app gets no field beside it.
                 let action = moonlet_core::routines::board_action(&r.action).map_err(|e| RpcError::new("forbidden", e.to_string()))?;
+                // Before the waits below: its chat may end meanwhile.
+                let from = w.task_channel(r.terminal);
                 // Until the user allows the teammate's Board changes, each
                 // change waits for the user's answer (X132).
                 if leave == moonlet_core::team::TaskLeave::AskFirst {
@@ -10392,7 +10537,16 @@ impl Daemon {
                         Err(_) => return Err(RpcError::new("forbidden", "the user did not answer; ask again later or go on with other work")),
                     }
                 }
-                self.ask_app_for_task(workspace, action).await
+                let title = action["issue"]["title"].as_str().unwrap_or_default().to_string();
+                let result = self.ask_app_for_task(workspace, action).await?;
+                // What it waits for is the channel's to know, not the tracker's (X145).
+                if let (Some(task), "create") = (result["task"].as_str(), kind.as_str()) {
+                    let after: Vec<String> = r.action["after"].as_array().into_iter().flatten().filter_map(|a| Some(a.as_str()?.to_string())).collect();
+                    if let Err(e) = w.channel_task_made(from, task, &title, &after) {
+                        tracing::warn!("{task} did not join its channel: {e:#}");
+                    }
+                }
+                Ok(result)
             }
             m::TEAM_MEMORY => {
                 let r: m::TeamId = params(p)?;
@@ -10436,7 +10590,7 @@ impl Daemon {
                 let r: m::TeamWikiSearch = params(p)?;
                 ok({ let w = self.sessions.clone(); blocking(move || w.team_wiki_search(&r.workspace, &r.query)).await? })
             }
-            m::TEAM_SHOW | m::TEAM_SET | m::TEAM_HIRE_ASK => {
+            m::TEAM_SHOW | m::TEAM_ROUTINES | m::TEAM_SET | m::TEAM_HIRE_ASK => {
                 // Only the caller's own processes say who it is: a terminal
                 // a request names is the caller's word (X127).
                 let Some(terminal) = self.calling_terminal(conn).await else {
@@ -10446,6 +10600,11 @@ impl Daemon {
                     let r: m::TeamShow = params(p)?;
                     let token = self.chat_agents_token(conn, terminal, &r.token).await;
                     return ok(w.team_show(terminal, token, &r.teammate).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?);
+                }
+                if method == m::TEAM_ROUTINES {
+                    let r: m::TeamRoutines = params(p)?;
+                    let token = self.chat_agents_token(conn, terminal, &r.token).await;
+                    return ok(w.team_routines(terminal, token, r.teammate.as_deref()).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?);
                 }
                 if method == m::TEAM_HIRE_ASK {
                     let mut r: m::TeamHireAsk = params(p)?;
@@ -10472,7 +10631,12 @@ impl Daemon {
             }
             m::TEAM_ROSTER => {
                 let r: m::TeamTerminal = params(p)?;
-                ok(w.team_roster(self.calling_terminal(conn).await.unwrap_or(r.terminal)).map_err(internal)?)
+                ok(match self.calling_terminal(conn).await {
+                    Some(t) => w.team_roster(t),
+                    // The caller's word: a teammate's chat only, never a session (X148).
+                    None => w.team_roster_of_chat(r.terminal),
+                }
+                .map_err(internal)?)
             }
             m::TEAM_ASK => {
                 let r: m::TeamAskRequest = params(p)?;
@@ -10493,6 +10657,127 @@ impl Daemon {
                 ok(serde_json::json!({}))
             }
             m::TEAM_ASKS => ok(w.team_asks()),
+            m::CHANNEL_LIST => {
+                let r: m::ChannelList = params(p)?;
+                ok(w.channel_list(r.workspace.as_deref()))
+            }
+            m::CHANNEL_CREATE => {
+                let r: m::ChannelCreate = params(p)?;
+                ok(w.channel_create(r).map_err(internal)?)
+            }
+            m::CHANNEL_READ => {
+                let r: m::ChannelRead = params(p)?;
+                ok(w.channel_read(r).map_err(internal)?)
+            }
+            m::CHANNEL_POST => {
+                let r: m::ChannelPost = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_post(r, &bin).map_err(internal)?)
+            }
+            m::CHANNEL_ANSWER => {
+                let r: m::ChannelAnswer = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_answer(r, &bin).map_err(internal)?)
+            }
+            m::CHANNEL_DECIDE => {
+                let r: m::ChannelDecide = params(p)?;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_decide(r, &bin).map_err(internal)?)
+            }
+            m::CHANNEL_TEAMMATE_POST => {
+                let r: m::ChannelTeammatePost = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_teammate_post(r.terminal, token, r.clone(), &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_ANSWER => {
+                let r: m::ChannelTeammateAnswer = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                let bin = moonlet_cli_path().map_err(internal)?;
+                ok(w.channel_teammate_answer(r.terminal, token, r.clone(), &bin).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_READ => {
+                let r: m::ChannelTeammateRead = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_read(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_CREATE => {
+                let r: m::ChannelTeammateCreate = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_create(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_BEGIN => {
+                let r: m::ChannelTeammateUpload = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_upload_begin(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_PART => {
+                let r: m::ChannelTeammateUploadPart = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(serde_json::json!({ "received": w.channel_teammate_upload_part(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))? }))
+            }
+            m::CHANNEL_TEAMMATE_UPLOAD_FINISH => {
+                let r: m::ChannelTeammateUploadId = params(p)?;
+                let token = self.chat_agents_token(conn, r.terminal, &r.token).await;
+                ok(w.channel_teammate_upload_finish(r.terminal, token, r.clone()).map_err(|e| RpcError::new("forbidden", e.to_string()))?)
+            }
+            m::CHANNEL_STOP => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_stop(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_RESUME => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_resume(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_DIGEST => {
+                let r: m::ChannelDigestRequest = params(p)?;
+                ok(w.channel_digest(&r.workspace).map_err(internal)?)
+            }
+            m::CHANNEL_SUMMARY => {
+                let r: m::ChannelSummary = params(p)?;
+                let c = w.channel(&r.id).map_err(internal)?;
+                let boards = self.task_snapshots.get(Some(&c.workspace)).into_iter().next().map(|s| s.snapshot);
+                ok(w.channel_summary(&r.id, r.rewrite_with.as_deref(), boards.as_ref()).await.map_err(internal)?)
+            }
+            m::CHANNEL_CLOSE => {
+                let r: m::ChannelClose = params(p)?;
+                ok(w.channel_close(r).map_err(internal)?)
+            }
+            m::CHANNEL_REOPEN => {
+                let r: m::IdRef = params(p)?;
+                ok(w.channel_reopen(&r.id).map_err(internal)?)
+            }
+            m::CHANNEL_UPDATE => {
+                let r: m::ChannelUpdate = params(p)?;
+                ok(w.channel_update(r).map_err(internal)?)
+            }
+            m::CHANNEL_PINNED => {
+                let r: m::IdRef = params(p)?;
+                let c = w.channel(&r.id).map_err(internal)?;
+                let boards = self.task_snapshots.get(Some(&c.workspace)).into_iter().next().map(|s| s.snapshot);
+                ok(w.channel_pinned(&r.id, &|name| moonlet_core::tasks::on_board(boards.as_ref()?, name)).map_err(internal)?)
+            }
+            m::CHANNEL_UPLOAD_BEGIN => {
+                let r: m::ChannelUploadBegin = params(p)?;
+                ok(w.channel_upload_begin(r).map_err(internal)?)
+            }
+            m::CHANNEL_UPLOAD_PART => {
+                let r: m::ChannelUploadPart = params(p)?;
+                ok(serde_json::json!({ "received": w.channel_upload_part(r).map_err(internal)? }))
+            }
+            m::CHANNEL_UPLOAD_FINISH => {
+                let r: m::ChannelUploadId = params(p)?;
+                ok(w.channel_upload_finish(&r.upload).map_err(internal)?)
+            }
+            m::CHANNEL_ATTACHMENT => {
+                let r: m::ChannelAttachment = params(p)?;
+                ok(w.channel_attachment(r).map_err(internal)?)
+            }
+            m::CHANNEL_MARK_READ => {
+                let r: m::ChannelMarkRead = params(p)?;
+                w.channel_mark_read(r).map_err(internal)?;
+                ok(serde_json::json!({}))
+            }
             m::TEAM_ACTIVITY => ok(w.team_activity()),
             m::TEAM_QUEUE_CANCEL => {
                 let r: m::IdRef = params(p)?;

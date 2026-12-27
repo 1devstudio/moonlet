@@ -5,7 +5,7 @@ import { agentOnScreen, goToAgent, useStore } from "./store";
 import { designCanvasKey, pageKey, pageOfKey, commentsOf, historyOf, keepComment, loadComments, loadHistory, sendComments, sendingOf, resolveComment, sessionDesignsOf, shownSessionDesign, showSessionDesign, unseenOf, updateSystem, justOpened, tookOpened, pickDesignTab, kitRevOf, builtRevOf } from "./designStore";
 import { cardUrl } from "./designView";
 import { pageRevReader, startFromProjectDesign } from "./designStore";
-import { adoptDesign, agentStarting, createDesign, newConversation, openDesignAgent, startDesignAgent, syncSystem } from "./designStore";
+import { adoptDesign, agentStarting, createDesign, newConversation, openDesignAgent, removeDesign, startDesignAgent, syncSystem } from "./designStore";
 import { moveToWorkspace, openDesign, shareDesign, unshareDesign, shownDesignPlace } from "./designStore";
 import { cardRevOf, cardsOf, checkDesign, createFromNewDesign, createSystem, designsOf, detectStack, latestOf, loadCards, loadDesigns, loadSystems, openCard, saveViewport, pageRevOf, problemsOf, shownCard, shownDesign, shownSystem, showDesign, showSystem, startDesign, systemNameOf, systemsOf, useDesign } from "./designStore";
 
@@ -352,6 +352,81 @@ describe("a Design mode agent's permission mode", () => {
     await openDesignAgent("local", "w-1devstudio", design({ slug: "checkout", agent: null, owner: { worker: "mini", name: "Mac mini" } }), null);
     expect(calls.filter((c) => c.method === "design.agent.start").map((c) => c.params)).toEqual([{ workspace: "w-1devstudio", slug: "settings-page", mode: "auto" }]);
     expect(useStore.getState().toasts.map((t) => t.text)).toEqual(["Settings page's agent did not start: agent: moonlet CLI not found"]);
+  });
+
+  it("still starts a design's agent once it is gone, when opening the design found it running", async () => {
+    // Shown before its agent is listed, as while the design is being made,
+    // copied or moved: the daemon gives the one that runs, and starts none.
+    const starts = () => calls.filter((c) => c.method === "design.agent.start").length;
+    const open = (agent: number | null) => openDesignAgent("local", "w-1devstudio", design({ slug: "just-made", agent }), null);
+    answers["design.list"] = () => [design({ slug: "just-made", agent: 12 })];
+    answers["design.agent.start"] = () => ({ ...design({ slug: "just-made", agent: 12 }), started: false });
+    await open(null);
+    // Agent 12 ends: a new one starts. That start was real, so it is the last.
+    answers["design.agent.start"] = () => ({ ...design({ slug: "just-made", agent: 13 }), started: true });
+    await open(12);
+    await open(13);
+    expect(starts()).toBe(2);
+  });
+
+  it("counts a start as the design's one when an older daemon does not say whether it was", async () => {
+    answers["design.list"] = () => [design({ slug: "older", agent: 12 })];
+    answers["design.agent.start"] = () => design({ slug: "older", agent: 12 });
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "older", agent: null }), null);
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "older", agent: 12 }), null);
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(1);
+  });
+
+  it("starts no agent by itself for a design being removed, nor after a removal that failed", async () => {
+    const gone = design({ slug: "to-remove", agent: 12 });
+    answers["design.list"] = () => [gone];
+    answers["design.agent.start"] = () => ({ ...gone, agent: 13, started: true });
+    // Its agent ends while the removal is on its way, its screen still open.
+    answers["design.remove"] = async () => {
+      await openDesignAgent("local", "w-1devstudio", gone, null);
+      throw new Error("busy");
+    };
+    await expect(removeDesign("local", "w-1devstudio", "to-remove")).rejects.toThrow("busy");
+    // Some of its files may be gone: an agent would write them again.
+    await openDesignAgent("local", "w-1devstudio", gone, null);
+    await settle();
+    expect(calls.some((c) => c.method === "design.agent.start")).toBe(false);
+    // Start agent still does.
+    await startDesignAgent("local", "w-1devstudio", "to-remove");
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(1);
+  });
+
+  it("starts no agent for a design being removed when a start from before finds its agent running", async () => {
+    const gone = design({ slug: "opened-then-removed", agent: 12 });
+    answers["design.list"] = () => [gone];
+    let found = (_: unknown) => {};
+    answers["design.agent.start"] = () => new Promise((r) => (found = r));
+    const opening = openDesignAgent("local", "w-1devstudio", gone, null);
+    await settle();
+    answers["design.remove"] = async () => {
+      found({ ...gone, started: false });
+      await opening;
+      await openDesignAgent("local", "w-1devstudio", gone, null);
+      return {};
+    };
+    await removeDesign("local", "w-1devstudio", "opened-then-removed");
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(1);
+  });
+
+  it("starts an agent for one that ends while the designs are still being listed again", async () => {
+    const made = design({ slug: "ends-early", agent: 12 });
+    let list = (_: unknown) => {};
+    answers["design.list"] = () => new Promise((r) => (list = r));
+    answers["design.agent.start"] = () => ({ ...made, started: false });
+    const opening = openDesignAgent("local", "w-1devstudio", made, null);
+    await settle();
+    answers["design.list"] = () => [made];
+    answers["design.agent.start"] = () => ({ ...made, agent: 13, started: true });
+    const again = openDesignAgent("local", "w-1devstudio", made, null);
+    await settle();
+    list([made]);
+    await Promise.all([opening, again]);
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(2);
   });
 
   it("says a design's agent is starting until the last of two starts at once is over", async () => {
@@ -1091,6 +1166,27 @@ describe("shared designs (X95)", () => {
     expect(calls.find((c) => c.method === "design.unshare")?.params).toEqual({ workspace: "library", slug: "pricing", into: "w-site" });
     expect(shownDesign(useDesign.getState(), "local", "w-site")?.name).toBe("Pricing 2");
     expect(shownDesignPlace(useDesign.getState(), "local", "w-site")).toBe("w-site");
+  });
+
+  it("starts no agent at the old place while a design is shared or unshared, and one when it is back", async () => {
+    const starts = () => calls.filter((c) => c.method === "design.agent.start").map((c) => c.params);
+    const fresh = design({ slug: "back-and-forth", agent: null });
+    answers["design.list"] = () => [];
+    answers["design.agent.start"] = () => ({ ...fresh, agent: 12, started: true });
+    // Moving it stops its chat first, its screen still open.
+    answers["design.share"] = async () => (await openDesignAgent("local", "w-1devstudio", fresh, null), "back-and-forth");
+    answers["design.unshare"] = async () => (await openDesignAgent("local", "library", fresh, null), "back-and-forth");
+    await shareDesign("local", "w-1devstudio", "back-and-forth");
+    await unshareDesign("local", "w-1devstudio", "back-and-forth");
+    expect(starts()).toEqual([]);
+    await openDesignAgent("local", "w-1devstudio", fresh, null);
+    await shareDesign("local", "w-1devstudio", "back-and-forth");
+    await unshareDesign("local", "w-1devstudio", "back-and-forth");
+    await openDesignAgent("local", "w-1devstudio", fresh, null);
+    expect(starts()).toEqual([
+      { workspace: "w-1devstudio", slug: "back-and-forth", mode: "manual" },
+      { workspace: "w-1devstudio", slug: "back-and-forth", mode: "manual" },
+    ]);
   });
 
   it("Move to workspace makes a session design a workspace design and shows it", async () => {

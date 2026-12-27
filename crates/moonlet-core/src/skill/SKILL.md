@@ -1,6 +1,6 @@
 ---
 name: moonlet
-description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, use a plan or design made in another session, change or hire the workspace's teammates, and run a heavy command on a given machine. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow, archive or restore a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; when the user points you at a plan or design from another session; when the user asks to change a teammate's settings or profile, or to hire a teammate; or when the user asks to run a test suite, a build or another heavy command on a given machine. Requires MOONLET_SOCK."
+description: "Read the output of the user's terminal tabs in this moonlet session (a failed command, a test run, a server log), hand off work in another project to a new moonlet session, save a plan you write as an artifact, use a plan or design made in another session, change or hire the workspace's teammates, set up a routine, and run a heavy command on a given machine. Use when the user mentions a terminal, a command that failed, or output you cannot see; when the task needs changes in a repository other than the current one; to follow, archive or restore a session you opened; when the user asks for a plan or an implementation plan, in Plan mode or not; when the user points you at a plan or design from another session; when the user asks to change a teammate's settings or profile, or to hire a teammate; when the user asks for a routine, or for something every day or on a task or PR event; or when the user asks to run a test suite, a build or another heavy command on a given machine. Requires MOONLET_SOCK."
 ---
 
 <!-- Installed by moonlet (`moonlet hooks install`); reinstalling overwrites this file. -->
@@ -125,7 +125,26 @@ Teammates are the workspace's long-lived agents (a CTO, a QA…). When the user 
 "$MOONLET_BIN" team hire <name> --role QA --projects api
 ```
 
-`team set --help` lists every setting; each one given replaces the old value (`--routines` takes the whole JSON array `team show` prints). The color, model, effort, reports-to and pausing change at once. The name, role, instructions, routines and resuming change at once too, unless the teammate already does much unasked (Auto modes, write folders, connectors and the like): then they wait for the user. A change that widens what a teammate may reach or spend (its projects, modes, write folders, connectors, Board changes, approving its sessions, limits, changing teammates) waits for the user to allow it in moonlet, and so does every hire. The command prints what waits: tell the user it waits for them in moonlet, and do not run it again.
+`team set --help` lists every setting; each one given replaces the old value (for routines, see below). The color, model, effort, reports-to and pausing change at once. The name, role, instructions, routines and resuming change at once too, unless the teammate already does much unasked (Auto modes, write folders, connectors and the like): then they wait for the user. A change that widens what a teammate may reach or spend (its projects, modes, write folders, connectors, Board changes, approving its sessions, limits, changing teammates) waits for the user to allow it in moonlet, and so does every hire. The command prints what waits: tell the user it waits for them in moonlet, and do not run it again.
+
+## Set up a routine
+
+A routine is something a teammate does on its own: at a time of day, when a task lands in a column of a board, or when the pull request of a session it started is ready or merges. When the user asks for something to happen regularly or on one of these events, set up a routine; do not write a cron job, a launchd file or a loop.
+
+```bash
+"$MOONLET_BIN" team ls                                 # the teammates
+"$MOONLET_BIN" team routine ls Mira                    # what Mira does already
+"$MOONLET_BIN" team routine add Mira --name "Testing at 9" --at 9:00 --working-days --do "Tell the user which tasks are in Testing."
+"$MOONLET_BIN" team routine add Mira --name "Refine" --board Acme --column Todo --do "Refine the task."
+"$MOONLET_BIN" team routine add Mira --name "After merge" --pr merged --do "Move the task to Done."
+"$MOONLET_BIN" team routine set Mira "Testing at 9" --at 10:00
+"$MOONLET_BIN" team routine rm Mira "Testing at 9"
+```
+
+- Pick the teammate the user named. If they named none and more than one fits, ask. With no teammate, offer to hire one.
+- Write `--do` so it stands on its own: the teammate gets only that text, not this conversation.
+- A schedule is a time of day, every day or on working days. For anything else (hourly, weekly, once), say that routines do not do it yet.
+- Tell the user the routine's name, its teammate and when it runs. If the command says it waits for the user, say so, and do not run it again.
 
 ## Run a heavy command on a given machine
 

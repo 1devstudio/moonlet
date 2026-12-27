@@ -86,6 +86,10 @@ pub struct ChatConfig {
     pub cwd: String,
     /// Extra directories the agent may work in (X29).
     pub add_dirs: Vec<String>,
+    /// Folders of artifacts the chat refers to (X114), in `add_dirs` too:
+    /// kept apart so a teammate's chat, which starts by its teammate's rules
+    /// each time, is given them again, read only.
+    pub refer_dirs: Vec<String>,
     /// Settings for this chat alone, as JSON (Claude's `--settings`): design
     /// agents get the folders they may only read and the commands they may run (X64).
     pub settings: Option<String>,

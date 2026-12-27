@@ -535,6 +535,15 @@ pub fn uninstall(paths: &HookPaths) -> Result<HookStatus> {
 mod tests {
     use super::*;
 
+    /// Agents take a skill's description up to 1,024 characters; it names
+    /// routines, so an agent asked for one opens the skill (X148).
+    #[test]
+    fn the_skills_description_fits_and_names_routines() {
+        let line = SKILL.lines().find_map(|l| l.strip_prefix("description: ")).unwrap().trim_matches('"');
+        assert!(line.chars().count() <= 1024, "{}", line.chars().count());
+        assert!(line.contains("asks for a routine"), "{line}");
+    }
+
     fn paths(dir: &Path) -> HookPaths {
         HookPaths {
             claude_settings: dir.join("claude/settings.json"),

@@ -275,3 +275,6 @@ export function onDaemonEvent(cb: (e: DaemonEvent) => void): Promise<UnlistenFn>
 export function onHostStatus(cb: (h: HostInfo) => void): Promise<UnlistenFn> {
   return listen<HostInfo>("host-status", (e) => cb(e.payload));
 }
+
+/** Writes a file a channel's post carries, given as base64 `parts`, and opens it in its default app; one that could run something is only shown in Finder. */
+export const openAttachedFile = (name: string, sha256: string, parts: string[]) => invoke<"opened" | "shown">("open_attachment", { name, sha256, parts });

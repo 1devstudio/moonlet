@@ -8,7 +8,7 @@ import { hostsApi } from "../../lib/daemon";
 import { errorMessage, errorToast, shownWorkspace, useStore } from "../../lib/store";
 import { type Connection, loadTrackersConfig, openAddBoard, reconnected, saveTrackersConfig, type Source, useTasks } from "../../lib/tasksStore";
 import { connectionLine } from "../../lib/trackersPage";
-import { boardRows, rowsToBoards, sourceKeyOf, withStates } from "../../lib/boards";
+import { boardRows, rowsToBoards, sourceKeyOf, statusLabel, withStates } from "../../lib/boards";
 import { blankSource, changedStates, connectedText, disconnectText, sourceChoices, sourceNoun } from "../../lib/trackerSources";
 import type { Column } from "../../lib/tasks";
 import { wsKey } from "../../lib/workspaces";
@@ -372,7 +372,7 @@ export function StatesEditor({ c, onClose }: { c: Connection; onClose: () => voi
       <div role="list" aria-label="States" className="flex flex-col gap-1">
         {(states ?? []).map((s) => (
           <div key={s.name} role="listitem" className="grid grid-cols-[minmax(0,1fr)_160px] items-center gap-2 ui-text-12.5">
-            <span className="truncate text-fg">{s.name}</span>
+            <span className="truncate text-fg">{statusLabel(s.name)}</span>
             <select aria-label={`Column for ${s.name}`} className={selectCls} value={mapping[s.name] ?? s.column} onChange={(e) => setMapping((m) => ({ ...m, [s.name]: e.target.value as Column }))}>
               {COLUMN_CHOICES.map(([id, label]) => (
                 <option key={id} value={id}>

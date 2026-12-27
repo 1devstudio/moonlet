@@ -2,7 +2,7 @@
 // the workspace's artifact rows, the chips of the artifacts a session's next
 // message refers to, and the picker that adds one.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, ListChecks, PenTool, Pencil, Radio, RefreshCw, Search, Trash2, X } from "lucide-react";
 import type { AtKind, AtRow, AtSection, AtTab } from "../lib/atPicker";
 import { artifactRows, type ArtifactRow, type SentArtifacts } from "../lib/artifacts";
@@ -43,21 +43,33 @@ export function useArtifactRows(): { rows: ArtifactRow[]; workspace: string | nu
   return { rows, workspace, hosts };
 }
 
-/** The rows of the shown workspace as the stores hold them now, read once
+/** The rows of `workspace`, else the shown one, as the stores hold them now, read once
  *  rather than followed: for the @ picker, which reads them per keystroke. */
-export function currentArtifactRows(): ArtifactRow[] {
+function currentArtifactRows(of?: string): ArtifactRow[] {
   const st = useStore.getState();
-  const workspace = shownWorkspace(st)?.id;
+  const workspace = of ?? shownWorkspace(st)?.id;
   if (!workspace) return [];
   const hosts = connectedHosts(st.hosts).split(",").filter(Boolean);
   const { plans, used } = useArtifacts.getState();
   return artifactRows(workspaceListInput(useDesign.getState(), plans, st.projects, hosts, workspace, used), "all", "", {});
 }
 
-/** Lists the shown workspace's plans and designs afresh on every host. */
-export function loadArtifacts() {
+/** The @ picker's plans and designs, of `workspace`, else the shown one: listed afresh as it opens (`on`), and followed while it is open. */
+export function useAtArtifacts(on: boolean, workspace?: string): ArtifactRow[] {
+  const plans = useArtifacts((s) => (on ? s.plans : null));
+  const designs = useDesign((s) => (on ? s.designs : null));
+  const sessionDesigns = useDesign((s) => (on ? s.sessionDesigns : null));
+  useEffect(() => {
+    if (on) loadArtifacts(workspace);
+  }, [on, workspace]);
+  // plans, designs: a listing that lands shows at once.
+  return useMemo(() => (on ? currentArtifactRows(workspace) : []), [on, workspace, plans, designs, sessionDesigns]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** Lists `of`'s, else the shown workspace's, plans and designs afresh on every host. */
+function loadArtifacts(of?: string) {
   const st = useStore.getState();
-  const workspace = shownWorkspace(st)?.id;
+  const workspace = of ?? shownWorkspace(st)?.id;
   if (!workspace) return;
   for (const h of connectedHosts(st.hosts).split(",").filter(Boolean)) {
     void loadPlans(h, workspace).catch(() => {});
@@ -74,10 +86,14 @@ const AT_TABS: { id: AtTab; label: string }[] = [
 const AT_TITLES: Record<AtKind, string> = { plan: "Plans", design: "Designs", file: "Files" };
 
 /** The @ picker (X114): its tabs with counts, its sections, and its keys. */
-export function AtMenu({ sections, totals, tab, sel, onPick, onTab }: { sections: AtSection[]; totals: Partial<Record<AtKind, number>>; tab: AtTab; sel: number; onPick: (row: AtRow) => void; onTab: (tab: AtTab) => void }) {
+export function AtMenu({ sections, totals, tab, sel, onPick, onTab, loading = false, className = "max-h-[420px]" }: { sections: AtSection[]; totals: Partial<Record<AtKind, number>>; tab: AtTab; sel: number; onPick: (row: AtRow) => void; onTab: (tab: AtTab) => void; loading?: boolean; className?: string }) {
   let i = 0;
+  // The arrows never take the row picked out of sight.
+  const at = useRef<HTMLButtonElement>(null);
+  useEffect(() => at.current?.scrollIntoView({ block: "nearest" }), [sel, tab]);
   return (
-    <div className="flex max-h-[420px] flex-col">
+    // A click in it leaves the focus in the input.
+    <div className={cx("flex flex-col", className)} onMouseDown={(e) => e.preventDefault()}>
       <div className="mb-1 flex gap-1 border-b border-border px-1 pb-1.5 pt-1">
         {AT_TABS.map((t) => (
           <button
@@ -94,7 +110,7 @@ export function AtMenu({ sections, totals, tab, sel, onPick, onTab }: { sections
         ))}
       </div>
       <div className="overflow-y-auto">
-        {sections.length === 0 && <div className="px-2.5 py-1.5 ui-text-12 text-faint">Nothing found</div>}
+        {sections.length === 0 && <div className="px-2.5 py-1.5 ui-text-12 text-faint">{loading ? "Listing files…" : "Nothing found"}</div>}
         {sections.map((s) => (
           <div key={s.kind}>
             <div className="flex justify-between px-2.5 pb-1 pt-1.5 ui-text-11.5 text-faint">
@@ -112,11 +128,12 @@ export function AtMenu({ sections, totals, tab, sel, onPick, onTab }: { sections
               )}
             </div>
             {s.rows.map((r) => {
-              const at = i++;
+              const n = i++;
               return (
                 <button
+                  ref={n === sel ? at : undefined}
                   key={r.kind + r.value}
-                  className={cx("flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left", at === sel ? "bg-hover" : "")}
+                  className={cx("flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left", n === sel ? "bg-hover" : "")}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     onPick(r);

@@ -44,7 +44,7 @@ import {
   summaryLine,
   toBoard,
 } from "../../lib/addBoard";
-import { type BoardColumn, CATEGORY_BAR, CATEGORY_LABEL, GITHUB_REPO_COLUMNS, byDefaultHint, jiraBoardType, linkedProjects, type Origin, type StartRule } from "../../lib/boards";
+import { type BoardColumn, CATEGORY_BAR, CATEGORY_LABEL, GITHUB_REPO_COLUMNS, byDefaultHint, jiraBoardType, linkedProjects, type Origin, type StartRule, statusLabel } from "../../lib/boards";
 import { hostsApi, rpc } from "../../lib/daemon";
 import { type GhProject, M } from "../../lib/protocol";
 import { errorMessage, errorToast, useStore } from "../../lib/store";
@@ -571,7 +571,7 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                         <div key={t.key} className="mt-1 flex items-center gap-3 pl-5 ui-text-12.5">
                           <span className="w-[90px] shrink-0 truncate font-mono text-faint">{t.key}</span>
                           <span className="min-w-0 flex-1 truncate text-muted">{t.title}</span>
-                          <span className="text-faint">{t.tracker?.state ?? (t.column === "open" ? "Open" : "Closed")}</span>
+                          <span className="text-faint">{t.tracker?.state != null ? statusLabel(t.tracker.state) : t.column === "open" ? "Open" : "Closed"}</span>
                         </div>
                       ))}
                     </>
@@ -589,7 +589,7 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                       .map((c) => (
                         <div key={c.name} title={c.name} className={cx("flex min-w-0 flex-col overflow-hidden rounded-[4px] bg-panel-2", c.show === "fold" ? "w-[14px] shrink-0" : "flex-1")}>
                           <div className={cx("h-[2px]", CATEGORY_BAR[c.category])} />
-                          {c.show !== "fold" && <span className="truncate px-1.5 pt-0.5 ui-text-11 text-muted">{c.name}</span>}
+                          {c.show !== "fold" && <span className="truncate px-1.5 pt-0.5 ui-text-11 text-muted">{statusLabel(c.name)}</span>}
                         </div>
                       ))}
                   </div>
@@ -642,7 +642,7 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                         </IconButton>
                       </span>
                       <span className="min-w-0">
-                        <span className={cx("block truncate ui-text-13", c.show === "hide" ? "text-faint" : "text-fg")}>{c.name}</span>
+                        <span className={cx("block truncate ui-text-13", c.show === "hide" ? "text-faint" : "text-fg")}>{statusLabel(c.name)}</span>
                         {grouping ? (
                           <span role="list" aria-label={`Statuses of ${c.name}`} className="flex flex-wrap gap-1 pt-0.5">
                             {c.statuses.map((st) => (
@@ -659,10 +659,10 @@ export function AddBoardDialog({ host, workspace, boardId, connection, build: fi
                                 onDragEnd={() => (dragged.current = null)}
                                 className="inline-flex cursor-grab items-center gap-0.5 rounded-[4px] bg-panel-2 px-1.5 ui-text-11.5 text-muted"
                               >
-                                {statusName(names, st)}
+                                {statusLabel(statusName(names, st))}
                                 {canSplit(draft.columns, st, names) && (
                                   <button
-                                    title={`Give ${statusName(names, st)} its own column`}
+                                    title={`Give ${statusLabel(statusName(names, st))} its own column`}
                                     aria-label={`Give ${statusName(names, st)} its own column`}
                                     onClick={() => setDraft((d) => ({ ...d, columns: splitStatus(d.columns, st, names, suggested) }))}
                                     className="text-faint hover:text-fg"

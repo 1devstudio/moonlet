@@ -454,6 +454,7 @@ where
     let no_jobs = conn.client == crate::link::WORKER_CLIENT || worker_link;
     let phone = conn.phone.is_some();
     let device = conn.phone.clone();
+    let routed_phone = conn.routed_phone;
     // A paired phone answers setup questions too (X40); a paired Mac does not.
     let approves_setup = conn.phone.as_deref().is_some_and(|d| daemon.is_phone(d));
     // A URL that came for this phone while it was away is shown now (X75).
@@ -505,6 +506,13 @@ where
                     if (no_jobs || not_app || phone)
                         && (name == moonlet_proto::methods::EV_FILES_KEPT
                             || name == moonlet_proto::methods::EV_SIGNIN_RUNNING) => {}
+                // A channel's posts go to this Mac's app and the user's
+                // phones (X145, X147), never to an agent, a worker or
+                // another Mac.
+                Ok(Message::Event { name, .. })
+                    if (no_jobs || (not_app && !routed_phone) || (phone && !approves_setup))
+                        && (name == moonlet_proto::methods::EV_CHANNEL_POST
+                            || name == moonlet_proto::methods::EV_CHANNEL_CHANGED) => {}
                 // Design systems and designs stay on the Mac (X64, X65): a
                 // paired device hears none of the Mac-only events.
                 Ok(Message::Event { name, .. }) if phone && MAC_ONLY_EVENTS.contains(&name.as_str()) => {}

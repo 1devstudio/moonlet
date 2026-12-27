@@ -3,6 +3,7 @@
 //! PTY output to the webview over a binary channel.
 
 mod attach;
+mod attachment;
 mod boot_item;
 mod design_download;
 mod design_render;
@@ -272,6 +273,22 @@ fn open_in(target: String, path: String, host: Option<String>, root: Option<Stri
         ));
     }
     Ok(())
+}
+
+/// Keeps a file a channel's post carries in the user's temporary folder and
+/// opens it, or shows it in Finder when its kind could run something (X146).
+#[tauri::command]
+async fn open_attachment(name: String, sha256: String, parts: Vec<String>) -> Result<&'static str, RpcError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let at = attachment::keep(&std::env::temp_dir().join("moonlet-attachments"), &name, &sha256, &parts).map_err(err)?;
+        // By the name it was kept under, which is the one the system goes by.
+        let opens = at.file_name().and_then(|n| n.to_str()).is_some_and(attachment::opens);
+        let path = at.to_string_lossy().into_owned();
+        open_in(if opens { "finder" } else { "reveal" }.into(), path, None, None)?;
+        Ok(if opens { "opened" } else { "shown" })
+    })
+    .await
+    .map_err(err)?
 }
 
 /// Starts the daemon at login, or stops doing so: through the bundled login
@@ -578,7 +595,38 @@ fn main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
     } else {
         builder
     };
+    #[cfg(target_os = "macos")]
+    if in_background() {
+        // Before it shows: WebKit looks at the setting only then.
+        let window = builder.visible(false).build()?;
+        draw_while_covered(&window)?;
+        window.show()?;
+        return Ok(window);
+    }
     builder.build()
+}
+
+/// Keeps `window` drawing while other windows cover it, as they do an e2e
+/// run's (X12): WebKit otherwise takes it for hidden and stops its animation
+/// frames, so the terminal and the editor stay blank.
+#[cfg(target_os = "macos")]
+fn draw_while_covered(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    window.with_webview(|webview| {
+        let view: *mut AnyObject = webview.inner().cast();
+        // SAFETY: `inner` is the window's live WKWebView, and this runs on the
+        // main thread. The private setter takes a BOOL, and is sent only once
+        // the view says it answers it.
+        unsafe {
+            let settable: bool = msg_send![view, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)];
+            if settable {
+                let _: () = msg_send![view, _setWindowOcclusionDetectionEnabled: Bool::NO];
+            } else {
+                tracing::warn!("WebKit cannot draw a covered window: keep the e2e window in view");
+            }
+        }
+    })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -645,6 +693,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             design_download::design_download,
+            open_attachment,
             host_pair,
             host_list,
             host_add,

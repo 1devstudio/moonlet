@@ -56,6 +56,13 @@ describe("resolveTaskRequest checks a create as the form does (X76, X52)", () =>
     expect(resolveTaskRequest({ kind: "create", board: "q", column: "To Do", issue: { ...issue, place: "OPS", issueType: "10004" } }, c)).toMatchObject({ kind: "create" });
   });
 
+  it("gives a teammate's task, which names no labels, the board's own", () => {
+    const asked = { title: "Push wiki", description: "", assignee: "none", place: "acme/web" };
+    const labelled = { ...project, labels: ["wiki"] };
+    expect(resolveTaskRequest({ kind: "create", board: "p", column: "To Do", issue: asked }, { ...c, boards: [labelled] })).toMatchObject({ kind: "create", issue: { ...asked, labels: ["wiki"] } });
+    expect(resolveTaskRequest({ kind: "create", board: "p", column: "To Do", issue: asked }, c)).toMatchObject({ kind: "create", issue: { ...asked, labels: [] } });
+  });
+
   it("puts a GitHub Project's issue only in one of the workspace's repositories", () => {
     expect(resolveTaskRequest({ kind: "create", board: "p", column: "To Do", issue: { ...issue, place: "evil/repo" } }, c)).toEqual({ error: "Roadmap does not take issues in evil/repo." });
     expect(resolveTaskRequest({ kind: "create", board: "p", column: "To Do", issue: { ...issue, place: "acme/web" } }, c)).toMatchObject({ kind: "create" });

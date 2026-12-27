@@ -113,9 +113,9 @@ export function radioProps(index: number, checked: number, count: number, pick: 
   };
 }
 
-export function Segmented<T extends string>({ value, options, onChange, labelledBy }: { value: T; options: readonly { id: T; label: string }[]; onChange: (v: T) => void; labelledBy: string }) {
+export function Segmented<T extends string>({ value, options, onChange, labelledBy, label }: { value: T; options: readonly { id: T; label: string }[]; onChange: (v: T) => void; labelledBy?: string; /** Its name, where nothing on the page says it. */ label?: string }) {
   return (
-    <div role="radiogroup" aria-labelledby={labelledBy} className="flex shrink-0 gap-0.5 rounded-[7px] border border-border bg-panel-2 p-0.5">
+    <div role="radiogroup" aria-labelledby={labelledBy} aria-label={label} className="flex shrink-0 gap-0.5 rounded-[7px] border border-border bg-panel-2 p-0.5">
       {options.map((o, i) => (
         <button
           key={o.id}

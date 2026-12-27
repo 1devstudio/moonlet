@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KIND_WORDS, artifactSessionName, startMessage, startPlaceholder, startRefusal } from "../lib/artifacts";
 import { addChip, startWithArtifact, type ArtifactChip } from "../lib/artifactStore";
-import { KindTile } from "./ArtifactChips";
+import { AtMenu, KindTile, useAtArtifacts } from "./ArtifactChips";
+import { atRows, composerAt, composerAtKey, nextAtTab, withFile, withoutToken, type AtRow, type AtTab } from "../lib/atPicker";
+import { projectFiles } from "../lib/projectFiles";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronDown, ChevronRight, CornerDownLeft, FileCode, FileText, FolderPlus, GitBranch, GitPullRequest, MoreHorizontal, PenTool, Plus, Radio, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CornerDownLeft, FileCode, FileText, FolderPlus, GitBranch, GitPullRequest, MoreHorizontal, PenTool, Radio, X } from "lucide-react";
 import { hostsApi, rpc } from "../lib/daemon";
-import type { Task, TaskStart } from "../lib/tasks";
-import { branchUser, composerTask, ensureTasks, leaveTasksMode, lookUpPasted, originRepoOf, placedTasks, startedFromTask, useTasks } from "../lib/tasksStore";
-import { pasteLookup, typedTask } from "../lib/taskLinking";
-import { composerOptions, composerPick, composerProjects, composerTarget, composerWorkspace, wsKey } from "../lib/workspaces";
-import { afterCreate, attachments, branchRow, composerSlash, firstMessage, slashKey, linkMenu, newBranch, paragraphs, pickerBranches, pickerHint, pickerSearch, placeholder, sessionName, showsLinkSlot, suggestedTask, type Attachment, type PickerList, type PickerTab } from "../lib/composer";
+import type { TaskStart } from "../lib/tasks";
+import { branchUser, leaveTasksMode, startedFromTask } from "../lib/tasksStore";
+import { composerOptions, composerPick, composerProjects, composerTarget, composerWorkspace } from "../lib/workspaces";
+import { afterCreate, attachments, branchRow, composerSlash, firstMessage, slashKey, newBranch, paragraphs, pickerBranches, pickerHint, pickerSearch, placeholder, sessionName, type Attachment, type PickerList, type PickerTab } from "../lib/composer";
 import { M, type ClaudeModel, type IssueRef, type Project, type ProjectConfig, type Session } from "../lib/protocol";
 import { errorMessage, errorToast, hostWorkspaces, selectSession, shownWorkspace, startWithNow, useStore } from "../lib/store";
 import { syncOffered } from "../lib/sync";
@@ -18,7 +19,8 @@ import { cloudOffered } from "../lib/cloudMachines";
 import { useCloud } from "../lib/cloudStore";
 import type { CloudInfo } from "../lib/protocol";
 import { Menu, type MenuItem } from "./Menu";
-import { AgentIcon, BoardTile, IconButton, cx } from "./ui";
+import { AgentIcon, IconButton, cx } from "./ui";
+import { TaskSlot } from "./TaskSlot";
 import { EFFORTS, type ModelChoice, agentEfforts, claudeModelLabel, effortAfter, modelMenu } from "../lib/agents";
 import { type AgentChoice, startChoice, withAgent } from "../lib/claudeDefaults";
 import { useClaudeModels } from "../lib/claudeModelsStore";
@@ -468,45 +470,6 @@ export function Composer({
   const wantedContext = useRef<object | null>(null);
   const [addDirs, setAddDirs] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  // Link a task (X54): the target workspace's tasks, when it has a task source.
-  const taskData = useTasks((t) => (target ? t.data[wsKey(target.host, target.id)] : undefined));
-  const tasksConfig = useTasks((t) => t.config);
-  const wsTasks = useMemo(() => (taskData ? placedTasks(taskData) : []), [taskData, tasksConfig]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (target) ensureTasks(target.host, target.id);
-  }, [target?.host, target?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [taskQuery, setTaskQuery] = useState("");
-  // A key or URL typed into Link a task is asked of its tracker when it is not among the
-  // loaded tasks, so a task assigned to someone else, or off the boards, links too.
-  // The answer is kept with the text it is for, so a newer keystroke never shows the last one's.
-  const [typed, setTyped] = useState<{ query: string; task: Task | null } | null>(null);
-  const foundTask = typed?.query === taskQuery ? typed.task : null;
-  const [lookup] = useState(() => pasteLookup());
-  const latestTasks = useRef(wsTasks);
-  latestTasks.current = wsTasks;
-  const originRepo = useStore((s) => (current && target && taskData ? originRepoOf(s, target.host, taskData, current.host, current.project.id) : null));
-  // What the last lookup was asked with: new tasks, another project or its repository ask again.
-  const askedWith = useRef("");
-  const tasksLoaded = !!taskData;
-  useEffect(() => {
-    if (!current || !taskQuery.trim()) {
-      lookup.cancel();
-      askedWith.current = "";
-      return;
-    }
-    const context = `${tasksLoaded} ${originRepo} ${current.host} ${current.project.path}`;
-    const force = askedWith.current !== "" && askedWith.current !== context;
-    askedWith.current = context;
-    const asked = taskQuery;
-    void lookup
-      .query(
-        asked,
-        () => typedTask(asked, latestTasks.current, originRepo, { parse: hostsApi.parsePasted, lookUp: (p) => lookUpPasted(current.host, current.project.path, p, originRepo) }),
-        force,
-      )
-      .then((task) => task !== undefined && setTyped({ query: asked, task }));
-  }, [taskQuery, current?.host, current?.project.path, originRepo, tasksLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => lookup.cancel(), [lookup]);
   const ta = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -577,6 +540,41 @@ export function Composer({
     setCaret(r.caret);
     ta.current?.focus();
     requestAnimationFrame(() => ta.current?.setSelectionRange(r.caret, r.caret));
+  };
+  // `@` lists the project's files, and the plans and designs to start from, as the chat's picker does (X114).
+  const atOn = slash.token?.kind === "@" && slashDismissed !== slash.token.start;
+  const [atTab, setAtTab] = useState<AtTab>("all");
+  const [atSel, setAtSel] = useState(0);
+  const [files, setFiles] = useState<string[] | null>(null);
+  // Those of the workspace the session goes into, which need not be the one shown.
+  const atArtifacts = useAtArtifacts(atOn, currentWorkspace ?? undefined);
+  // An adopted worktree's own files: its agent runs there.
+  const filesRoot = worktree?.path ?? current?.project.path;
+  useEffect(() => setFiles(null), [current?.host, filesRoot]);
+  useEffect(() => {
+    if (!atOn) return setAtTab("all");
+    if (!current || !filesRoot) return;
+    // A project picked meanwhile lists its own.
+    let live = true;
+    void projectFiles(current.host, filesRoot).then((f) => live && setFiles(f));
+    return () => {
+      live = false;
+    };
+  }, [atOn, current?.host, filesRoot]); // eslint-disable-line react-hooks/exhaustive-deps
+  const at = useMemo(
+    () => (atOn && current ? composerAt({ text: prompt, caret, dismissed: slashDismissed, files, artifacts: atArtifacts, tab: atTab, host: current.host, agent: choice.agent, building: !!design }) : null),
+    [atOn, current?.host, prompt, caret, slashDismissed, files, atArtifacts, atTab, choice.agent, design], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const atList = at ? atRows(at.sections) : [];
+  useEffect(() => setAtSel(0), [atList.length, at?.token.query, atTab]);
+  // A file goes in as @path; a plan or design becomes what the session starts from.
+  const pickAt = (row: AtRow) => {
+    if (!at) return;
+    if (!row.artifact) return putPrompt(withFile(prompt, caret, at.token, row.value));
+    putPrompt(withoutToken(prompt, caret, at.token));
+    const { host, info } = row.artifact;
+    setArtifact({ host, id: info.id, name: info.name, kind: info.kind });
+    setRefused(null);
   };
   // A saved effort the model turns out not to support, once its list arrives (X105).
   useEffect(() => {
@@ -704,22 +702,11 @@ export function Composer({
 
   // Linked here, a task starts as if the composer had opened on it, in the
   // project already picked (X54).
-  const linkTo = (t: Task) => {
-    if (!target) return;
-    const start = composerTask(target.host, target.id, t);
+  const linkTo = (start: TaskStart, onBoards: boolean) => {
     setTask(start);
     // A task found by its key off the boards may be someone else's: it is not assigned to the user unless they tick the box.
-    setAssign(!!start.assign?.checked && wsTasks.includes(t));
-    setTaskQuery("");
+    setAssign(!!start.assign?.checked && onBoards);
   };
-  const canLink = !!target && showsLinkSlot({ task: !!task, worktree: !!worktree, sources: !!taskData?.sources.length });
-  const suggestion = canLink ? suggestedTask({ pr }, wsTasks) : null;
-  const linkItems: MenuItem[] = canLink
-    ? linkMenu({ pr }, prompt, wsTasks, taskQuery, foundTask).flatMap((section) => [
-        { kind: "label" as const, label: section.label },
-        ...section.tasks.map(({ task: t, hint }) => ({ label: `${t.key} ${t.title}`, hint: hint ?? undefined, onSelect: () => linkTo(t) })),
-      ])
-    : [];
 
   const prefix = useStore((s) => branchPrefix(config, gitSettingsOf(s.gitSettings, current?.host ?? "local").branch_prefix));
   const built = design ? buildNames(design, prefix) : null;
@@ -782,60 +769,32 @@ export function Composer({
           <span className="text-border-strong" aria-hidden="true">|</span>
           {artifact ? (
             // The artifact is the composer's source (X114).
-            <SourceChip label={`${KIND_WORDS[artifact.kind]} ${artifact.name}`} title={artifact.name} drop={`Start without the ${artifact.kind}`} onDrop={() => (setArtifact(null), setRefused(null))}>
-              <KindTile kind={artifact.kind} size={18} />
-              <span className="shrink-0 font-mono ui-text-12 text-muted">{KIND_WORDS[artifact.kind]}</span>
-              <span className="min-w-0 truncate">{artifact.name}</span>
-            </SourceChip>
+            <>
+              <SourceChip label={`${KIND_WORDS[artifact.kind]} ${artifact.name}`} title={artifact.name} drop={`Start without the ${artifact.kind}`} onDrop={() => (setArtifact(null), setRefused(null))}>
+                <KindTile kind={artifact.kind} size={18} />
+                <span className="shrink-0 font-mono ui-text-12 text-muted">{KIND_WORDS[artifact.kind]}</span>
+                <span className="min-w-0 truncate">{artifact.name}</span>
+              </SourceChip>
+              {/* A task linked before the pick still goes with the session: it keeps its chip and ×. */}
+              {task && <TaskSlot target={target} project={null} task={task} text="" onLink={linkTo} onUnlink={() => setTask(null)} />}
+            </>
           ) : design && built ? (
             // The design is the composer's source (X65 Build it).
             <SourceChip label={built.chip} title={design.name} drop="Don’t build the design" onDrop={() => (setPrompt((p) => promptAfterDrop(p, design)), setDesign(null), setRefused(null))}>
               <PenTool size={13} className="shrink-0 text-accent" />
               <span className="min-w-0 truncate">{built.chip}</span>
             </SourceChip>
-          ) : task ? (
-            // The task chip takes the spare width (X54).
-            <span role="group" aria-label={`Task ${task.key}`} className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg bg-hover pl-2 pr-1.5 ui-text-13" title={task.title}>
-              <BoardTile tracker={task.kind} />
-              <span className="shrink-0 font-mono ui-text-12 text-muted">{task.key}</span>
-              <span className="min-w-0 truncate">{task.title}</span>
-              <IconButton title="Remove the task link" className="shrink-0" onClick={() => setTask(null)}>
-                <X size={12} />
-              </IconButton>
-            </span>
-          ) : canLink ? (
-            // No task yet: a slot that links one, suggesting the one a pick points at (X54).
-            <span role="group" aria-label="Link a task" className="flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg border border-dashed border-border-strong pl-2 pr-1 ui-text-13 text-muted">
-              <Menu
-                items={linkItems}
-                width={420}
-                search={{ placeholder: "Search tasks by key or title", query: taskQuery, onQuery: setTaskQuery }}
-                trigger={(open) => (
-                  <button className="flex shrink-0 items-center gap-2 hover:text-fg" onClick={open}>
-                    <Plus size={13} />
-                    Link a task
-                  </button>
-                )}
-              />
-              {suggestion && (
-                <>
-                  <span className="text-border-strong" aria-hidden="true">·</span>
-                  <span className="min-w-0 flex-1 truncate text-faint">
-                    {suggestion.from} {suggestion.verb}{" "}
-                    <span className="font-mono ui-text-12 text-fg">{suggestion.task.key}</span>
-                  </span>
-                  <button
-                    title={`Link ${suggestion.task.key} ${suggestion.task.title}`}
-                    className="h-[22px] shrink-0 rounded-[5px] bg-accent/12 px-2 ui-text-12 text-accent-2 hover:bg-accent/20"
-                    onClick={() => linkTo(suggestion.task)}
-                  >
-                    Link
-                  </button>
-                </>
-              )}
-            </span>
           ) : (
-            <span className="flex-1" />
+            <TaskSlot
+              target={target}
+              project={current ? { host: current.host, id: current.project.id, path: current.project.path } : null}
+              task={task}
+              pr={pr}
+              text={prompt}
+              worktree={!!worktree}
+              onLink={linkTo}
+              onUnlink={() => setTask(null)}
+            />
           )}
           {current && !worktree && (
             <SourcePicker
@@ -1013,6 +972,12 @@ export function Composer({
                 <CompletionRows rows={slash.rows.map((value) => ({ value, hint: null }))} sel={slashSel} onPick={(v) => slash.token && putPrompt(withCompletion(prompt, caret, slash.token, v))} />
               </div>
             )}
+            {/* Under the prompt, so it covers none of what is typed. */}
+            {at && (
+              <div className="absolute left-0 top-full z-30 w-full max-w-[460px] overflow-hidden rounded-xl border border-border-strong bg-[#232323] p-1 shadow-2xl">
+                <AtMenu sections={at.sections} totals={at.totals} tab={atTab} sel={atSel} onPick={pickAt} onTab={setAtTab} loading={at.loading} className="max-h-[min(420px,45vh)]" />
+              </div>
+            )}
             <textarea
               ref={ta}
               value={prompt}
@@ -1023,8 +988,26 @@ export function Composer({
                 setSlashDismissed(null);
               }}
               onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+              onBlur={(e) => {
+                // The picker covers the buttons below. Not when the whole window loses the focus: the prompt keeps it then.
+                if (at && document.activeElement !== e.currentTarget) setSlashDismissed(at.token.start);
+              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
+                if (at) {
+                  const does = composerAtKey(e.key, e.shiftKey, atList.length);
+                  const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+                  if (does || (step && atList.length)) {
+                    e.preventDefault();
+                    // Escape closes the picker, not the composer.
+                    e.stopPropagation();
+                    if (does === "next" || does === "back") setAtTab((t) => nextAtTab(t, does === "back"));
+                    else if (does === "pick") pickAt(atList[Math.min(atSel, atList.length - 1)]);
+                    else if (does === "close") setSlashDismissed(at.token.start);
+                    else if (step) setAtSel((s) => (s + step + atList.length) % atList.length);
+                    return;
+                  }
+                }
                 const act = slash.token ? slashKey(e, slash.rows, slashSel) : null;
                 if (act && slash.token) {
                   e.preventDefault();

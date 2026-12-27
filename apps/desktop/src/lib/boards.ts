@@ -385,6 +385,28 @@ export function byDefaultHint(linked: string[], projects: { id: string; name: st
 /** The column of a GitHub Project's items with no Status (X50), as GitHub names it; its status is `""`. */
 export const NO_STATUS = "No Status";
 
+/**
+ * A status, column or State menu name as the Tasks screens show it: every
+ * word, and each part of a hyphenated or slashed one, starts with a capital.
+ * In a mixed-case name a short all-caps word (QA, UAT) stays as written; in
+ * an all-caps name, where NEW and DONE are words, only a known acronym does.
+ * Display only: the tracker still gets the status as it names it.
+ */
+export function statusLabel(name: string): string {
+  const mixed = /\p{Ll}/u.test(name);
+  const word = (w: string) => {
+    const first = w.charAt(0).toUpperCase();
+    // A word with its own small letters (GitHub, iOS) keeps them.
+    if (w !== w.toUpperCase()) return first + w.slice(1);
+    return (mixed ? w.length <= 4 : ACRONYMS.has(w)) ? w : first + w.slice(1).toLowerCase();
+  };
+  // Words are runs of letters, digits and apostrophes: "(external)", "IN_PROGRESS" and "won't" split as a reader would.
+  return name.replace(/[\p{L}\p{N}'’]+/gu, word);
+}
+
+/** Acronyms trackers use in status names, kept in capitals in an all-caps name. */
+const ACRONYMS = new Set(["QA", "QC", "UAT", "SIT", "PR", "MR", "CR", "WIP", "UI", "UX", "CI", "CD", "PO", "POC", "MVP", "API", "SLA"]);
+
 /** A GitHub Project as moves need it (X50): its id, its Status field and the field's options. */
 export interface ProjectMeta {
   id: string;

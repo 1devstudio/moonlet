@@ -415,6 +415,37 @@ describe("Tasks mode", () => {
     await $('//div[@role="dialog"][@aria-label="New session"]').waitForExist({ reverse: true });
   });
 
+  it("links a task to a new channel from the same slot", async () => {
+    const dialog = '//div[@role="dialog"][@aria-label="New channel"]';
+    const search = '//input[@placeholder="Search tasks by key or title"]';
+    await sessionsButton().click();
+    await $('//section[@aria-label="Channels"]//button[@title="New channel"]').click();
+    // A pasted task is found with no project picked yet.
+    await $(`${dialog}//button[@aria-label="Projects: e2e-repo"]`).click();
+    const project = $('//div[@data-menu-panel]//button[normalize-space()="e2e-repo"]');
+    await project.click();
+    await browser.keys("Escape");
+    await expect($(`${dialog}//button[@aria-label="Projects: none"]`)).toBeDisplayed();
+    const slot = $(`${dialog}//span[@role="group"][@aria-label="Link a task"]`);
+    await slot.$('.//button[normalize-space()="Link a task"]').click();
+    await expect($('//div[normalize-space()="Recent"]')).toBeDisplayed();
+    await fill(search, "https://github.com/acme/other/issues/99");
+    await $('//button[starts-with(normalize-space(), "acme/other#99")]').click();
+    await expect($(`${dialog}//*[@aria-label="Task acme/other#99"]`)).toBeDisplayed();
+    // Taken off, and another picked from the workspace's own.
+    await $(`${dialog}//button[@title="Remove the task link"]`).click();
+    await slot.$('.//button[normalize-space()="Link a task"]').click();
+    await fill(search, "Saved");
+    await $('//button[starts-with(normalize-space(), "acme/storefront#19 Saved carts")]').click();
+    await $(`${dialog}//button[@aria-label="Projects: none"]`).click();
+    await project.click();
+    await browser.keys("Escape");
+    await fill(`${dialog}//input[@aria-label="Channel name"]`, "Saved carts");
+    await $(`${dialog}//button[normalize-space()="Create channel"]`).click();
+    await expect($('//header[@aria-label="Channel"]//span[starts-with(normalize-space(),"Task acme/storefront#19")]')).toBeDisplayed({ wait: 10_000 });
+    expect(rpc<{ slug: string; task?: string }[]>(w, "channel.list", {}).find((c) => c.slug === "saved-carts")?.task).toBe("acme/storefront#19");
+  });
+
   it("unfolds a task's description in the composer, its Markdown rendered", async () => {
     await tasksButton().click();
     await card("acme/storefront#12", "Open").$('.//button[normalize-space()="Fix checkout button"]').click();

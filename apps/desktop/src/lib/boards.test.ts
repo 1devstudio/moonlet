@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assigneeOf, rekeyed, type BoardColumn, type BoardConfig, boardRows, byDefaultHint, projectMove, projectMoveLock, footerTracker, linkedProjects, localDay, pickAssignee, withPinned, syncedColumns, withColumnShow, firstColumns, withStates, rowsToBoards, GITHUB_REPO_COLUMNS, matchColumns, migrateSources, startProjects, taskFromBoardIssue, taskWorkspace, workspaceBoards } from "./boards";
+import { assigneeOf, rekeyed, type BoardColumn, type BoardConfig, boardRows, byDefaultHint, projectMove, projectMoveLock, footerTracker, linkedProjects, localDay, pickAssignee, withPinned, syncedColumns, withColumnShow, firstColumns, withStates, rowsToBoards, GITHUB_REPO_COLUMNS, matchColumns, migrateSources, startProjects, statusLabel, taskFromBoardIssue, taskWorkspace, workspaceBoards } from "./boards";
 import type { Task } from "./tasks";
 import { DEFAULT_CONFIG, type TrackersConfig } from "./tasksStore";
 
@@ -544,5 +544,43 @@ describe("a Linear board's project in Settings (X139)", () => {
   it("carries a board's own picks to its new id when Board settings save it under one", () => {
     expect(rekeyed({ "linear:acme/ENG@local/acme": ["a"], other: ["b"] }, "linear:acme/ENG@local/acme", "linear:acme/ENG/b7e0@local/acme")).toEqual({ other: ["b"], "linear:acme/ENG/b7e0@local/acme": ["a"] });
     expect(rekeyed({ other: ["b"] }, "gone", "new")).toEqual({ other: ["b"] });
+  });
+});
+
+describe("statusLabel (a status, column or State menu name in Title Case)", () => {
+  it("capitalizes the first letter of every word", () => {
+    expect(statusLabel("in review")).toBe("In Review");
+    expect(statusLabel("Ready for Release")).toBe("Ready For Release");
+  });
+  it("lowers the rest of a word in an all-caps name", () => {
+    expect(statusLabel("IN PROGRESS")).toBe("In Progress");
+    expect(statusLabel("DONE")).toBe("Done");
+    expect(statusLabel("NEW")).toBe("New");
+  });
+  it("keeps a known acronym in an all-caps name", () => {
+    expect(statusLabel("QA")).toBe("QA");
+    expect(statusLabel("IN QA")).toBe("In QA");
+    expect(statusLabel("READY FOR UAT")).toBe("Ready For UAT");
+  });
+  it("keeps a short all-caps word in a mixed-case name", () => {
+    expect(statusLabel("Ready for QA")).toBe("Ready For QA");
+    expect(statusLabel("waiting on UAT")).toBe("Waiting On UAT");
+  });
+  it("capitalizes each part of a hyphenated or slashed word", () => {
+    expect(statusLabel("to-do")).toBe("To-Do");
+    expect(statusLabel("blocked/on hold")).toBe("Blocked/On Hold");
+  });
+  it("keeps a word's own capitals after its first letter", () => {
+    expect(statusLabel("Waiting on GitHub")).toBe("Waiting On GitHub");
+    expect(statusLabel("iOS review")).toBe("IOS Review");
+  });
+  it("capitalizes a word after a bracket or underscore, not after an apostrophe", () => {
+    expect(statusLabel("Blocked (external)")).toBe("Blocked (External)");
+    expect(statusLabel("IN_PROGRESS")).toBe("In_Progress");
+    expect(statusLabel("won't do")).toBe("Won't Do");
+  });
+  it("leaves an already Title Case name as it is", () => {
+    expect(statusLabel("No Status")).toBe("No Status");
+    expect(statusLabel("")).toBe("");
   });
 });

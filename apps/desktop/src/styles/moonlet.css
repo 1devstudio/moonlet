@@ -315,6 +315,14 @@ body:not(.kbd-nav) button:focus {
   animation: moonlet-card-in 0.18s ease-out;
 }
 
+/* A teammate of the channel, where a post @mentions it (X146). */
+.channel-mention {
+  padding: 0 2px;
+  border-radius: 4px;
+  background: var(--color-selected);
+  color: var(--color-accent);
+}
+
 /* The agents strip, the top row of the chat input (X42). A finished
    agent's dot pops green, then shrinks away; once all are done the strip
    holds "All N done" and folds up. */

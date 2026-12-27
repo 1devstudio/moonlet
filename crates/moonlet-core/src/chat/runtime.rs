@@ -102,6 +102,9 @@ struct Inner {
     /// (X84). New settings, notes and other state the daemon changes itself
     /// do not count.
     active_at: u64,
+    /// When the running agent started, in ms since the epoch: only an
+    /// agent that started before its chat's login failed stops for it (X33).
+    started_at: u64,
     /// Whether the agent is frozen (SIGSTOP) while the Mac sleeps or its
     /// session moves (X73): it does not rest until it thaws (X84).
     frozen: bool,
@@ -439,7 +442,7 @@ impl ChatManager {
         let mode = req.mode.filter(|_| req.agent == "claude");
         let add_dirs = req.add_dirs.iter().map(|d| check_dir(d)).collect::<Result<Vec<_>>>()?;
         let continuing = history.is_some();
-        let cfg = ChatConfig { agent: req.agent.clone(), model: req.model, effort: req.effort, mode, resume: None, name: req.name, cwd: cwd.display().to_string(), add_dirs: add_dirs.clone(), settings: req.settings, workspace: req.workspace, config_dir: None, chrome: self.host_wants_chrome(), fork_of: history.as_ref().filter(|_| fork).and_then(|h| h.agent_session.clone()) };
+        let cfg = ChatConfig { agent: req.agent.clone(), model: req.model, effort: req.effort, mode, resume: None, name: req.name, cwd: cwd.display().to_string(), add_dirs: add_dirs.clone(), refer_dirs: Vec::new(), settings: req.settings, workspace: req.workspace, config_dir: None, chrome: self.host_wants_chrome(), fork_of: history.as_ref().filter(|_| fork).and_then(|h| h.agent_session.clone()) };
         let (program, args) = adapter.command(&cfg);
         let mut command = vec![program];
         command.extend(args);
@@ -496,6 +499,7 @@ impl ChatManager {
                 saved_at: Instant::now(),
                 dirty: true,
                 active_at: now_ms(),
+                started_at: 0,
                 frozen: false,
                 profile: None,
             }),
@@ -997,7 +1001,7 @@ impl ChatManager {
         check_mode(Some(&launch.mode))?;
         let chat = self.get(id)?;
         let mut inner = chat.inner.lock().unwrap();
-        take_launch(&mut inner, launch);
+        take_launch(&mut inner, launch)?;
         inner.restart = true;
         self.apply(&chat, &mut inner, vec![Out::State]);
         Ok(inner.state.clone())
@@ -1247,6 +1251,7 @@ impl ChatManager {
                 saved_at: Instant::now(),
                 dirty: true,
                 active_at: now_ms(),
+                started_at: 0,
                 frozen: false,
                 profile: None,
             }),
@@ -1439,6 +1444,28 @@ impl ChatManager {
             && now_ms().saturating_sub(inner.active_at) >= self.rest_after.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Whether the last turn of a chat failed on its login (X33) in the
+    /// agent running now, and nothing waits for it. Claude keeps the login
+    /// it read when it started, so a sign-in since cannot help it: it stops,
+    /// and the next message starts one that reads the login as it is then.
+    /// An agent started after the failure, such as for the MCP list (X143),
+    /// runs on.
+    fn login_failed(&self, inner: &Inner) -> bool {
+        let st = &inner.state;
+        !inner.frozen
+            && !super::at_work(st)
+            && inner.kept.is_empty()
+            && st.items.iter().rev().find(|i| i.kind != "system").is_some_and(|i| i.kind == "error" && i.cause.as_deref() == Some("authentication_failed") && i.ts >= inner.started_at)
+    }
+
+    /// Stops the agent of a chat whose login failed: its conversation stays,
+    /// for the next message to resume.
+    fn end_after_failed_login(&self, chat: &Chat, inner: &mut Inner, table: &crate::process::Table) {
+        self.end_agent_only(inner, table);
+        self.terms.update_info(chat.id, |i| i.pid = None);
+        self.save(chat, inner);
+    }
+
     /// Agents rest once idle for `after` (X84): tests shorten the day.
     #[cfg(test)]
     pub(crate) fn set_rest_after(&self, after: Duration) {
@@ -1542,6 +1569,10 @@ impl ChatManager {
                         let mut inner = c.inner.lock().unwrap();
                         let Some(pid) = inner.pid else { continue };
                         inner.family.note(&table, pid);
+                        if mgr.login_failed(&inner) {
+                            mgr.end_after_failed_login(c, &mut inner, &table);
+                            continue;
+                        }
                         if mgr.may_rest(&inner) {
                             mgr.rest(c, &mut inner, &table);
                             continue;
@@ -1839,7 +1870,7 @@ impl ChatManager {
         match self.policy.get().and_then(|p| p(chat.id)) {
             Some(Ok(launch)) => {
                 check_mode(Some(&launch.mode))?;
-                take_launch(inner, launch);
+                take_launch(inner, launch)?;
             }
             Some(Err(e)) if e.is::<NoLongerKnown>() => bail!("{e}"),
             Some(Err(e)) => {
@@ -1893,6 +1924,7 @@ impl ChatManager {
         let generation = inner.generation;
         inner.pid = child.id();
         inner.active_at = now_ms();
+        inner.started_at = inner.active_at;
         inner.frozen = false;
         let agent = inner.pid;
         self.watch_families();
@@ -2061,26 +2093,8 @@ impl ChatManager {
         if inner.cfg.add_dirs.contains(&real) {
             return Ok(());
         }
-        inner.cfg.add_dirs.push(real.clone());
-        inner.state.add_dirs.push(real.clone());
-        let mut settings: serde_json::Value = inner.cfg.settings.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
-        let deny = settings
-            .as_object_mut()
-            .context("chat settings are not an object")?
-            .entry("permissions")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-            .context("chat permissions are not an object")?
-            .entry("deny")
-            .or_insert_with(|| serde_json::json!([]));
-        for rule in [format!("Edit(/{real}/**)"), format!("Write(/{real}/**)")] {
-            if let Some(list) = deny.as_array_mut()
-                && !list.iter().any(|r| r.as_str() == Some(&rule))
-            {
-                list.push(rule.into());
-            }
-        }
-        inner.cfg.settings = Some(settings.to_string());
+        give_read_only(&mut inner, &real)?;
+        inner.cfg.refer_dirs.push(real);
         inner.restart = true;
         self.apply(&chat, &mut inner, vec![Out::State]);
         Ok(())
@@ -2099,6 +2113,15 @@ impl ChatManager {
             }
         }
         told
+    }
+
+    /// Tells chat `id` `line` before its next message, once (X114): a chat
+    /// with no session hears of the artifacts it refers to by itself.
+    pub fn tell_chat(&self, id: TerminalId, line: &str) -> Result<()> {
+        let chat = self.get(id)?;
+        let mut inner = chat.inner.lock().unwrap();
+        self.tell(&chat, &mut inner, line);
+        Ok(())
     }
 
     /// Adds `line` to what the chat is told before its next message, once.
@@ -2328,12 +2351,47 @@ async fn probe(env: &BTreeMap<String, String>, cwd: &Path, request: serde_json::
 
 
 /// A chat's mode, folders and settings from `launch` (X127, X142).
-fn take_launch(inner: &mut Inner, launch: crate::design::agent::Launch) {
+fn take_launch(inner: &mut Inner, launch: crate::design::agent::Launch) -> Result<()> {
     inner.cfg.mode = Some(launch.mode.clone());
     inner.state.mode = Some(launch.mode);
     inner.cfg.add_dirs = launch.add_dirs.clone();
     inner.state.add_dirs = launch.add_dirs;
     inner.cfg.settings = Some(launch.settings);
+    // The rules know nothing of the artifacts the chat refers to (X114).
+    for dir in inner.cfg.refer_dirs.clone() {
+        give_read_only(inner, &dir)?;
+    }
+    Ok(())
+}
+
+/// Gives a chat's Claude folder `real`, a real path, to read but never
+/// change (X114): `--add-dir`, and settings denying Edit and Write in it.
+/// The settings come first, so the folder is never given without them.
+fn give_read_only(inner: &mut Inner, real: &str) -> Result<()> {
+    let mut settings: serde_json::Value = inner.cfg.settings.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let deny = settings
+        .as_object_mut()
+        .context("chat settings are not an object")?
+        .entry("permissions")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .context("chat permissions are not an object")?
+        .entry("deny")
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .context("chat deny rules are not a list")?;
+    for rule in [format!("Edit(/{real}/**)"), format!("Write(/{real}/**)")] {
+        if !deny.iter().any(|r| r.as_str() == Some(&rule)) {
+            deny.push(rule.into());
+        }
+    }
+    inner.cfg.settings = Some(settings.to_string());
+    for dirs in [&mut inner.cfg.add_dirs, &mut inner.state.add_dirs] {
+        if !dirs.iter().any(|d| d == real) {
+            dirs.push(real.to_string());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2388,6 +2446,10 @@ while IFS= read -r line; do
       trap '' TERM; stubborn=1
       echo '{"type":"result","subtype":"success","is_error":false,"usage":{}}' ;;
     *'crash now'*) exit 3 ;;
+    *'sign me out'*)
+      # Claude Code's answer when its login has expired (captured, 2.1.296).
+      echo '{"type":"assistant","message":{"id":"cbeac51b-6451-489c-a86a-c94885f14004","model":"<synthetic>","role":"assistant","stop_reason":"stop_sequence","type":"message","content":[{"type":"text","text":"Not logged in · Please run /login"}]},"parent_tool_use_id":null,"session_id":"sess-1","error":"authentication_failed","is_api_error_message":true}'
+      echo '{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","stop_reason":"stop_sequence","terminal_reason":"api_error","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0}}' ;;
     *'write a long reply and exit'*)
       # A reply that takes a while to read, all written before the agent
       # exits: a long text, then many changes of mode, each saved with it.
@@ -3051,6 +3113,40 @@ done
         let r = real.display();
         assert!(start.contains(&format!(r#""deny":["Edit(/{r}/**)","Write(/{r}/**)"]"#)), "{start}");
         assert_eq!(start.matches("--add-dir").count(), 1, "{start}");
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_teammates_chat_keeps_the_folder_it_refers_to_when_it_starts_by_its_rules_again() {
+        let (dir, _terms, chats) = setup().await;
+        let cwd = dir.path().display().to_string();
+        let launch = move || crate::design::agent::Launch {
+            cwd: cwd.clone(),
+            add_dirs: Vec::new(),
+            settings: r#"{"permissions":{"deny":["WebFetch"]}}"#.into(),
+            title: "Mira".into(),
+            mode: "manual".into(),
+            prompt: String::new(),
+        };
+        let rules = launch.clone();
+        chats.set_policy(Box::new(move |_| Some(Ok(rules()))));
+        let refs = dir.path().join("refs/chat-1");
+        std::fs::create_dir_all(&refs).unwrap();
+        let r = std::fs::canonicalize(&refs).unwrap().display().to_string();
+        let info = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap();
+        wait_for(&chats, info.id, |s| s.agent_session.is_some()).await;
+
+        chats.refer_dir(info.id, &refs.display().to_string()).unwrap();
+        for text in ["hi", "again"] {
+            let _ = std::fs::remove_file(dir.path().join("claude-user"));
+            chats.send(info.id, text, &[]).unwrap();
+            wait_for(&chats, info.id, |s| s.status == "done" && s.items.iter().any(|i| i.kind == "user" && i.text == text)).await;
+            let start = last_start(dir.path());
+            assert_eq!(start.matches(&format!("--add-dir {r}")).count(), 1, "{start}");
+            assert!(start.contains(&format!(r#""deny":["WebFetch","Edit(/{r}/**)","Write(/{r}/**)"]"#)), "{start}");
+            // The teammate's profile changed: its next message starts it anew.
+            chats.relaunch(info.id, launch()).unwrap();
+        }
         chats.shutdown().await;
     }
 
@@ -4122,6 +4218,45 @@ done
         let starts = starts(dir.path());
         assert_eq!(starts.len(), 2, "{starts:?}");
         assert!(starts[1].contains("--resume sess-1"), "{}", starts[1]);
+    }
+
+    /// X33: an agent whose login failed stops, so the next message starts
+    /// a new one that reads the profile's login as it is then: signing in
+    /// in between is all it takes to go on.
+    #[tokio::test]
+    async fn an_agent_whose_login_failed_stops_and_the_next_message_starts_a_new_one() {
+        let (dir, terms, chats) = setup().await;
+        let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, id, |s| s.agent_session.is_some()).await;
+        chats.send(id, "sign me out", &[]).unwrap();
+        let st = wait_for(&chats, id, |s| s.status == "error").await;
+        let last = st.items.last().map(|i| (i.text.as_str(), i.cause.as_deref()));
+        assert_eq!(last, Some(("Not logged in · Please run /login", Some("authentication_failed"))));
+        let agent = agent_pid(&terms, id);
+        assert!(gone_within(agent, 8).await, "the agent whose login failed still runs");
+        chats.send(id, "continue", &[]).unwrap();
+        let st = wait_for(&chats, id, |s| s.status == "done").await;
+        assert_eq!(st.items.last().map(|i| i.text.as_str()), Some("hello"));
+        let starts = starts(dir.path());
+        assert_eq!(starts.len(), 2, "{starts:?}");
+        assert!(starts[1].contains("--resume sess-1"), "{}", starts[1]);
+    }
+
+    /// X33: only the agent whose login failed stops. One started after it
+    /// for another reason, such as the MCP list (X143), runs on.
+    #[tokio::test]
+    async fn an_agent_started_after_a_failed_login_is_not_stopped() {
+        let (dir, terms, chats) = setup().await;
+        let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, id, |s| s.agent_session.is_some()).await;
+        chats.send(id, "sign me out", &[]).unwrap();
+        wait_for(&chats, id, |s| s.status == "error").await;
+        assert!(gone_within(agent_pid(&terms, id), 8).await, "the agent whose login failed still runs");
+        chats.mcp(id, "refresh", None).unwrap();
+        let agent = agent_pid(&terms, id);
+        tokio::time::sleep(Duration::from_millis(4500)).await;
+        assert!(nix::sys::signal::kill(agent, None).is_ok(), "the agent started for the MCP list was stopped");
+        assert_eq!(starts(dir.path()).len(), 2);
     }
 
     /// Asks a new chat's agent `ask` and waits until `ready`; then lets

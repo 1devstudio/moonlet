@@ -1038,6 +1038,11 @@ const PHONE_APP_SENDS: &[&str] = &[
     "team.board_answer", "team.memory", "team.memory_read", "team.memory_restore",
     "team.memory_write", "team.memory_search", "team.let_go", "team.take_over", "team.queue_cancel",
     "team.wiki", "team.wiki_read", "team.wiki_search",
+    // X147: channels.
+    "channel.list", "channel.read", "channel.pinned", "channel.create", "channel.update",
+    "channel.post", "channel.answer", "channel.decide", "channel.mark_read", "channel.attachment",
+    "channel.upload_begin", "channel.upload_part", "channel.upload_finish", "channel.stop",
+    "channel.resume", "channel.summary", "channel.close", "channel.reopen", "channel.digest",
 ];
 
 #[tokio::test]
@@ -1067,6 +1072,8 @@ async fn a_phone_reaches_only_what_the_phone_app_sends() {
         (103, "session.move", json!({ "session": "s", "to": "w" })),
         (104, "worker.settings.set", json!({ "worker": "w", "heavy": true })),
         (105, "phone.added_later", json!({})),
+        // A teammate's own words in a channel are its chat's, never a phone's.
+        (106, "channel.teammate_post", json!({ "terminal": 1, "token": "t", "text": "hi" })),
     ] {
         let Message::Response { error: Some(e), .. } = call_with(&mut phone, id, method, params).await else {
             panic!("{method} worked from a phone")
@@ -1469,6 +1476,69 @@ async fn phones_do_not_hear_design_changes() {
             assert_ne!(name, "design.changed", "a phone heard a design change");
         }
     }
+}
+
+/// X147: a phone starts a channel, posts and hears its posts as the Mac's app
+/// does, and renames it; its projects are the Mac's app's to choose. A
+/// paired Mac still hears nothing of them.
+#[tokio::test]
+async fn a_phone_takes_part_in_channels_but_does_not_move_them() {
+    let mac = Mac::start(None).await;
+    let addr = mac.allow_phones().await;
+    let token = mac.pair(&addr).await;
+    let (mut phone, _) = auth(&addr, json!({ "token": token })).await;
+    hello(&mut phone, "moonlet-mobile").await;
+    let mut app = mac.app().await;
+    let desk: MobilePairing = app.request("mobile.pair_start", json!({ "kind": "desktop" })).await.unwrap();
+    let (mut desktop, paired) = auth(&addr, json!({ "pair": desk.code, "device": "Studio", "kind": "desktop" })).await;
+    assert!(matches!(paired, Some(Message::Authed { .. })), "{paired:?}");
+    hello(&mut desktop, "moonlet-app").await;
+
+    let repo = mac.home.path().join("jaunt");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [vec!["init", "-q", "-b", "main"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]] {
+        assert!(std::process::Command::new("git").args(&args).current_dir(&repo).status().unwrap().success());
+    }
+    let ws: Vec<Value> = app.request("workspace.list", json!({})).await.unwrap();
+    let project: Value = app.request("project.add", json!({ "path": repo })).await.unwrap();
+
+    let create = json!({ "workspace": ws[0]["id"], "name": "Board search", "projects": [project["id"]] });
+    let Message::Response { result: Some(channel), .. } = call_with(&mut phone, 1, "channel.create", create).await else { panic!("a phone started no channel") };
+    let id = channel["id"].clone();
+    // Heard as it happens, whoever posts.
+    let _: Value = app.request("channel.post", json!({ "id": id, "text": "From the Mac" })).await.unwrap();
+    assert_eq!(phone_event(&mut phone, "channel.post").await["post"]["text"], json!("From the Mac"));
+    let Message::Response { result: Some(_), .. } = call_with(&mut phone, 2, "channel.post", json!({ "id": id, "text": "From the phone" })).await else { panic!("a phone posted nothing") };
+
+    let update = json!({ "id": id, "name": "Task search", "goal": "Find any task.", "projects": [], "task": "SAN-9" });
+    let Message::Response { result: Some(_), .. } = call_with(&mut phone, 3, "channel.update", update).await else { panic!("a phone renamed no channel") };
+    let rows: Value = app.request("channel.list", json!({})).await.unwrap();
+    assert_eq!((rows[0]["name"].clone(), rows[0]["goal"].clone()), (json!("Task search"), json!("Find any task.")));
+    assert_eq!((rows[0]["projects"].clone(), rows[0].get("task").cloned().unwrap_or(Value::Null)), (json!([project["id"]]), Value::Null));
+
+    // Nor does it reach them: it would post and approve as the user.
+    for (n, method, params) in [
+        (10, "channel.list", json!({})),
+        (11, "channel.read", json!({ "id": id })),
+        (12, "channel.post", json!({ "id": id, "text": "From the other Mac" })),
+        (13, "channel.close", json!({ "id": id, "summary": "Done." })),
+    ] {
+        let Message::Response { error: Some(e), .. } = call_with(&mut desktop, n, method, params).await else { panic!("a paired Mac reached {method}") };
+        assert_eq!((e.code.as_str(), e.message.as_str()), ("forbidden", "channels are for this Mac's app and your phones"), "{method}");
+    }
+
+    // The paired Mac hears what else happens, and none of this, within the
+    // next few seconds.
+    let _: Value = app.request("workspace.create", json!({ "name": "Studio", "color": "clay" })).await.unwrap();
+    let mut heard = Vec::new();
+    let until = tokio::time::Instant::now() + Duration::from_secs(2);
+    while let Ok(Some(m)) = tokio::time::timeout_at(until, next_json(&mut desktop)).await {
+        if let Message::Event { name, .. } = &m {
+            assert!(!name.starts_with("channel."), "a paired Mac heard {name}");
+            heard.push(name.clone());
+        }
+    }
+    assert!(!heard.is_empty(), "the paired Mac heard nothing at all");
 }
 
 /// Designs stay on the Mac (X65): a paired phone does not hear `design.open`,

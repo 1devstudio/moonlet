@@ -1,7 +1,7 @@
 // Search the board (X93): Find a task in the board header lists the tasks
 // that match, on the shown board and off it, without filtering the board.
 
-import type { BoardConfig, Category } from "./boards";
+import { type BoardConfig, type Category, statusLabel } from "./boards";
 import type { ColumnView } from "./boardColumns";
 import type { AgentState } from "./protocol";
 import { type Column, type Task, type TrackerKind, taskId, trackerName, trackerOf } from "./tasks";
@@ -106,7 +106,7 @@ export function searchBoard(query: string, views: ColumnView[], others: OtherBoa
       const key = hit(c.task.key, q);
       const title = hit(c.task.title, q);
       const via = key.mid || title.mid ? null : viaSession(c.rows.map((r) => r.session), q);
-      if (key.mid || title.mid || via) on.push({ id: taskId(c.task), key, title, column: v.name, category: v.category, via, sessions: c.rows.map((r) => r.session.state) });
+      if (key.mid || title.mid || via) on.push({ id: taskId(c.task), key, title, column: statusLabel(v.name), category: v.category, via, sessions: c.rows.map((r) => r.session.state) });
     }
   }
   // Every task listed so far, and the shown board's, which is never off it.
@@ -122,14 +122,14 @@ export function searchBoard(query: string, views: ColumnView[], others: OtherBoa
     seen.add(id);
     const place = elsewhere.get(id);
     const glyph: Column = task.column === "open" ? "todo" : task.column;
-    const state = stateOf(task);
+    const state = statusLabel(stateOf(task));
     off.push({
       id,
       task,
       key: hit(task.key, q),
       title: hit(task.title, q),
-      where: place ? `${place.label} · ${place.column}` : [trackerName(task.connection), ...(trackerOf(task.connection) === "linear" ? [task.cycle ? `Cycle ${task.cycle}` : "no cycle"] : []), state].join(" · "),
-      state: place ? place.column : state,
+      where: place ? `${place.label} · ${statusLabel(place.column)}` : [trackerName(task.connection), ...(trackerOf(task.connection) === "linear" ? [task.cycle ? `Cycle ${task.cycle}` : "no cycle"] : []), state].join(" · "),
+      state: place ? statusLabel(place.column) : state,
       glyph,
       backlog: /^backlog$/i.test(state),
       board: place?.board ? { id: place.board.id, label: place.board.label } : null,
@@ -198,7 +198,7 @@ export function previewOf(row: OffRow, shown: string): Preview {
     return { why: `This task is on ${label}. Switching shows it there with its columns.`, action: { kind: "switch", board: id, label: `Switch to ${label}` } };
   }
   if (row.leftOut) return { why: `This task is on ${shown}, but the header’s filters leave it out.`, action: null };
-  if (finished(row)) return { why: `This task is ${stateOf(row.task)} in ${tracker}, so the board doesn’t show it.`, action: { kind: "reopen", label: `Reopen in ${tracker}` } };
+  if (finished(row)) return { why: `This task is ${statusLabel(stateOf(row.task))} in ${tracker}, so the board doesn’t show it.`, action: { kind: "reopen", label: `Reopen in ${tracker}` } };
   return { why: `This task is in ${tracker} but not on ${shown}, so the board can’t show it. You can still start a session from here.`, action: null };
 }
 

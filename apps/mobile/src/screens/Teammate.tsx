@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ChevronLeft, CircleAlert, Pause, Play } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type MemoryHit, type MemoryOverview, type Routine, type Teammate } from "@desktop/lib/protocol";
+import { createdCards } from "@desktop/lib/channels";
 import { type RoutineForm, approvalLine, SESSION_LIMITS, SPEND_LIMITS, chatToStart, dollars, emptyRoutine, limitCard, limitPicks, routineForm, routineOf, routineSwitched, routineWhen, stopTargets, teammateNotice, teammateWork, queueHint, withRoutine, withoutRoutine } from "@desktop/lib/team";
 import { MEMORY_LIMIT, type Editor, afterSave, baseOfSave, bringBackMine, changedLine, charCount, dayOf, editable, editorOf, fileNote, fits, mayEdit, memoryRows, nightDiff, type MainLabel, onDisk, relabelled, saveErrorUnder, savedAs, takeNewVersion, takesClickOn, type FileRead, type MemoryRow } from "@desktop/lib/teamMemory";
 import { memoryKey, memorySaving, useFileWatch, useKeptPlace } from "@desktop/lib/memoryWatch";
@@ -13,6 +14,7 @@ import { colorHex } from "@desktop/lib/workspaces";
 import { showScreen, useApp, useShownWorkspace } from "../lib/app";
 import { phoneBoards } from "../lib/board";
 import { errorText, useBusy } from "../lib/busy";
+import { useChannelData } from "../lib/channelData";
 import { useNow } from "../lib/now";
 import { answerBoardAsk, asksOf, boardAsksOf, cancelQueued, letGo, memoryFile, memoryOf, restoreMemory, saveMemory, searchMemory, startChat, takeOver, teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { TEAMMATE_TABS, type TeammateTab, teammateLine, waited } from "../lib/teamView";
@@ -73,6 +75,9 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
   }, [host, t.id, start]);
   const limit = limitCard(t);
   const notice = teammateNotice(t);
+  const channels = useChannelData((s) => s.rows[host]);
+  const team = useTeamData((s) => teamOf(s, host));
+  const projects = useApp((s) => s.data[host]?.projects);
   return (
     <div className="flex h-full flex-col">
       {asks.map((a) => (
@@ -102,6 +107,15 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
           </Btn>
         </div>
       )}
+      {createdCards(channels ?? [], t.id, team, projects ?? [], now).map((c) => (
+        <div key={c.id} role="group" aria-label={c.title} className="mx-3 mb-2 flex flex-none items-center gap-3 rounded-[12px] border border-border-strong bg-panel p-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-[14.5px] font-semibold">{c.title}</span>
+            <span className="text-[13px] text-muted">{[c.projects, c.teammates].filter(Boolean).join(" · ")}</span>
+          </div>
+          <Btn onClick={() => showScreen({ kind: "channel", host, id: c.id })}>Open</Btn>
+        </div>
+      ))}
       {error && <p className="m-0 flex-none px-4 pb-2 text-[12.5px] text-error">{error}</p>}
       <div className="min-h-0 flex-1">
         {terminal && t.chat != null ? (

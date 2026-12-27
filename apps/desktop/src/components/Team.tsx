@@ -1,6 +1,8 @@
 // Teammates (X127): the sidebar's Team section, a teammate's page with its
 // chat, the Hire dialog, and the line saying who started a session.
-import { ChevronDown, ChevronRight, CircleDollarSign, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
+import { createdCards } from "../lib/channels";
+import { channelsOf, openChannel, useChannels } from "../lib/channelStore";
+import { ChevronDown, ChevronRight, CircleDollarSign, Hash, MessageCircleQuestion, MoreHorizontal, Pause, Plus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { chatKey, useChat } from "../lib/chat";
 import { cx } from "../lib/cx";
@@ -148,7 +150,7 @@ function TeammateChat({ host, t }: { host: string; t: Teammate }) {
     setError(null);
     startChat(host, t.id).catch((e) => setError(errorMessage(e)));
   }, [host, t.id, waits, tries]);
-  if (t.chat != null && known) return <AgentView host={host} id={t.chat} wsId="" focused visible />;
+  if (t.chat != null && known) return <AgentView host={host} id={t.chat} wsId="" profileWsId={t.workspace} focused visible />;
   if (error) {
     return (
       <Empty title={`${t.name}'s chat did not start`}>
@@ -403,10 +405,30 @@ function TeammateCards({ host, t, onLimits }: { host: string; t: Teammate; onLim
   useEffect(() => {
     if (!t.at_limit) setHidden(false);
   }, [t.at_limit]);
-  if (mine.length === 0 && changes.length === 0 && !limit && !notice) return null;
+  const rows = useChannels((s) => channelsOf(s, host));
+  const team = useTeam((s) => teamOf(s, host));
+  const projects = useStore((s) => s.projects[host]);
+  const created = createdCards(rows, t.id, team, projects ?? [], Date.now());
+  if (mine.length === 0 && changes.length === 0 && created.length === 0 && !limit && !notice) return null;
   return (
     // At most 30% of the window, however many wait: they scroll.
     <div className="flex max-h-[30vh] shrink-0 flex-col gap-2 overflow-y-auto border-t border-border p-3">
+      {created.map((c) => (
+        <div key={c.id} role="group" aria-label={c.title} className="flex shrink-0 items-center gap-3 rounded-xl border border-border bg-panel px-3 py-2.5">
+          <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-raised text-muted">
+            <Hash size={15} />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate ui-text-13 font-medium text-fg">{c.title}</span>
+            <span className="truncate ui-text-12 text-muted" title={c.goal}>
+              {[c.projects, c.teammates, c.goal].filter(Boolean).join(" · ")}
+            </span>
+          </div>
+          <Button size="sm" variant="primary" onClick={() => void openChannel(host, c.id)}>
+            Open
+          </Button>
+        </div>
+      ))}
       {changes.map((a) => (
         <ProfileAskCard key={a.id} host={host} ask={a} />
       ))}

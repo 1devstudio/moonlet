@@ -425,6 +425,7 @@ fn run_daemon(
         daemon.follow_prs();
         // Teammates' spending and scheduled routines (X132).
         daemon.follow_team();
+        daemon.sessions.watch_channel_asks();
         // Design systems and designs on every member of the account (X71).
         daemon.keep_design_copies();
         // Each workspace's wiki between the Macs (X142 8).

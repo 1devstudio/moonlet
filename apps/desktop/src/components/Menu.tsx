@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import { Check, ChevronRight } from "lucide-react";
 import { firstActive, menuKey, sameItem } from "../lib/menuNav";
-import { menuTop, submenuLeft } from "../lib/menuPlace";
+import { menuSide, menuTop, submenuLeft } from "../lib/menuPlace";
 import { cx } from "./ui";
 
 export type MenuItem =
@@ -18,6 +18,8 @@ export type MenuItem =
       aside?: ReactNode;
       /** Why it can't be picked now: shown greyed, the reason as its tooltip. */
       disabled?: string;
+      /** A pick leaves the menu open, for a list several are picked from. */
+      keepOpen?: boolean;
       onSelect: () => void;
     }
   | { kind: "submenu"; label: string; icon?: ReactNode; items: MenuItem[]; disabled?: string }
@@ -85,7 +87,7 @@ export function MenuItems({
             title={it.disabled}
             className={cx("flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-left ui-text-14", it.disabled ? "opacity-50" : onActive ? active === i + offset && "bg-hover" : "hover:bg-hover", it.danger && "text-error")}
             onClick={() => {
-              onClose();
+              if (!it.keepOpen) onClose();
               it.onSelect();
             }}
           >
@@ -146,6 +148,7 @@ export function Menu({
   width = 230,
   search,
   footer = [],
+  note,
 }: {
   trigger: (open: () => void) => ReactNode;
   items: MenuItem[];
@@ -153,14 +156,19 @@ export function Menu({
   side?: "bottom" | "top";
   width?: number;
   /** A search box above the items; the caller filters `items` by `query`. */
-  search?: { placeholder: string; query: string; onQuery: (q: string) => void };
+  search?: { placeholder: string; query: string; onQuery: (q: string) => void; /** No item is active until something is typed. */ idle?: boolean };
   /** Items below the list, outside its scrolling: the board switcher's New board and Manage. */
   footer?: MenuItem[];
+  /** A line of explanation at the menu's bottom. */
+  note?: string;
 }) {
   const [rect, setRect] = useState<DOMRect | null>(null);
+  // The menu's height as it opened, before any cap: a search that shortens the list never moves it to the other side.
+  const [height, setHeight] = useState(0);
   const anchor = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const open = rect !== null;
+  useLayoutEffect(() => setHeight(rect ? (panel.current?.offsetHeight ?? 0) : 0), [rect]);
   // ↑ and ↓ move through the items, the footer's too, ↵ picks one (X50
   // board switcher); the mouse moves the same highlight. A searchable menu
   // starts on its checked item, and on the first match as the search changes.
@@ -183,7 +191,7 @@ export function Menu({
     const opening = open && !wasOpen.current;
     wasOpen.current = open;
     if (!open || !search) return activate(null);
-    activate(firstActive(all, opening ? "open" : "search"));
+    activate(firstActive(all, search.idle && !search.query ? "idle" : opening ? "open" : "search"));
   }, [open, query]);
   // Items that change while the menu is open keep the active one where it went.
   const now = open ? sameItem(all, active, activeLabel.current) : null;
@@ -208,8 +216,9 @@ export function Menu({
         e.stopPropagation();
         if ("move" in act) return activate(act.move);
         const picked = itemsRef.current[act.pick];
-        setRect(null);
-        if (picked.kind === undefined || picked.kind === "item") picked.onSelect();
+        const item = picked.kind === undefined || picked.kind === "item" ? picked : null;
+        if (!item?.keepOpen) setRect(null);
+        item?.onSelect();
         return;
       }
       // A single-character hint doubles as the item's shortcut while the menu is open.
@@ -242,15 +251,15 @@ export function Menu({
   const style: React.CSSProperties = { width, position: "fixed" };
   if (rect) {
     style.left = align === "right" ? Math.max(8, rect.right - width) : Math.min(rect.left, window.innerWidth - width - 8);
-    if (side === "top") style.bottom = window.innerHeight - rect.top + 4;
-    else style.top = rect.bottom + 4;
+    const { maxHeight, ...at } = menuSide(rect, height, window.innerHeight, side);
+    Object.assign(style, at, height ? { maxHeight } : {});
   }
   return (
     <div ref={anchor} className="no-drag relative">
       {trigger(toggle)}
       {rect &&
         createPortal(
-          <div ref={panel} data-menu-panel style={style} className="z-[60] rounded-xl border border-border-strong bg-[#232323] p-1 shadow-2xl">
+          <div ref={panel} data-menu-panel style={style} className="z-[60] flex flex-col rounded-xl border border-border-strong bg-[#232323] p-1 shadow-2xl">
             {search && (
               <input
                 autoFocus
@@ -258,18 +267,19 @@ export function Menu({
                 value={search.query}
                 onChange={(e) => search.onQuery(e.target.value)}
                 placeholder={search.placeholder}
-                className="mb-1 w-full rounded-md bg-panel-2 px-2.5 py-1.5 ui-text-13 outline-none placeholder:text-faint"
+                className="mb-1 w-full shrink-0 rounded-md bg-panel-2 px-2.5 py-1.5 ui-text-13 outline-none placeholder:text-faint"
               />
             )}
-            {/* A long list (a design's pages) scrolls: the window less room for the trigger above it. */}
-            <div className={cx("overflow-y-auto", search ? "max-h-[320px]" : "max-h-[calc(100vh-96px)]")}>
+            {/* A long list (a design's pages) scrolls, in the room the search, footer and note leave it. */}
+            <div className={cx("min-h-0 overflow-y-auto", search && "max-h-[320px]")}>
               <MenuItems items={items} active={now} onActive={activate} onClose={() => setRect(null)} />
             </div>
             {footer.length > 0 && (
-              <div className="mt-1 border-t border-border pt-1">
+              <div className="mt-1 shrink-0 border-t border-border pt-1">
                 <MenuItems items={footer} offset={items.length} active={now} onActive={activate} onClose={() => setRect(null)} />
               </div>
             )}
+            {note && <p className="mt-1 shrink-0 border-t border-border px-2.5 py-1.5 ui-text-11.5 text-muted">{note}</p>}
           </div>,
           document.body,
         )}

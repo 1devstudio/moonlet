@@ -1,9 +1,8 @@
 import { sendOrBring } from "../lib/followStore";
-import { addChip, attachChips, chipsOf, useArtifacts } from "../lib/artifactStore";
+import { addChip, attachChips, chipsOf, referrerOf, useArtifacts } from "../lib/artifactStore";
 import { planArtifactId, sentArtifacts, withArtifactLines } from "../lib/artifacts";
-import { ArtifactChipRow, AtMenu, SentArtifactsView, currentArtifactRows, loadArtifacts } from "./ArtifactChips";
-import { atKey, atRows, atSections, nextAtTab, withoutToken, type AtRow, type AtTab } from "../lib/atPicker";
-import { useDesign } from "../lib/designStore";
+import { ArtifactChipRow, AtMenu, SentArtifactsView, useAtArtifacts } from "./ArtifactChips";
+import { atKey, atRows, atSections, nextAtTab, withFile, withoutToken, type AtRow, type AtTab } from "../lib/atPicker";
 import type { ArtifactRow } from "../lib/artifacts";
 import { autoFixMessage } from "../lib/autoFix";
 import { Fragment, type ReactNode, type Ref, createContext, memo, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -107,6 +106,8 @@ import { signInFor } from "../lib/profiles";
 import { addTab, tabOf } from "../lib/layout";
 import { type PlanView, planCardBelow, planLabels, planOnScreen, planView } from "../lib/plan";
 import { usePlanChat } from "../lib/usePlanChat";
+import { askText } from "../lib/askText";
+import { markMentions } from "../lib/channelFeed";
 import { AGENT_STATE, type AgentNote, type AgentRow, agentCount, agentMs, agentNotes, agentRows, askerName, clock, hasRunningAgents, launchedRows, notesByBlock } from "../lib/subagents";
 import { uiScale } from "../lib/uiScale";
 import { useNow } from "../lib/useNow";
@@ -135,6 +136,9 @@ export function rel(text: string, cwd: string): string {
 /** Where a file link in a message opens (X30): the main window's editor tabs, under the agent's worktree. */
 export const FileLinks = createContext<{ host: string; wsId: string; cwd: string; exists: (path: string) => boolean } | null>(null);
 
+/** The workspace whose Claude profile the chat's agent signs in with (X33), for an error's Sign in…. */
+const ProfileWorkspace = createContext<{ host: string; wsId: string } | null>(null);
+
 /**
  * Whether a project-relative path is a file in `root` (X30), from the
  * daemon's list of non-ignored files. Nothing exists until the list loads;
@@ -157,9 +161,12 @@ export function useProjectFiles(host: string, root: string, reloadWhen: unknown)
 }
 
 /** Chat Markdown, rendered as its `kind` says (`renderChatMarkdownAs`); a task, user message or brief also gets its own size and colours (`.task-md`, `.user-md`, `.brief-md`). */
-export const Markdown = memo(function Markdown({ text, kind = "chat" }: { text: string; kind?: ChatMarkdownKind }) {
+export const Markdown = memo(function Markdown({ text, kind = "chat", mentions }: { text: string; kind?: ChatMarkdownKind; /** Names to mark where the text @mentions them (X146); the same array every render. */ mentions?: readonly string[] }) {
   const files = useContext(FileLinks);
-  const html = useMemo(() => renderChatMarkdownAs(text, kind, files?.exists), [text, kind, files?.exists]);
+  const html = useMemo(() => {
+    const clean = renderChatMarkdownAs(text, kind, files?.exists);
+    return mentions ? markMentions(clean, mentions) : clean;
+  }, [text, kind, files?.exists, mentions]);
   const [link, setLink] = useState<{ url: string; rect: DOMRect } | null>(null);
   const hideTimer = useRef<number>(undefined);
   const keep = () => window.clearTimeout(hideTimer.current);
@@ -492,7 +499,7 @@ function TurnFooter({ turn, text }: { turn: TurnTime; text: string }) {
 
 /** An agent's error. A failed login offers Sign in… for the workspace's Claude profile (X33). */
 function ErrorItem({ item }: { item: ChatItem }) {
-  const where = useContext(FileLinks);
+  const where = useContext(ProfileWorkspace);
   const host = where?.host ?? "";
   const ws = useStore((s) => s.workspaces[host]?.find((w) => w.id === where?.wsId));
   const profiles = useStore((s) => s.profiles[host]);
@@ -551,8 +558,8 @@ export const ChatItemView = memo(function Item({ item, cwd }: { item: ChatItem; 
 /** An AskUserQuestion with questions we can render; anything else gets the plain card. */
 const isQuestion = (ask: PermissionAsk) => ask.tool === "AskUserQuestion" && askQuestions(ask.input).length > 0;
 
-/** `agent` names the subagent that asks (X42), on a line of its own. */
-export function PermissionCard({ ask, cwd, agent, onAnswer }: { ask: PermissionAsk; cwd: string; agent?: string | null; onAnswer: (decision: "allow" | "always" | "deny") => void }) {
+/** `agent` names the subagent that asks (X42), on a line of its own. In a channel (`approval`) it is approved or rejected, never always allowed. */
+export function PermissionCard({ ask, cwd, agent, approval, onAnswer }: { ask: PermissionAsk; cwd: string; agent?: string | null; approval?: boolean; onAnswer: (decision: "allow" | "always" | "deny") => void }) {
   const Icon = toolIcon(ask.tool);
   const detail = ask.diff || ["Bash", "Write", "Edit", "MultiEdit", "Read"].includes(ask.tool) ? null : JSON.stringify(ask.input, null, 2);
   return (
@@ -570,7 +577,7 @@ export function PermissionCard({ ask, cwd, agent, onAnswer }: { ask: PermissionA
       </div>
       <div className="mb-2 flex min-w-0 items-start gap-2 rounded-md bg-[#141414] px-2.5 py-2">
         <Icon size={14} className="mt-[2px] shrink-0 text-muted" />
-        <code className="selectable min-w-0 whitespace-pre-wrap break-all font-mono ui-text-12.5 text-fg">{rel(ask.summary, cwd) || ask.tool}</code>
+        <code className="selectable min-w-0 whitespace-pre-wrap break-all font-mono ui-text-12.5 text-fg">{rel(askText(ask), cwd) || ask.tool}</code>
       </div>
       {ask.diff && (
         <div className="mb-2">
@@ -581,11 +588,11 @@ export function PermissionCard({ ask, cwd, agent, onAnswer }: { ask: PermissionA
       {ask.reason && !ask.summary.endsWith(ask.reason) && <div className="mb-2 ui-text-12.5 text-muted">{ask.reason}</div>}
       <div className="flex gap-1.5">
         <Button variant="primary" onClick={() => onAnswer("allow")}>
-          Allow
+          {approval ? "Approve" : "Allow"}
         </Button>
-        {ask.can_always && <Button onClick={() => onAnswer("always")}>Always allow</Button>}
+        {ask.can_always && !approval && <Button onClick={() => onAnswer("always")}>Always allow</Button>}
         <Button variant="ghost" className="ml-auto" onClick={() => onAnswer("deny")}>
-          Deny
+          {approval ? "Reject" : "Deny"}
         </Button>
       </div>
     </div>
@@ -1071,20 +1078,16 @@ function ChatEditor({
   // The @ picker's plans and designs, listed afresh as an @ starts (X114).
   const [atTab, setAtTab] = useState<AtTab>("all");
   const atOn = !!onPickArtifact && token?.kind === "@" && dismissed !== token.start;
-  const plansNow = useArtifacts((s) => (atOn ? s.plans : null));
-  const designsNow = useDesign((s) => (atOn ? s.designs : null));
-  const sessionDesignsNow = useDesign((s) => (atOn ? s.sessionDesigns : null));
+  const atArtifacts = useAtArtifacts(atOn);
   useEffect(() => {
-    if (atOn) loadArtifacts();
-    else setAtTab("all");
+    if (!atOn) setAtTab("all");
   }, [atOn]);
   const at = useMemo(() => {
     if (!atOn || !token) return null;
-    const input = { files: files ?? [], artifacts: currentArtifactRows() };
+    const input = { files: files ?? [], artifacts: atArtifacts };
     const { sections, totals } = atSections(input, token.query, atTab);
     return { sections, rows: atRows(sections), totals };
-    // plansNow, designsNow: a listing that lands shows at once.
-  }, [atOn, token?.query, files, atTab, plansNow, designsNow, sessionDesignsNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [atOn, token?.query, files, atTab, atArtifacts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const menu = useMemo((): { rows: SlashRow[]; footer: string | null } => {
     if (!token || dismissed === token.start) return { rows: [], footer: null };
@@ -1125,7 +1128,10 @@ function ChatEditor({
   // A file goes in as @path; a plan or design leaves the text and goes as a chip (X114).
   const pickAt = (row: AtRow) => {
     if (!token) return;
-    if (row.kind === "file") return accept("@" + row.value);
+    if (row.kind === "file") {
+      const put = withFile(text, caret, token, row.value);
+      return set(put.text, put.caret);
+    }
     const r = withoutToken(text, caret, token);
     set(r.text, r.caret);
     if (row.artifact) onPickArtifact?.(row.artifact);
@@ -1471,7 +1477,9 @@ async function openInTerminal(host: string, info: TerminalInfo, st: ChatState) {
  *  shown after a tool call's group, such as a session's "Design view
  *  opened" after its agent made a session design (X65); `designSlash`: in
  *  a session's chat, /moonlet-design's forms in the slash menu, with the
- *  design system it will use once known (X65). */
+ *  design system it will use once known (X65); `profileWsId`: the workspace
+ *  whose Claude profile the agent uses when it has no session, such as a
+ *  teammate's chat (X127), for Sign in… on a failed login (X33). */
 export function AgentView({
   host,
   id,
@@ -1484,6 +1492,7 @@ export function AgentView({
   sendText,
   toolNote,
   designSlash = null,
+  profileWsId,
 }: {
   host: string;
   id: number;
@@ -1496,6 +1505,7 @@ export function AgentView({
   sendText?: (text: string, images: ChatImage[]) => Promise<unknown>;
   toolNote?: (tool: ChatItem) => ReactNode | null;
   designSlash?: { footer: string | null } | null;
+  profileWsId?: string;
 }) {
   const info = useStore((s) => s.terminals[host]?.[id]);
   // A copy whose member is away is read only (X88).
@@ -1517,6 +1527,11 @@ export function AgentView({
   const working = turnRunning(st?.status);
   const exists = useProjectFiles(host, cwd, working);
   const fileLinks = useMemo(() => (wsId ? { host, wsId, cwd, exists } : null), [host, wsId, cwd, exists]);
+  const profileWs = wsId || profileWsId;
+  const profileWorkspace = useMemo(() => (profileWs ? { host, wsId: profileWs } : null), [host, profileWs]);
+  // Who the artifacts picked go to: the session, or a chat with none itself (X114).
+  const referrer = referrerOf(wsId, id);
+  const pickArtifact = (r: ArtifactRow) => addChip(host, referrer, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind });
   const now = useNow(working && visible);
   // Subagents (X42): their launch cards, notes and asks.
   const agentNow = useNow(visible && hasRunningAgents(st?.subagents));
@@ -1601,8 +1616,8 @@ export function AgentView({
       return;
     }
     // The artifacts picked go with it: each referred to, its line first (X114).
-    if (wsId && chipsOf(useArtifacts.getState(), host, wsId).length) {
-      void attachChips(host, wsId)
+    if (chipsOf(useArtifacts.getState(), host, referrer).length) {
+      void attachChips(host, referrer)
         .then((lines) => sendUser(withArtifactLines(text, lines), images))
         .catch(errorToast);
       return;
@@ -1835,99 +1850,102 @@ export function AgentView({
         }}
       >
         <FileLinks.Provider value={fileLinks}>
-          <div data-transcript className="flex flex-col gap-0.5 px-[28px] py-[24px]">
-            {lead}
-            {!st ? (
-              <div className="py-10 text-center ui-text-13 text-faint">Loading conversation…</div>
-            ) : chatIsNew(st) ? (
-              <NewChat host={host} sessionId={wsId} self={id} cwd={cwd} visible={visible} onMention={(m) => editor.current?.mention(m)} />
-            ) : (
-              [
-                ...(leftOut ? [<div key="left-out" className="self-center px-2 py-1 ui-text-12.5 text-faint">{leftOut}</div>] : []),
-                ...(earlier > 0
-                  ? [<ShowEarlier key="show-earlier" earlier={earlier} onClick={showEarlier} className="self-center px-2 py-1 ui-text-12.5" />]
-                  : placed.lead.map((n, i) => <AgentNoteView key={`lead-${i}`} note={n} />)),
-                ...renderedBlocks.map((b) => {
-                  const own = b.kind === "item" && b.item.kind === "user" ? (userView?.(b.item.text) ?? null) : null;
-                  // A message sent with artifacts shows them as chips before its text (X114).
-                  const sent = !own && b.kind === "item" && b.item.kind === "user" ? sentArtifacts(b.item.text) : null;
-                  const view =
-                    b.kind === "agents" ? (
-                      <LaunchedCard key={b.id} tools={b.tools} rows={agentRowsHere} />
-                    ) : b.kind === "tools" ? (
-                      <ToolGroup key={b.id} tools={b.tools} cwd={info?.cwd ?? ""} />
-                    ) : own ? (
-                      <Fragment key={b.item.id}>{own}</Fragment>
-                    ) : sent ? (
-                      <Fragment key={b.item.id}>
-                        <SentArtifactsView sent={sent} />
-                        {sent.rest.trim() && <ChatItemView item={{ ...itemShown(b.item, userText, b.item.id === firstUser), text: sent.rest }} cwd={info?.cwd ?? ""} />}
-                      </Fragment>
-                    ) : (
-                      <ChatItemView key={b.item.id} item={itemShown(b.item, userText, b.item.id === firstUser)} cwd={info?.cwd ?? ""} />
-                    );
-                  const ids = b.kind === "item" ? [b.item.id] : b.tools.map((t) => t.id);
-                  const hasPlan = plan?.itemId && ids.includes(plan.itemId);
-                  const after = (placed.after[b.kind === "item" ? b.item.id : b.id] ?? []).map((n, i) => <AgentNoteView key={`${b.kind === "item" ? b.item.id : b.id}-note-${i}`} note={n} />);
-                  const notes = b.kind === "item" || !toolNote ? [] : b.tools.flatMap((t) => {
-                    const note = toolNote(t);
-                    return note ? [<Fragment key={`${t.id}-tool-note`}>{note}</Fragment>] : [];
-                  });
-                  const divider = b.kind === "item" ? (dividers.get(b.item.id) ?? null) : null;
-                  // The command Send now would stop is ringed while it is pointed at (X49).
-                  const shown = divider ? (
-                    <InterruptedDivider key={ids[0]} line={divider} />
-                  ) : running && ids.includes(running.id) ? (
-                    <div key={`ring-${ids[0]}`} className={cx("rounded-lg border transition-colors", ring ? "border-[rgba(242,201,76,0.45)]" : "border-transparent")}>
-                      {view}
-                    </div>
-                  ) : (
-                    view
-                  );
-                  return [shown, ...notes, ...(hasPlan ? [planCard] : []), ...after];
-                }),
-              ]
-            )}
-            {/* A plan that waits shows here when its row is among the earlier blocks (X81). */}
-            {planCardBelow(plan, renderedIds) && planCard}
-            {queued.length > 0 && (
-              <QueuedArea
-                queued={queued}
-                running={running}
-                onSendNow={() => {
-                  stick.current = true;
-                  void call(M.chatSendNow, sendNowParams(queued));
-                }}
-                onAside={asideLast}
-                onRing={setRing}
-              />
-            )}
-            {aside && <AsideCard aside={aside} onRequeue={requeueAside} onClose={() => setAside(null)} />}
-            {st?.pending.map((ask) => {
-              if (planOf(ask)) return null;
-              return isQuestion(ask) ? (
-                <QuestionCard
-                  key={ask.id}
-                  ask={ask}
-                  onAnswer={(decision, answers) => {
-                    stick.current = true;
-                    void call(M.chatPermission, { ask: ask.id, decision, answers, message: answers ? undefined : "The user declined to answer the questions." });
-                  }}
-                />
+          <ProfileWorkspace.Provider value={profileWorkspace}>
+            <div data-transcript className="flex flex-col gap-0.5 px-[28px] py-[24px]">
+              {lead}
+              {!st ? (
+                <div className="py-10 text-center ui-text-13 text-faint">Loading conversation…</div>
+              ) : chatIsNew(st) ? (
+                <NewChat host={host} sessionId={wsId} self={id} cwd={cwd} visible={visible} onMention={(m) => editor.current?.mention(m)} />
               ) : (
-                <PermissionCard
-                  key={ask.id}
-                  ask={ask}
-                  cwd={info?.cwd ?? ""}
-                  agent={askerName(ask, st.subagents ?? [])}
-                  onAnswer={(decision) => {
+                [
+                  ...(leftOut ? [<div key="left-out" className="self-center px-2 py-1 ui-text-12.5 text-faint">{leftOut}</div>] : []),
+                  ...(earlier > 0
+                    ? [<ShowEarlier key="show-earlier" earlier={earlier} onClick={showEarlier} className="self-center px-2 py-1 ui-text-12.5" />]
+                    : placed.lead.map((n, i) => <AgentNoteView key={`lead-${i}`} note={n} />)),
+                  ...renderedBlocks.map((b) => {
+                    // A message sent with artifacts shows them as chips before its text (X114).
+                    const sent = b.kind === "item" && b.item.kind === "user" ? sentArtifacts(b.item.text) : null;
+                    const own = b.kind === "item" && b.item.kind === "user" ? (userView?.(sent?.rest ?? b.item.text) ?? null) : null;
+                    const view =
+                      b.kind === "agents" ? (
+                        <LaunchedCard key={b.id} tools={b.tools} rows={agentRowsHere} />
+                      ) : b.kind === "tools" ? (
+                        <ToolGroup key={b.id} tools={b.tools} cwd={info?.cwd ?? ""} />
+                      ) : own && !sent ? (
+                        <Fragment key={b.item.id}>{own}</Fragment>
+                      ) : sent ? (
+                        <Fragment key={b.item.id}>
+                          <SentArtifactsView sent={sent} />
+                          {own}
+                          {!own && sent.rest.trim() && <ChatItemView item={{ ...itemShown(b.item, userText, b.item.id === firstUser), text: sent.rest }} cwd={info?.cwd ?? ""} />}
+                        </Fragment>
+                      ) : (
+                        <ChatItemView key={b.item.id} item={itemShown(b.item, userText, b.item.id === firstUser)} cwd={info?.cwd ?? ""} />
+                      );
+                    const ids = b.kind === "item" ? [b.item.id] : b.tools.map((t) => t.id);
+                    const hasPlan = plan?.itemId && ids.includes(plan.itemId);
+                    const after = (placed.after[b.kind === "item" ? b.item.id : b.id] ?? []).map((n, i) => <AgentNoteView key={`${b.kind === "item" ? b.item.id : b.id}-note-${i}`} note={n} />);
+                    const notes = b.kind === "item" || !toolNote ? [] : b.tools.flatMap((t) => {
+                      const note = toolNote(t);
+                      return note ? [<Fragment key={`${t.id}-tool-note`}>{note}</Fragment>] : [];
+                    });
+                    const divider = b.kind === "item" ? (dividers.get(b.item.id) ?? null) : null;
+                    // The command Send now would stop is ringed while it is pointed at (X49).
+                    const shown = divider ? (
+                      <InterruptedDivider key={ids[0]} line={divider} />
+                    ) : running && ids.includes(running.id) ? (
+                      <div key={`ring-${ids[0]}`} className={cx("rounded-lg border transition-colors", ring ? "border-[rgba(242,201,76,0.45)]" : "border-transparent")}>
+                        {view}
+                      </div>
+                    ) : (
+                      view
+                    );
+                    return [shown, ...notes, ...(hasPlan ? [planCard] : []), ...after];
+                  }),
+                ]
+              )}
+              {/* A plan that waits shows here when its row is among the earlier blocks (X81). */}
+              {planCardBelow(plan, renderedIds) && planCard}
+              {queued.length > 0 && (
+                <QueuedArea
+                  queued={queued}
+                  running={running}
+                  onSendNow={() => {
                     stick.current = true;
-                    void call(M.chatPermission, { ask: ask.id, decision });
+                    void call(M.chatSendNow, sendNowParams(queued));
                   }}
+                  onAside={asideLast}
+                  onRing={setRing}
                 />
-              );
-            })}
-          </div>
+              )}
+              {aside && <AsideCard aside={aside} onRequeue={requeueAside} onClose={() => setAside(null)} />}
+              {st?.pending.map((ask) => {
+                if (planOf(ask)) return null;
+                return isQuestion(ask) ? (
+                  <QuestionCard
+                    key={ask.id}
+                    ask={ask}
+                    onAnswer={(decision, answers) => {
+                      stick.current = true;
+                      void call(M.chatPermission, { ask: ask.id, decision, answers, message: answers ? undefined : "The user declined to answer the questions." });
+                    }}
+                  />
+                ) : (
+                  <PermissionCard
+                    key={ask.id}
+                    ask={ask}
+                    cwd={info?.cwd ?? ""}
+                    agent={askerName(ask, st.subagents ?? [])}
+                    onAnswer={(decision) => {
+                      stick.current = true;
+                      void call(M.chatPermission, { ask: ask.id, decision });
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </ProfileWorkspace.Provider>
         </FileLinks.Provider>
       </ScrollArea>
       {/* 4 px above the composer, 14 below (X94). */}
@@ -1972,12 +1990,12 @@ export function AgentView({
           handle={editor}
           top={
             <>
-              {wsId && <ArtifactChipRow host={host} session={wsId} />}
+              <ArtifactChipRow host={host} session={referrer} />
               {st && <AgentsStrip host={host} id={id} st={st} visible={visible} onSend={(text) => send(text, [])} />}
             </>
           }
           layout={layout}
-          onPickArtifact={wsId ? (r) => addChip(host, wsId, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind }) : undefined}
+          onPickArtifact={pickArtifact}
           designSlash={designSlash}
           refuse={copyRefusal}
         />
@@ -1994,7 +2012,7 @@ export function AgentView({
               onAgent={(a) => editor.current?.mention(`agent-${a}`)}
               onOpen={refreshMcp}
               mcp={mcpActions}
-              artifacts={wsId ? { onPick: (r) => addChip(host, wsId, { host: r.host, id: r.info.id, name: r.info.name, kind: r.info.kind }) } : undefined}
+              artifacts={{ onPick: pickArtifact }}
             />
             {/* Straight to the agent: while a plan is revised, send() answers the plan. */}
             {st?.context && <ContextMeter usage={st.context} showPercent={layout.showPercent} onCompact={() => void call(M.chatSend, { text: "/compact", images: [] })} />}
