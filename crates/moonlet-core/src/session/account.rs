@@ -779,14 +779,19 @@ fn access_of(t: &Teammate, projects: Vec<String>) -> Vec<(&'static str, Value)> 
 /// The narrower of a teammate's access in `counts` and in `last`, field by
 /// field; one that `counts` does not hold stays as never set.
 fn narrower_access(counts: &Record, last: &Record) -> Record {
-    let hired = json!({ "max_sessions": crate::team::HIRED_MAX_SESSIONS, "spend_per_day": crate::team::HIRED_SPEND_PER_DAY });
+    let hired = json!({ "mode": "manual", "chat_mode": "manual", "max_sessions": crate::team::HIRED_MAX_SESSIONS, "spend_per_day": crate::team::HIRED_SPEND_PER_DAY });
     let of = |r: &Record, f: &str| counted(TEAMMATE_ACCESS, r, f).or(hired.get(f).cloned());
+    let every = |r: &Record| of(r, "all_projects") == Some(json!(true));
     let narrower = |f: &str| {
         let (a, b) = (of(counts, f)?, of(last, f)?);
         Some(match (&a, &b) {
             _ if f == HOME || f == "resumed_at" => return None,
+            // One that reaches every project does so whatever its list.
+            _ if f == "projects" && every(counts) => b,
+            _ if f == "projects" && every(last) => a,
             (Value::Bool(a), Value::Bool(b)) => json!(*a && *b),
             (Value::Array(a), Value::Array(b)) => a.iter().filter(|v| b.contains(v)).cloned().collect(),
+            // Any two modes have an order.
             (Value::String(a), _) => json!(crate::chat::spawned_mode(b.as_str(), Some(a)).unwrap_or(a.clone())),
             // A limit: zero is none.
             _ if b.as_f64() == Some(0.0) || (a.as_f64() > Some(0.0) && a.as_f64() < b.as_f64()) => a,
@@ -794,6 +799,38 @@ fn narrower_access(counts: &Record, last: &Record) -> Record {
         })
     };
     ACCESS_FIELDS.iter().filter_map(|f| Some((f.to_string(), narrower(f)?))).collect()
+}
+
+/// Takes into `t`, this host's own, what was narrowed in it on the log since
+/// it was `kept`, where it is `log` with `stamps` (X127): the narrower of each
+/// access value changed there, a pause, and a routine deleted there and not
+/// changed here. Each is taken once. Gives whether `t` changed.
+pub(crate) fn take_narrowed(t: &mut Teammate, kept: &mut crate::team::Kept, log: &Teammate, stamps: &crate::team::Stamps) -> Result<bool> {
+    let [here, was, theirs] = [&*t, &kept.row, log].map(|t| access_of(t, t.project_ids.clone()).into_iter().map(|(f, v)| (f.to_string(), v)).collect::<Record>());
+    let (narrower, mut row, mut base) = (narrower_access(&here, &theirs), json!(t), json!(kept.row));
+    for (f, stamp) in stamps.iter().filter(|(f, _)| *f != "paused_at" || log.paused) {
+        let paused = json!(true);
+        let (at, n) = match f.as_str() {
+            "paused_at" => ("paused", Some(&paused)),
+            "projects" => ("project_ids", narrower.get(f)),
+            _ => (f.as_str(), narrower.get(f)),
+        };
+        let Some(n) = n.filter(|_| kept.stamps.get(f).is_none_or(|k| stamp > k)) else { continue };
+        // What it keeps of its own differs from the log's; the rest does not.
+        let taken = if here.get(f) == was.get(f) { n } else { &theirs[f] };
+        for (of, was, now) in [(&mut row, &here, n), (&mut base, &was, taken)] {
+            if was.get(f) != Some(now) {
+                of[at] = now.clone();
+            }
+        }
+        kept.stamps.insert(f.clone(), stamp.clone());
+    }
+    let mut row: Teammate = serde_json::from_value(row)?;
+    kept.row = serde_json::from_value(base)?;
+    let unchanged = |r: &moonlet_proto::types::Routine| kept.row.routines.iter().any(|k| k.id == r.id && routine_of(k) == routine_of(r));
+    let gone: BTreeSet<String> = row.routines.iter().filter(|r| unchanged(r) && !log.routines.iter().any(|l| l.id == r.id)).map(|r| r.id.clone()).collect();
+    [&mut row, &mut kept.row].into_iter().for_each(|of| of.routines.retain(|r| !gone.contains(&r.id)));
+    Ok(std::mem::replace(t, row) != *t)
 }
 
 /// Routine `r`'s fields of [`ROUTINE`] that change after it is made, as

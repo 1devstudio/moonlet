@@ -29,6 +29,7 @@ use crate::terminal::{TerminalManager, expand_home};
 
 mod account;
 mod team_sync;
+pub(crate) use account::take_narrowed;
 pub use account::{AccessOnLog, RoutineOnLog, RoutinesEdit, TeamOnLog, TeammateOnLog, WorkerSettings, account_git_field, new_routine_id};
 
 const STATE_VERSION: u32 = 3;

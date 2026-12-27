@@ -89,11 +89,12 @@ impl SessionManager {
         // Without a word on team sync, as under a new central host, it says
         // nothing of it: each host keeps those it is the home of as they are.
         let left = |ws: &String| was.contains(ws) && !synced.contains(ws);
-        let off = |ws: &String| left(ws) && turned_off(ws);
+        // This host may have missed that it was on.
+        let off = |ws: &String| !synced.contains(ws) && turned_off(ws);
         let mut rows: Vec<Teammate> = team
             .teammates
             .iter()
-            .filter(|t| synced.contains(&t.workspace) || (off(&t.workspace) && live.contains(&t.workspace) && (t.home.is_some() || t.last_home < 2)))
+            .filter(|t| synced.contains(&t.workspace) || (off(&t.workspace) && live.contains(&t.workspace) && (t.home.is_some() || t.last_home < 2 || !was.contains(&t.workspace))))
             .map(|t| {
                 let pair = team.same_name.iter().find_map(|(a, b)| match () {
                     _ if *a == t.id => Some(b.clone()),
@@ -143,6 +144,7 @@ impl SessionManager {
             Ok(changed) => changed.then_some((before, me)),
             Err(e) => {
                 tracing::warn!("the team from the account is not saved: {e:#}");
+                self.end_chats(before.iter().filter(|(t, _)| self.team.left_unsaved(&t.id)).flat_map(|(_, chats)| chats.clone()));
                 None
             }
         }
@@ -158,14 +160,13 @@ impl SessionManager {
     /// does nothing more by the old ones.
     fn follow_team(&self, before: &[(Teammate, Vec<TerminalId>)], me: &str) {
         let after = self.team.list();
-        // A synced teammate has a home, or had one claimed.
-        for (was, chats) in before.iter().filter(|(t, _)| self.team.is_synced(&t.workspace) || t.home.is_some()) {
+        for (was, chats) in before {
             let mut now = after.iter().find(|t| t.id == was.id).cloned();
             if now.is_none() {
                 self.settings_asks.forget_teammate(&was.id);
             }
-            // Team sync turned off: one its home keeps as its own names no
-            // home, and follows what the log said last as before.
+            // With team sync off one of its own names no home, and follows
+            // what the log said last as before.
             if let Some(own) = now.as_mut().filter(|t| t.runs_here && !self.team.is_synced(&t.workspace)) {
                 own.home = Some(me.to_string());
             }
@@ -2447,6 +2448,180 @@ mod tests {
         chats.send(chat, "hi", &[]).unwrap();
         wait_until("it starts again", || starts(&h.book, &mira.id).len() == 2).await;
         assert!(!starts(&h.book, &mira.id)[1].contains("mcp__linear__*"));
+    }
+
+    /// Mira running on the MacBook, with `wide` access there, that Mac away
+    /// from before team sync went off until `on` was done with it on and it
+    /// was off again; `meanwhile` is what the user did on the MacBook.
+    async fn away_while_on(wide: TeamUpdate, meanwhile: impl Fn(&Hosts, &str), on: impl Fn(&Hosts, &str)) -> (Hosts, Teammate, TerminalId, Arc<crate::chat::runtime::ChatManager>) {
+        let (h, mira, chat, chats) = running_on_book().await;
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), ..wide }, Path::new("/opt/moonlet")).unwrap();
+        h.sync();
+        switch(&h, false);
+        h.sync();
+        meanwhile(&h, &mira.id);
+        chats.send(chat, "hi", &[]).unwrap();
+        wait_until("it answers", || chats.agent_pid(chat).is_some() && chats.state(chat).unwrap().status == "done").await;
+        switch(&h, true);
+        on(&h, &mira.id);
+        switch(&h, false);
+        (h, mira, chat, chats)
+    }
+
+    fn on_log(h: &Hosts, id: &str, access: serde_json::Value) {
+        h.mini.update_on_log(id, &fields(access), None, None).unwrap();
+    }
+
+    /// X127: a home that was away for the whole time team sync was on takes
+    /// what was narrowed in it as it hears of it, though it is off: the
+    /// running agent ends now and starts again by that. What was widened
+    /// waits until it is on again.
+    #[tokio::test]
+    async fn what_was_narrowed_while_a_home_was_away_counts_there_with_team_sync_off() {
+        let wide = TeamUpdate { chat_mode: Some("acceptEdits".into()), mode: Some("acceptEdits".into()), connectors: Some(vec!["linear".into(), "notion".into()]), edits_team: Some(true), board_changes: Some(false), max_sessions: Some(0), spend_per_day: Some(5.0), ..Default::default() };
+        let (h, _mira, chat, chats) = away_while_on(wide, |_, _| (), |h, id| {
+            on_log(h, id, serde_json::json!({ "chat_mode": "manual", "mode": "auto", "connectors": ["notion", "slack"], "edits_team": false, "board_changes": true, "max_sessions": 2, "spend_per_day": 0 }));
+        }).await;
+        h.sync();
+        assert_eq!(chats.agent_pid(chat), None, "ended now");
+        let access = |t: Teammate| (t.chat_mode.unwrap(), t.mode.unwrap(), t.connectors.join(" "), (t.edits_team, t.board_changes), (t.max_sessions, t.spend_per_day));
+        let t = h.book.list_team().remove(0);
+        assert_eq!((t.home.clone(), t.runs_here, t.chat), (None, true, Some(chat)));
+        assert_eq!(access(t), ("manual".into(), "acceptEdits".into(), "notion".into(), (false, false), (Some(2), Some(5.0))));
+        switch(&h, true);
+        h.sync();
+        for m in h.all() {
+            assert_eq!(access(m.list_team().remove(0)), ("manual".into(), "auto".into(), "notion slack".into(), (false, true), (Some(2), None)));
+        }
+    }
+
+    /// X127: the same of its projects: from every project to one, and from
+    /// two to one of them.
+    #[tokio::test]
+    async fn projects_taken_while_a_home_was_away_are_taken_there_with_team_sync_off() {
+        let h = hosts().await;
+        let (shop, site) = (crate::git::tests::repo().await, crate::git::tests::repo().await);
+        std::fs::write(site.path().join("site"), "x").unwrap();
+        assert!(std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--amend", "--allow-empty", "-m", "site"]).current_dir(site.path()).status().unwrap().success());
+        let mut ids = Vec::new();
+        for m in [&h.mini, &h.book] {
+            for repo in [&shop, &site] {
+                ids.push(m.add_project(&repo.path().display().to_string()).await.unwrap().id);
+            }
+        }
+        let bin = Path::new("/opt/moonlet");
+        let (all, two) = (hire(&h.book, "Mira"), hire(&h.book, "Noa"));
+        h.book.update_teammate(TeamUpdate { id: two.id.clone(), all_projects: Some(false), project_ids: Some(ids[2..].to_vec()), ..Default::default() }, bin).unwrap();
+        for on in [true, false] {
+            switch(&h, on);
+            h.sync();
+        }
+        switch(&h, true);
+        for t in [&all, &two] {
+            h.mini.update_teammate(TeamUpdate { id: t.id.clone(), all_projects: Some(false), project_ids: Some(vec![ids[0].clone()]), ..Default::default() }, bin).unwrap();
+        }
+        switch(&h, false);
+        h.sync();
+        for t in h.book.list_team() {
+            assert_eq!((t.all_projects, t.project_ids), (false, vec![ids[2].clone()]), "{}", t.name);
+        }
+    }
+
+    /// X127: what was widened on the home meanwhile does not hold against
+    /// what was narrowed; what is widened there afterwards does, over the
+    /// next look and a restart, and counts once team sync is on again.
+    #[tokio::test]
+    async fn what_was_narrowed_while_a_home_was_away_is_taken_once() {
+        let bin = Path::new("/opt/moonlet");
+        let connectors = |id: &str, names: &[&str]| TeamUpdate { id: id.into(), connectors: Some(names.iter().map(|n| n.to_string()).collect()), ..Default::default() };
+        let (mut h, mira, _chat, _chats) = away_while_on(
+            connectors("", &["linear", "notion"]),
+            |h, id| drop(h.book.update_teammate(connectors(id, &["linear", "notion", "slack"]), bin).unwrap()),
+            |h, id| on_log(h, id, serde_json::json!({ "connectors": ["notion"] })),
+        )
+        .await;
+        h.sync();
+        assert_eq!(h.book.list_team()[0].connectors, ["notion"]);
+        h.book.update_teammate(connectors(&mira.id, &["notion", "figma"]), bin).unwrap();
+        h.book.sync_team();
+        assert_eq!(h.book.list_team()[0].connectors, ["notion", "figma"]);
+        h.book = again(&h, 1, "book");
+        assert_eq!(h.book.list_team()[0].connectors, ["notion", "figma"]);
+        switch(&h, true);
+        h.sync();
+        for m in h.all() {
+            assert_eq!(m.list_team()[0].connectors, ["notion", "figma"]);
+        }
+    }
+
+    /// X127: a pause made while the home was away stops the teammate there,
+    /// and a routine deleted meanwhile is gone, but not one changed on the
+    /// home since. A resume waits until team sync is on again, as texts do.
+    #[tokio::test]
+    async fn a_pause_and_a_deleted_routine_count_on_a_home_that_was_away_and_a_resume_waits() {
+        let bin = Path::new("/opt/moonlet");
+        let change = |id: &str| TeamUpdate { id: id.into(), ..Default::default() };
+        for pauses in [true, false] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            for name in ["Stand-up", "Retro"] {
+                h.book.update_teammate(TeamUpdate { routine: Some(routine(name, "9:00")), ..change(&mira.id) }, bin).unwrap();
+            }
+            if !pauses {
+                h.book.update_teammate(TeamUpdate { paused: Some(true), ..change(&mira.id) }, bin).unwrap();
+            }
+            h.sync();
+            switch(&h, false);
+            h.sync();
+            let routines = h.book.list_team().remove(0).routines;
+            let retro = moonlet_proto::types::Routine { text: "Ask Ana.".into(), ..routines[1].clone() };
+            h.book.update_teammate(TeamUpdate { routine: Some(retro), ..change(&mira.id) }, bin).unwrap();
+            switch(&h, true);
+            for r in &routines {
+                h.mini.update_teammate(TeamUpdate { delete_routine: Some(r.id.clone()), ..change(&mira.id) }, bin).unwrap();
+            }
+            h.mini.update_teammate(TeamUpdate { paused: Some(pauses), instructions: Some("Review every PR.".into()), ..change(&mira.id) }, bin).unwrap();
+            switch(&h, false);
+            h.sync();
+            let t = h.book.list_team().remove(0);
+            assert_eq!((t.paused, t.instructions.as_str(), t.routines.into_iter().map(|r| r.text).collect::<Vec<_>>()), (true, "", vec!["Ask Ana.".to_string()]), "a pause: {pauses}");
+            switch(&h, true);
+            h.sync();
+            for m in h.all() {
+                let t = m.list_team().remove(0);
+                assert_eq!((t.paused, t.instructions.as_str()), (pauses, "Review every PR."), "a pause: {pauses}");
+            }
+        }
+    }
+
+    /// X127: while what was narrowed cannot be saved, the teammate does not
+    /// run there; once it can be, it is taken by itself.
+    #[tokio::test]
+    async fn what_was_narrowed_while_a_home_was_away_and_cannot_be_saved_stops_it_until_it_is() {
+        let (h, mira, _chat, _chats) = away_while_on(TeamUpdate::default(), |_, _| (), |h, id| on_log(h, id, serde_json::json!({ "connectors": [] }))).await;
+        let blocked = not_saved(&h, 1);
+        h.sync();
+        assert_eq!((runs(&h, &mira.id), titles(&h.book)), (vec![], vec![]));
+        assert_eq!(h.book.teammate_chat(&mira.id, Path::new("/opt/moonlet")).unwrap_err().to_string(), "Mira does not run on this Mac any more");
+        drop(blocked);
+        h.book.save_team_again();
+        assert_eq!((runs(&h, &mira.id), h.book.list_team().remove(0).connectors), (vec!["book"], vec![]));
+    }
+
+    /// X127: the same where a central host before gave the home, and the new
+    /// one counts none: the teammate still runs there.
+    #[tokio::test]
+    async fn what_was_narrowed_while_a_home_was_away_counts_where_a_central_host_before_put_it() {
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        h.air.confirm_teammate_home(&mira.id, 2).unwrap();
+        let (_home, studio) = new_central(&h).await;
+        studio.set_team_sync(&ws(&h.book), true).unwrap();
+        studio.update_on_log(&mira.id, &fields(serde_json::json!({ "connectors": [] })), Some(true), None).unwrap();
+        studio.set_team_sync(&ws(&h.book), false).unwrap();
+        sync_with(&studio, &h);
+        let t = h.air.list_team().remove(0);
+        assert_eq!((runs(&h, &mira.id), t.connectors, t.paused), (vec!["air"], vec![], true));
     }
 
     /// X127: a pause together with team sync turned off stops the turn on

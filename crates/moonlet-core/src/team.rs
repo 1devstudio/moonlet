@@ -885,7 +885,8 @@ impl Team {
     /// `homes`, waits for the user's word ([`waits_for`]). One that does not run
     /// here any more ([`Self::leaving`]) loses its channel chats, what
     /// waited for it and its secret, as do those of `gone`, this host's own
-    /// until the log said otherwise. Each this host is the home of is kept as
+    /// until the log said otherwise. One of its own that `from_log` has at home
+    /// here takes what was narrowed in it there. Each this host is the home of is kept as
     /// it is then, with its `stamps`. Returns whether the team changed; when
     /// it cannot be saved, it is as it was.
     pub fn adopt(&self, synced: std::collections::BTreeSet<String>, from_log: Vec<Teammate>, gone: &[String], mut stamps: std::collections::BTreeMap<String, Stamps>, homes: &Homes, me: &str) -> Result<bool> {
@@ -893,7 +894,7 @@ impl Team {
         let before = saved.clone();
         saved.unsaved = None;
         // Each leaves its channel chats, what waited for it and its secret.
-        let left = leaving(&saved, &synced, &from_log, gone, homes, me);
+        let mut left = leaving(&saved, &synced, &from_log, gone, homes, me);
         for id in &left {
             saved.tokens.remove(id);
             saved.channel_chats.retain(|c| &c.teammate != id);
@@ -907,6 +908,14 @@ impl Team {
             .filter(|t| !synced.contains(&t.workspace) && !was.contains(&t.workspace) && !gone.contains(&t.id))
             .cloned()
             .collect();
+        for t in &mut rows {
+            let Some(log) = from_log.iter().find(|l| l.id == t.id) else { continue };
+            let (Some(stamps), Some(kept)) = (stamps.remove(&t.id), saved.kept.get_mut(&t.id)) else { continue };
+            if crate::session::take_narrowed(t, kept, log, &stamps)? {
+                tracing::info!("{} takes what was changed on the account while this Mac was away", t.name);
+                left.push(t.id.clone());
+            }
+        }
         for mut t in from_log.into_iter().filter(|t| synced.contains(&t.workspace) || was.contains(&t.workspace)) {
             let home = t.home.as_deref() == Some(me);
             let off = !synced.contains(&t.workspace);
