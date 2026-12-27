@@ -7,7 +7,7 @@ import { answerPermission, answerPost, openAttachment } from "../lib/channelStor
 import { cx } from "../lib/cx";
 import type { ChannelPermission, Post, PostKind, Teammate, WorkspaceColor } from "../lib/protocol";
 import { selectSession } from "../lib/store";
-import { PermissionCard } from "./AgentView";
+import { PermissionCard, QuestionCard } from "./AgentView";
 import type { MenuItem } from "./Menu";
 import { Button, inputCls } from "./ui";
 import { WorkspaceMark } from "./WorkspaceSwitcher";
@@ -81,9 +81,10 @@ export function PostFiles({ host, p }: { host: string; p: Post }) {
   );
 }
 
-/** A Blocker for what a channel's session asks to use, answered in the session's own chat. */
+/** A Blocker for what a channel's session, or a teammate's chat in the channel, asks, answered in the chat that asks. */
 export function ChannelAsk({ host, p, team }: { host: string; p: ChannelPermission; team: readonly Teammate[] }) {
   const who: Poster = p.teammate ? posterOf(team, p.teammate) : { name: "Your session" };
+  const question = p.ask.tool === "AskUserQuestion";
   return (
     <PostFrame
       who={who}
@@ -91,16 +92,22 @@ export function ChannelAsk({ host, p, team }: { host: string; p: ChannelPermissi
       at={p.ask.asked_at ?? undefined}
       label={`Blocker from ${who.name}`}
       end={
-        <Button size="sm" variant="ghost" onClick={() => selectSession(host, p.session)}>
-          Open session
-        </Button>
+        p.session && (
+          <Button size="sm" variant="ghost" onClick={() => selectSession(host, p.session)}>
+            Open session
+          </Button>
+        )
       }
     >
       <div className="ui-text-14 text-fg">
         {p.task && `${p.task} · `}
-        {p.session_name}: awaiting your approval
+        {p.session_name}: awaiting your {question ? "answer" : "approval"}
       </div>
-      <PermissionCard ask={p.ask} cwd="" approval onAnswer={(d) => void answerPermission(host, p.terminal, p.ask.id, d === "allow")} />
+      {question ? (
+        <QuestionCard ask={p.ask} onAnswer={(d, answers) => void answerPermission(host, p.terminal, p.ask.id, d === "allow", answers)} />
+      ) : (
+        <PermissionCard ask={p.ask} cwd="" approval onAnswer={(d) => void answerPermission(host, p.terminal, p.ask.id, d === "allow")} />
+      )}
     </PostFrame>
   );
 }

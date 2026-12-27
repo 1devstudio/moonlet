@@ -1611,10 +1611,11 @@ pub enum ChannelStateWord {
     Done,
 }
 
-/// A request to use a tool that a channel's session waits on the user for
-/// (X145). Answered as any chat's request is, with `chat.permission`.
+/// What a channel's session, or a teammate's chat in the channel, waits on
+/// the user for (X145). Answered as any chat's request is, with `chat.permission`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChannelPermission {
+    /// Empty for a teammate's chat in the channel, whose `session_name` is the channel's `#slug`.
     pub session: String,
     pub session_name: String,
     /// The teammate that started the session; `None` once the user took it over.

@@ -1330,8 +1330,9 @@ export interface ChannelChatState {
   state: "working" | "blocked";
 }
 
-/** A request to use a tool that a channel's session waits on the user for (X145). Answered with `chat.permission`. */
+/** What a channel's session, or a teammate's chat in the channel, waits on the user for (X145). Answered with `chat.permission`. */
 export interface ChannelPermission {
+  /** Empty for a teammate's chat in the channel, whose `session_name` is the channel's `#slug`. */
   session: string;
   session_name: string;
   /** The teammate that started the session; absent once the user took it over. */

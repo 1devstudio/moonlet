@@ -13,7 +13,7 @@ import { teamRows } from "@desktop/lib/team";
 import { openFromChannel, showScreen, useApp } from "../lib/app";
 import { errorText } from "../lib/busy";
 import { channelBoxes, channelOf, loadEarlier, loadPinned, markRead, openPosts, postsOf, reopenChannel, resumeChannel, sendBox, stopChannel, useChannelData } from "../lib/channelData";
-import { picked, postHead, summaryRow } from "../lib/channelView";
+import { picked, postHead, summaryRow, toolAsks } from "../lib/channelView";
 import { sessionState } from "../lib/inbox";
 import { teamOf, updateTeammate, useTeamData } from "../lib/teamData";
 import { rowEnd } from "../lib/teamView";
@@ -142,7 +142,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
   });
   const working = (data?.sessions ?? []).filter((s) => s.channel === id && !s.archived && sessionState(data!, s) === "working");
   const running = filter === "all" && !archived ? runningLine(working, nameOf) : null;
-  const asks = !archived && (filter === "all" || filter === "blockers") ? (c.permissions ?? []) : [];
+  const asks = !archived && (filter === "all" || filter === "blockers") ? toolAsks(c) : [];
   const live = (data?.sessions ?? []).filter((s) => s.channel === id && !s.archived).length;
   const typed = mentionAt(text, caret);
   const mates = typed ? mentionRows(typed.query, members.map((m) => ({ id: m.id, name: m.name, role: team.find((t) => t.id === m.id)?.role ?? "", paused: m.end === "paused", atLimit: m.end === "limit" })), working) : [];
@@ -273,7 +273,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
                 <span className="text-[15px]">
                   <strong className="font-semibold">{[p.task, p.session_name].filter(Boolean).join(" · ")}</strong> waits for your approval.
                 </span>
-                <AskActions host={host} terminal={p.terminal} ask={p.ask} onOpen={() => openFromChannel(host, p.session, { kind: "channel", host, id })} />
+                <AskActions host={host} terminal={p.terminal} ask={p.ask} onOpen={p.session ? () => openFromChannel(host, p.session, { kind: "channel", host, id }) : undefined} />
               </article>
             );
           })}

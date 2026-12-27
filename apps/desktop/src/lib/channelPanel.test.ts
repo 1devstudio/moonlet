@@ -47,6 +47,11 @@ describe("a channel's panel (X146)", () => {
     expect(agentsLine(members, [], [{ teammate: "marvin", state: "working" }, { teammate: "bob", state: "blocked" }])).toEqual({ text: "Marvin is working · Bob needs you · Ida is paused", working: 1 });
     // Its chat asks while a session of it works: the strip and the tab both say it works.
     expect(agentsLine(members, [{ teammate: "bob" }], [{ teammate: "bob", state: "blocked" }]).text).toBe("Bob is working · Ida is paused");
+    // What it does in this channel goes before what its own chat does; paused and at the limit before both.
+    const own = (end: "ask" | "working" | "limit") => [{ id: "bob", name: "Bob", end }];
+    expect(agentsLine(own("ask"), [], [{ teammate: "bob", state: "working" }])).toEqual({ text: "Bob is working", working: 1 });
+    expect(agentsLine(own("working"), [], [{ teammate: "bob", state: "blocked" }])).toEqual({ text: "Bob needs you", working: 0 });
+    expect(agentsLine(own("limit"), [], [{ teammate: "bob", state: "working" }]).text).toBe("Bob is at its daily limit");
     const mate = (id: string, name: string) => ({ id, name, role: "Engineer", paused: false }) as unknown as Teammate;
     const agents = channelAgents([mate("marvin", "Marvin"), mate("bob", "Bob"), mate("noa", "Noa")], ["marvin", "bob", "noa"], [], "c1", () => null, [{ teammate: "marvin", state: "working" }, { teammate: "bob", state: "blocked" }]);
     expect(agents.map((a) => [a.name, a.state])).toEqual([["Marvin", "working"], ["Bob", "needs you"], ["Noa", "resting"]]);

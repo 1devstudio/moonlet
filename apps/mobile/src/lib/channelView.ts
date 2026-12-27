@@ -99,6 +99,9 @@ export function summaryRow(p: Pick<ChannelPinned, "goal" | "decisions" | "open" 
 }
 
 
+/** What the channel's feed offers to approve: requests to use a tool. A question or a plan of a teammate's chat there has its own card in the Inbox. */
+export const toolAsks = (c: Pick<ChannelRow, "permissions">): ChannelPermission[] => (c.permissions ?? []).filter((p) => p.ask.tool !== "AskUserQuestion" && p.ask.tool !== "ExitPlanMode");
+
 /** What a task's session waits for the user to allow. */
 export function taskAsk(c: Pick<ChannelRow, "permissions">, session: string | null): (ChannelPermission & { command: string }) | null {
   const p = session ? c.permissions?.find((x) => x.session === session) : undefined;

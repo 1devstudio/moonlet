@@ -44,13 +44,14 @@ export function channelAgents(team: readonly Teammate[], members: readonly strin
   });
 }
 
-/** The strip over a channel's composer: which of its teammates are at work, in their own chat, in their chat in the channel (`chats`) or in one of its sessions (`working`), and which wait or cannot; those that rest go unsaid. */
+/** The strip over a channel's composer: which of its teammates are at work, in their own chat, in their chat in the channel (`chats`) or in one of its sessions (`working`), and which wait or cannot; those that rest go unsaid. What one does in the channel goes before what its own chat does. */
 export function agentsLine(members: readonly Pick<TeamRow, "id" | "name" | "end">[], working: readonly { teammate?: string | null }[], chats: readonly ChannelChatState[] = []): { text: string; working: number } {
   const here = (id: string): TeamRow["end"] => {
     const chat = chatOf(chats, id);
     return chat === "working" || working.some((s) => s.teammate === id) ? "working" : chat === "blocked" ? "ask" : "rest";
   };
-  const said = members.map((m) => ({ name: m.name, end: m.end === "rest" ? here(m.id) : m.end })).filter((m) => m.end !== "rest");
+  const doing = (m: Pick<TeamRow, "id" | "end">) => (m.end === "paused" || m.end === "limit" || here(m.id) === "rest" ? m.end : here(m.id));
+  const said = members.map((m) => ({ name: m.name, end: doing(m) })).filter((m) => m.end !== "rest");
   const word = { working: "is working", ask: "needs you", paused: "is paused", limit: "is at its daily limit", rest: "" };
   return { text: said.map((m) => `${m.name} ${word[m.end]}`).join(" · ") || "No one is working", working: said.filter((m) => m.end === "working").length };
 }
