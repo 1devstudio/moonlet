@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchPreview, defaultStartLabel, fetchLabel, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, prefixError, tooOldText, unpushedParams, worktreesFolder, worktreesText } from "./gitSettings";
+import { branchPreview, defaultStartLabel, fetchLabel, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, prefixError, setThereText, tooOldText, unpushedParams, worktreesFolder, worktreesText } from "./gitSettings";
 import type { HostInfo } from "./protocol";
 
 const host = (id: string, label: string, remote: boolean, status: HostInfo["status"] = "connected"): HostInfo => ({
@@ -125,5 +125,16 @@ describe("the account's Git settings (X55, X127)", () => {
     expect(shown.waiting("warn_unpushed")).toBeNull();
     expect(gitShown(g, null).waiting("archive_branch")).toBe("Waiting for the central host to take this change.");
     expect(gitShown(gitSettingsOf({}, "local"), "studio-mini").waiting("archive_branch")).toBeNull();
+  });
+
+  it("names the Mac to change the account's fields on, for another Mac reached over the tailnet", () => {
+    const host = (kind: HostInfo["kind"], label: string) => ({ id: "studio", label, remote: kind !== "local", kind, status: "connected" }) as HostInfo;
+    expect(setThereText(host("tailnet", "Studio Mini"))).toBe("Change these in moonlet on Studio Mini.");
+    expect(setThereText(host("tailnet", " Studio\u202e "))).toBe("Change these in moonlet on Studio.");
+    expect(setThereText(host("tailnet", " "))).toBe("Change these in moonlet on studio.");
+    // Its daemon takes them from this Mac's app: its own, and one over SSH.
+    expect(setThereText(host("local", "This Mac"))).toBeNull();
+    expect(setThereText(host("ssh", "build-box"))).toBeNull();
+    expect(setThereText(undefined)).toBeNull();
   });
 });

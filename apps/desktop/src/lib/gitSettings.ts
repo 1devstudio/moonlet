@@ -52,6 +52,11 @@ export function gitShown(g: GitSettings, central: string | null): { values: GitS
   };
 }
 
+/** Where to change the branch prefix and the archive settings of `h`, when
+ *  its daemon refuses them from this app (X55): another Mac over the
+ *  tailnet. Null for this Mac and an SSH host, which take them. */
+export const setThereText = (h: HostInfo | undefined) => (h?.kind === "tailnet" ? `Change these in moonlet on ${withoutBidi(h.label).trim() || h.id}.` : null);
+
 export const tooOldText = (host: string) => `${host}'s moonletd is too old for Git settings. Reinstall the helper from Hosts.`;
 
 /** Why git would reject branches named `<prefix>…`, or "". The daemon

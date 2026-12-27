@@ -5,7 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Folder, GitBranch } from "lucide-react";
 import { rpc } from "../../lib/daemon";
-import { ARCHIVE_BRANCHES, branchPreview, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, prefixError, tooOldText, worktreesFolder, worktreesText } from "../../lib/gitSettings";
+import { ARCHIVE_BRANCHES, branchPreview, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, prefixError, setThereText, tooOldText, worktreesFolder, worktreesText } from "../../lib/gitSettings";
 import { M, type DaemonInfo, type GitSettings } from "../../lib/protocol";
 import { errorToast, setGitSettings, useStore } from "../../lib/store";
 import { Button, cx, selectCls } from "../ui";
@@ -30,7 +30,7 @@ const mono = (text: string) => <span className="font-mono">{text}</span>;
 
 /** "Branch prefix": saved when the field is left or the page closes, if
  * git would take it. */
-function PrefixRow({ value, disabled, onSave }: { value: string; disabled: boolean; onSave: (prefix: string) => void }) {
+function PrefixRow({ value, disabled, setThere, onSave }: { value: string; disabled: boolean; setThere: string | null; onSave: (prefix: string) => void }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
   const error = prefixError(text);
@@ -71,7 +71,11 @@ function PrefixRow({ value, disabled, onSave }: { value: string; disabled: boole
         </span>
         {error && <span className="ui-text-11.5 text-error">{error}</span>}
         <span className="ui-text-11.5 text-faint">
-          Try {mono("marcin/")}, {mono("feat/")} or nothing. A project's {mono("branch_prefix")} wins over this.
+          {setThere ?? (
+            <>
+              Try {mono("marcin/")}, {mono("feat/")} or nothing. A project's {mono("branch_prefix")} wins over this.
+            </>
+          )}
         </span>
       </div>
     </div>
@@ -165,6 +169,10 @@ export function GitPage() {
   const shown = gitShown(g, account?.central ?? null);
   const a = shown.values;
   const tooOld = stored === null;
+  const thereText = useStore((s) => setThereText(s.hosts[host]));
+  const setThere = tooOld ? null : thereText;
+  // The account's fields: the branch prefix and the archive settings.
+  const locked = tooOld || !!setThere;
   const set = (patch: Parameters<typeof setGitSettings>[1]) => void setGitSettings(host, patch);
   const fetchId = useId();
   const worktreeId = useId();
@@ -176,18 +184,18 @@ export function GitPage() {
       {tooOld && <p className="m-0 rounded-md border border-[#4a3b17] bg-[#2a2210] px-3 py-2 ui-text-12.5 text-blocked">{tooOldText(label)}</p>}
       <Section title="New sessions">
         <Card>
-          <PrefixRow value={g.branch_prefix} disabled={tooOld} onSave={(branch_prefix) => set({ branch_prefix })} />
+          <PrefixRow value={g.branch_prefix} disabled={locked} setThere={setThere} onSave={(branch_prefix) => set({ branch_prefix })} />
           <StartRow value={g.start_from} disabled={tooOld} onChange={(start_from) => set({ start_from })} />
           <WorktreesRow host={host} />
         </Card>
       </Section>
-      <Section title="Archiving a session">
+      <Section title="Archiving a session" hint={setThere}>
         <Card>
           <Row setting="git-archive-worktree" label="Worktree folder" labelId={worktreeId} hint={shown.waiting("archive_worktree") ?? "Kept folders stay on disk; unarchiving reuses them."}>
-            <Segmented value={a.archive_worktree} options={WORKTREE} onChange={(v) => !tooOld && set({ archive_worktree: v })} labelledBy={worktreeId} />
+            <Segmented value={a.archive_worktree} options={WORKTREE} onChange={(v) => set({ archive_worktree: v })} labelledBy={worktreeId} disabled={locked} />
           </Row>
           <Row setting="git-archive-branch" label="Local branch" htmlFor="git-archive-branch" hint={shown.waiting("archive_branch") ?? ARCHIVE_BRANCHES.find((b) => b.id === a.archive_branch)?.hint}>
-            <select id="git-archive-branch" className={cx(selectCls, "w-[220px] shrink-0")} disabled={tooOld} value={a.archive_branch} onChange={(e) => set({ archive_branch: e.target.value as GitSettings["archive_branch"] })}>
+            <select id="git-archive-branch" className={cx(selectCls, "w-[220px] shrink-0 disabled:opacity-40")} disabled={locked} value={a.archive_branch} onChange={(e) => set({ archive_branch: e.target.value as GitSettings["archive_branch"] })}>
               {ARCHIVE_BRANCHES.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.label}
@@ -200,7 +208,7 @@ export function GitPage() {
             label="Also delete the branch on origin"
             hint={shown.waiting("delete_remote_branch") ?? "Only when its PR merged. Skip if GitHub already deletes head branches for the repository."}
             on={a.delete_remote_branch}
-            disabled={tooOld}
+            disabled={locked}
             onChange={(on) => set({ delete_remote_branch: on })}
           />
           <SwitchRow
@@ -208,7 +216,7 @@ export function GitPage() {
             label="Warn before losing unpushed work"
             hint={shown.waiting("warn_unpushed") ?? "Lists uncommitted files and commits not on origin before the folder or branch goes."}
             on={a.warn_unpushed}
-            disabled={tooOld}
+            disabled={locked}
             onChange={(on) => set({ warn_unpushed: on })}
           />
           <SwitchRow
@@ -216,7 +224,7 @@ export function GitPage() {
             label="Archive when its pull request merges"
             hint={shown.waiting("archive_on_merge") ?? "Archives a session, as Archive does, once its pull request merges. Sessions with uncommitted files or commits not on origin are left alone."}
             on={a.archive_on_merge}
-            disabled={tooOld}
+            disabled={locked}
             onChange={(on) => set({ archive_on_merge: on })}
           />
           <div className="pl-6">
@@ -225,7 +233,7 @@ export function GitPage() {
               label="Also when its pull request is closed without merging"
               hint={shown.waiting("archive_on_close") ?? "A closed pull request can be reopened. Its branch and commits stay unless the settings above delete them."}
               on={a.archive_on_close}
-              disabled={tooOld || !a.archive_on_merge}
+              disabled={locked || !a.archive_on_merge}
               onChange={(on) => set({ archive_on_close: on })}
             />
           </div>
