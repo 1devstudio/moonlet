@@ -781,13 +781,29 @@ fn counted(kind: RecordKind, r: &Record, field: &str) -> Option<Value> {
 /// Sets in `log` those of `fields` of record `id` of `kind` that differ
 /// from what counts in `now_log`.
 fn set_changed_team(now_log: &Log, log: &mut Log, now: u64, kind: RecordKind, id: &str, fields: Vec<(String, Value)>) -> Vec<Change> {
-    let records = if kind == TEAMMATE_ACCESS { permission_records(now_log, kind) } else { now_log.records(kind) };
+    changed_team(now_log, kind, id, fields).into_iter().map(|(f, v)| log.set(now, kind, id, &f, v)).collect()
+}
+
+/// Those of `fields` of record `id` of `kind` that differ from what counts
+/// in `log`.
+fn changed_team(log: &Log, kind: RecordKind, id: &str, mut fields: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    let records = if kind == TEAMMATE_ACCESS { permission_records(log, kind) } else { log.records(kind) };
     let counts = records.get(id).cloned().unwrap_or_default();
+    fields.retain(|(f, v)| counted(kind, &counts, f).as_ref() != Some(v));
     fields
-        .into_iter()
-        .filter(|(f, v)| counted(kind, &counts, f).as_ref() != Some(v))
-        .map(|(f, v)| log.set(now, kind, id, &f, v))
-        .collect()
+}
+
+/// The time and counter of a change member `me` made before it heard of the
+/// switch `on` and brings now (X127): the switch's own, or right after
+/// `held`, the change it replaces, where that is later. So whatever was set
+/// later wins, also what `me` has not heard of yet.
+fn brought_at(on: &Stamp, held: Option<&Stamp>, me: &str) -> (u64, u32) {
+    let (ms, n) = held.map_or((on.ms, on.n), |h| (h.ms, h.n).max((on.ms, on.n)));
+    match n.checked_add(1) {
+        _ if held.is_none_or(|h| (ms, n, me) > (h.ms, h.n, h.member.as_str())) => (ms, n),
+        Some(n) => (ms, n),
+        None => (ms + 1, 0),
+    }
 }
 
 /// Each member's name in `log` as it calls itself, by worker id (X71).
@@ -2537,8 +2553,10 @@ impl SessionManager {
     /// value, pause and routine changed or deleted here since it was last
     /// taken from the log ([`crate::team::Kept`]), or of which an older
     /// change counts there now, as under another central host; never one
-    /// changed there since team sync was turned on last, and no access once
-    /// its home is another host. Its project keys this host has no project
+    /// changed there since team sync was turned on last, but for a pause and
+    /// narrower access, and no access once its home is another host. Each is
+    /// dated as made before this host heard of the switch ([`brought_at`]).
+    /// Its project keys this host has no project
     /// for (`known` holds those it has) stay. A teammate let go is left as the log
     /// holds it. A value that does not fit is left out, and a teammate or
     /// a routine without what it needs is not written.
@@ -2549,6 +2567,7 @@ impl SessionManager {
             let now = now_ms();
             let team = team_in(now_log);
             let switches = latest_where(now_log, TEAM_SYNC, counting(now_log, TEAM_SYNC)).0;
+            let member = log.member().to_string();
             let mut changes = Vec::new();
             for (t, keys, kept, left) in own {
                 let held = team.teammates.iter().find(|h| h.id == t.id);
@@ -2575,13 +2594,14 @@ impl SessionManager {
                     continue;
                 }
                 let (Some(held), Some((kept, kept_keys))) = (held, kept) else { continue };
+                let Some(on) = switches.get(&(t.workspace.clone(), "enabled".to_string())).map(|c| &c.stamp) else { continue };
                 let reaches = !left && held.waits.is_none() && held.home.as_deref().is_none_or(|h| h == me);
                 // What this host kept was changed by nobody since.
-                let newer = |f: &str, s: &Stamp| kept.stamps.get(f) != Some(s) && switches.get(&(t.workspace.clone(), "enabled".to_string())).is_some_and(|on| *s > on.stamp);
-                let offers = |field: &str, changed: bool| changed && !held.stamps.get(field).is_some_and(|c| newer(field, c));
+                let newer = |f: &str, s: &Stamp| kept.stamps.get(f) != Some(s) && (s.ms, s.n) >= (on.ms, on.n);
+                let set_since = |f: &str| held.stamps.get(f).is_some_and(|s| newer(f, s));
                 let with_theirs = |keys: &[String]| keys.iter().chain(held.access.projects.iter().filter(|k| !known.contains(*k))).cloned().collect::<Vec<_>>();
                 let was = values_of(&kept.row, with_theirs(kept_keys));
-                let mut values = values_of(t, with_theirs(keys));
+                let mut values: Vec<_> = values_of(t, with_theirs(keys)).into_iter().filter(|v| !was.contains(v)).collect();
                 // Of one that waits for a home, or of a value changed on the
                 // log since it was kept, only what is narrower here.
                 let waits = held.waits.is_some();
@@ -2591,16 +2611,24 @@ impl SessionManager {
                 for v in values.iter_mut().filter(|v| v.0 == TEAMMATE_ACCESS && (waits || held.stamps.get(&v.2) != kept.stamps.get(&v.2))) {
                     v.3 = narrower.get(&v.2).unwrap_or(&v.3).clone();
                 }
-                for v in values.into_iter().filter(|v| (reaches || waits || v.0 != TEAMMATE_ACCESS) && offers(&v.2, !was.contains(v)) && !now_log.is_deleted(v.0, &v.1)) {
-                    changes.extend(set_changed_team(now_log, log, now, v.0, &v.1, fitting(v.0, &t.name, [(v.2.rsplit('/').next().unwrap_or_default(), v.3)])));
+                for (kind, id, at, v) in values.into_iter().filter(|v| if v.0 == TEAMMATE_ACCESS { reaches || waits } else { !set_since(&v.2) } && !now_log.is_deleted(v.0, &v.1)) {
+                    let fields = changed_team(now_log, kind, &id, fitting(kind, &t.name, [(at.rsplit('/').next().unwrap_or_default(), v)]));
+                    let (ms, n) = brought_at(on, held.stamps.get(&at), &member);
+                    // Nobody else has a routine made here.
+                    let new = now_log.first_change(kind, &id).is_none();
+                    changes.extend(fields.into_iter().map(|(f, v)| if new { log.set(now, kind, &id, &f, v) } else { log.set_at(ms, n, kind, &id, &f, v) }));
                 }
-                if (reaches || t.paused) && offers("paused_at", t.paused != kept.row.paused) && t.paused != held.paused {
+                if t.paused != kept.row.paused && t.paused != held.paused {
                     let (kind, field, after) = match t.paused {
                         true => (TEAMMATE, "paused_at", permission_records(now_log, TEAMMATE_ACCESS).remove(&t.id).and_then(|r| counted(TEAMMATE_ACCESS, &r, "resumed_at")).and_then(|r| r.as_u64())),
                         false => (TEAMMATE_ACCESS, "resumed_at", latest_pauses(now_log).get(t.id.as_str()).copied()),
                     };
-                    let at = now.max(after.map_or(0, |a| a.saturating_add(1)));
-                    changes.push(log.set(at, kind, &t.id, field, json!(at)));
+                    // A pause goes whatever was set since; a resume only of a
+                    // pause from before the switch.
+                    if t.paused || reaches && !set_since("paused_at") && after.is_none_or(|p| p <= on.ms) {
+                        let at = on.ms.max(after.map_or(0, |a| a.saturating_add(1)));
+                        changes.push(log.set_at(at, on.n, kind, &t.id, field, json!(at)));
+                    }
                 }
                 let gone_here = |id: &str| kept.row.routines.iter().any(|k| k.id == id) && !t.routines.iter().any(|o| o.id == id);
                 let changed_since = |id: &str| held.stamps.iter().any(|(f, s)| f.split_once('/').is_some_and(|(r, _)| r == id) && newer(f, s));

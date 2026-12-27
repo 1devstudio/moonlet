@@ -1407,6 +1407,139 @@ mod tests {
         }
     }
 
+    /// What member `m` gets of what central host `from` holds, up to and with
+    /// the change `last` names, as the first page of a catch-up.
+    fn first_page(from: &SessionManager, m: &SessionManager, last: impl Fn(&Change) -> bool) {
+        let all = from.account_changes_for(&m.account_version());
+        let end = all.iter().rposition(last).unwrap() + 1;
+        m.apply_account(all[..end].to_vec());
+    }
+
+    /// What member `m` wrote that `to` has not got.
+    fn own_changes(m: &SessionManager, to: &SessionManager) -> Vec<Change> {
+        let me = m.own_log().unwrap().0;
+        m.account_changes_for(&to.account_version()).into_iter().filter(|c| c.stamp.member == me).collect()
+    }
+
+    /// Whether `c` turns team sync on.
+    fn turns_on(c: &Change) -> bool {
+        c.kind == "team_sync" && matches!(&c.op, moonlet_proto::types::ChangeOp::Set { value, .. } if *value == serde_json::json!(true))
+    }
+
+    /// X127: what the central host set after it turned team sync on again
+    /// stays, though the home hears of the switch a page before it: with the
+    /// connection lost between the two pages, and over a restart there too.
+    #[tokio::test]
+    async fn what_was_set_after_team_sync_was_on_again_stays_though_it_comes_a_page_later() {
+        let bin = Path::new("/opt/moonlet");
+        for restarts in [false, true] {
+            let (mut h, mira, _chat, _chats) = running_on_book().await;
+            switch(&h, false);
+            h.sync();
+            h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec!["linear".into(), "github".into()]), chat_mode: Some("auto".into()), instructions: Some("Mine.".into()), ..Default::default() }, bin).unwrap();
+            switch(&h, true);
+            h.mini.update_on_log(&mira.id, &fields(serde_json::json!({ "connectors": [], "chat_mode": "manual", "instructions": "Review every PR." })), None, None).unwrap();
+            first_page(&h.mini, &h.book, turns_on);
+            assert!(h.book.team.is_synced(&ws(&h.book)));
+            if restarts {
+                h.book = again(&h, 1, "book");
+            }
+            h.sync();
+            for m in h.all() {
+                let t = m.list_team().remove(0);
+                assert_eq!((t.connectors, t.chat_mode.as_deref(), t.instructions.as_str()), (vec![], Some("manual"), "Review every PR."), "restarts: {restarts}");
+            }
+        }
+    }
+
+    /// X127: what a home brings as team sync comes on again is dated as made
+    /// before the switch: the central host's next change stays even at the
+    /// very next count of the switch's time, whichever of the two is called
+    /// first.
+    #[tokio::test]
+    async fn what_a_home_brings_never_ties_with_what_was_set_after_the_switch() {
+        let bin = Path::new("/opt/moonlet");
+        for name in ["book", "studio"] {
+            let (_a, mini, _) = host("mini").await;
+            let (_b, home, _) = host(name).await;
+            let sync = || {
+                for _ in 0..2 {
+                    home.apply_account(mini.account_changes_for(&home.account_version()));
+                    mini.apply_account(own_changes(&home, &mini));
+                }
+            };
+            home.set_central_account(Some("mini".into()));
+            mini.set_central_here(true);
+            mini.referee_permissions(None);
+            sync();
+            let mira = hire(&home, "Mira");
+            mini.set_team_sync(&ws(&mini), true).unwrap();
+            sync();
+            mini.set_team_sync(&ws(&mini), false).unwrap();
+            sync();
+            home.update_teammate(TeamUpdate { id: mira.id.clone(), chat_mode: Some("auto".into()), ..Default::default() }, bin).unwrap();
+            mini.set_team_sync(&ws(&mini), true).unwrap();
+            let on = mini.account_changes_for(&Default::default()).into_iter().rfind(turns_on).unwrap();
+            let next = moonlet_proto::types::Stamp { n: on.stamp.n + 1, ..on.stamp };
+            let set = moonlet_proto::types::ChangeOp::Set { field: "chat_mode".into(), value: serde_json::json!("acceptEdits") };
+            mini.apply_account(vec![Change { stamp: next, seq: mini.own_log().unwrap().1 + 1, kind: "teammate_access".into(), id: mira.id.clone(), op: set }]);
+            first_page(&mini, &home, turns_on);
+            sync();
+            for m in [&mini, &home] {
+                assert_eq!(m.list_team()[0].chat_mode.as_deref(), Some("acceptEdits"), "{name}");
+            }
+        }
+    }
+
+    /// X127: a home that already has what was set after team sync was on
+    /// again still brings what it narrowed and its pause; the central host's
+    /// next change, not heard of yet, stays all the same.
+    #[tokio::test]
+    async fn a_home_brings_what_it_narrowed_and_its_pause_over_what_was_set_since() {
+        let bin = Path::new("/opt/moonlet");
+        let access = |v: serde_json::Value| fields(v);
+        let (h, mira, _chat, _chats) = running_on_book().await;
+        switch(&h, false);
+        h.sync();
+        h.book.update_teammate(TeamUpdate { id: mira.id.clone(), connectors: Some(vec![]), max_sessions: Some(2), instructions: Some("Mine.".into()), paused: Some(true), ..Default::default() }, bin).unwrap();
+        switch(&h, true);
+        h.mini.update_on_log(&mira.id, &access(serde_json::json!({ "connectors": ["linear", "github"], "max_sessions": 8, "instructions": "Review every PR." })), Some(true), None).unwrap();
+        h.mini.update_on_log(&mira.id, &Default::default(), Some(false), None).unwrap();
+        let heard = h.mini.own_log().unwrap().1;
+        h.mini.update_on_log(&mira.id, &access(serde_json::json!({ "max_sessions": 1 })), None, None).unwrap();
+        first_page(&h.mini, &h.book, |c| c.stamp.member == h.mini.own_log().unwrap().0 && c.seq == heard);
+        h.sync();
+        for m in h.all() {
+            let t = m.list_team().remove(0);
+            assert_eq!((t.connectors, t.paused, t.max_sessions, t.instructions.as_str()), (vec![], true, Some(1), "Review every PR."));
+        }
+    }
+
+    /// X127: a resume made on a home with team sync off counts for the pause
+    /// it ended, and never for one made after team sync was on again, though
+    /// the home hears of that one later.
+    #[tokio::test]
+    async fn a_resume_a_home_brings_ends_no_pause_made_since() {
+        let bin = Path::new("/opt/moonlet");
+        for again in [false, true] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            let paused = |on: bool| TeamUpdate { id: mira.id.clone(), paused: Some(on), ..Default::default() };
+            h.book.update_teammate(paused(true), bin).unwrap();
+            h.sync();
+            switch(&h, false);
+            h.sync();
+            h.book.update_teammate(paused(false), bin).unwrap();
+            switch(&h, true);
+            if again {
+                h.mini.update_on_log(&mira.id, &fields(serde_json::json!({ "role": "QA lead" })), Some(false), None).unwrap();
+                h.mini.update_on_log(&mira.id, &Default::default(), Some(true), None).unwrap();
+            }
+            first_page(&h.mini, &h.book, turns_on);
+            h.sync();
+            assert_eq!(h.all().map(|m| m.list_team()[0].paused), [again; 3], "paused again: {again}");
+        }
+    }
+
     /// X127: a home offers what was changed on it, never a value it only
     /// kept: one it missed the change of, before team sync was turned on
     /// last, is taken.
@@ -2244,6 +2377,40 @@ mod tests {
             again.set_central_here(n == 0);
             again.sync_team();
             assert_eq!(again.list_team()[0].home.as_deref(), Some("air"), "{name}");
+        }
+    }
+
+    /// X127: a record that the central host was replaced, dated almost a day
+    /// ahead and at the highest count, makes the teammates wait once: the
+    /// central host starts one new term, also over a restart, and the home
+    /// given then counts on every Mac.
+    #[tokio::test]
+    async fn a_record_dated_ahead_that_the_central_host_was_replaced_asks_once() {
+        for n in [0, u32::MAX] {
+            let (mut h, mira, _chat, _chats) = running_on_book().await;
+            let began = |m: &SessionManager| m.account_changes_for(&Default::default()).iter().filter(|c| c.stamp.member.starts_with("mini") && matches!(&c.op, moonlet_proto::types::ChangeOp::Set { field, .. } if field == "since") && c.kind == "referee").count();
+            let before = began(&h.mini);
+            let (name, count) = h.book.own_log().unwrap();
+            let stamp = moonlet_proto::types::Stamp { ms: now_ms() + 23 * 3_600_000, n, member: name };
+            h.book.apply_account(vec![Change { stamp, seq: count + 1, kind: "referee".into(), id: "mini".into(), op: moonlet_proto::types::ChangeOp::Set { field: "replaced_by".into(), value: serde_json::json!("book") } }]);
+            h.sync();
+            h.sync();
+            assert_eq!(h.all().map(|m| (runs(&h, &mira.id).len(), matches!(m.list_team()[0].home_wait, Some(HomeWait::Choose { .. })))), [(0, true); 3]);
+            h.mini = reopen(h._homes[0].path(), "mini");
+            h.mini.set_central_here(true);
+            h.mini.referee_permissions(None);
+            h.mini.sync_team();
+            h.sync();
+            h.mini.move_teammate_home(&mira.id, "air", 0).unwrap();
+            h.sync();
+            confirm(&h.air, &mira.id, listed(&h.air, &mira.id).unwrap().1).unwrap();
+            h.sync();
+            h.sync();
+            assert_eq!((began(&h.mini), runs(&h, &mira.id)), (before + 1, vec!["air"]), "count {n}");
+            for m in h.all() {
+                let t = m.list_team().remove(0);
+                assert_eq!((t.home.as_deref(), t.home_wait), (Some("air"), None), "count {n}");
+            }
         }
     }
 
@@ -4345,7 +4512,8 @@ mod tests {
                 self.mates.iter_mut().for_each(|m| m.may_have = true);
             }
             // Access changed on the log after team sync was turned on stays,
-            // so one set here alone before is over as it is on here.
+            // so one set here alone before is over as it is on here, but for
+            // a narrower one.
             for (at, from) in [(i, c), (c, i)] {
                 if !self.wide || !self.macs[at].m.team.is_synced(&ws) {
                     continue;
@@ -4355,7 +4523,7 @@ mod tests {
                 let on = |by: Option<usize>| self.ons.iter().rfind(|(_, c)| by.is_none_or(|b| b == *c)).map_or(0, |(d, _)| *d);
                 let on_at = on(None).min(on(Some(self.macs[at].central).filter(|b| self.ons.iter().any(|(_, c)| c == b))));
                 let (knows, theirs) = (&self.macs[at].knows, &self.macs[from].log);
-                let since = |d: &usize| theirs.iter().any(|x| *x >= on_at && !knows.contains(x) && self.did[*x].of == self.did[*d].of && self.did[*x].field == self.did[*d].field);
+                let since = |d: &usize| theirs.iter().any(|x| *x >= on_at && !knows.contains(x) && self.did[*x].of == self.did[*d].of && self.did[*x].field == self.did[*d].field && !Self::within(&self.did[*d].field, &self.did[*d].value, &self.did[*x].value));
                 let gone: Vec<usize> = knows.difference(&self.macs[at].log).copied().filter(|d| Self::is_access(&self.did[*d].field) && since(d)).collect();
                 for d in gone {
                     self.macs[at].knows.remove(&d);
