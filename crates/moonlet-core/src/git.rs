@@ -1133,20 +1133,48 @@ pub async fn push(dir: &Path, branch: Option<&str>, merged_head: Option<&str>) -
     Ok(())
 }
 
-/// Deletes `branch` on origin, as GitHub's "Delete branch" would (X55).
-/// One origin no longer has, as after GitHub deleted a merged PR's branch,
-/// is not an error: only its stale `origin/<branch>` goes.
-pub async fn delete_remote_branch(repo: &Path, branch: &str) -> Result<()> {
-    let pushed = git(repo, &["push", "--quiet", "--delete", "--", "origin", branch]).await;
-    match pushed {
+/// Deletes `branch` on origin, as GitHub's "Delete branch" would (X55),
+/// only while it is still at `merged_head`, its merged PR's head commit:
+/// one that moved on, or whose merged head is not known here, stays and is
+/// an error saying so. One origin no longer has, as after GitHub deleted a
+/// merged PR's branch, is not an error: only its stale `origin/<branch>` goes.
+pub async fn delete_remote_branch(repo: &Path, branch: &str, merged_head: Option<&str>) -> Result<()> {
+    let Some(head) = known_commit(repo, merged_head).await else {
+        if on_origin(repo, branch).await? {
+            bail!("kept on origin: its merged PR's head commit isn't known here");
+        }
+        return forget_origin_branch(repo, branch).await;
+    };
+    let lease = format!("--force-with-lease={branch}:{head}");
+    match git(repo, &["push", "--quiet", &lease, "--delete", "--", "origin", branch]).await {
         Ok(_) => Ok(()),
-        Err(failed) if gone_on_origin(&format!("{failed:#}"), branch) => {
-            let tracking = format!("refs/remotes/origin/{branch}");
-            git(repo, &["update-ref", "-d", &tracking]).await?;
-            Ok(())
+        Err(failed) if gone_on_origin(&format!("{failed:#}"), branch) => forget_origin_branch(repo, branch).await,
+        Err(failed) if lease_refused(&format!("{failed:#}"), branch) => {
+            if on_origin(repo, branch).await? {
+                bail!("kept on origin: it has commits its merged PR doesn't have");
+            }
+            forget_origin_branch(repo, branch).await
         }
         Err(failed) => Err(failed),
     }
+}
+
+/// Whether origin has `branch` now, asked of origin itself.
+async fn on_origin(repo: &Path, branch: &str) -> Result<bool> {
+    let head = format!("refs/heads/{branch}");
+    let listed = git_text(repo, &["ls-remote", "origin", &head]).await?;
+    Ok(listed.lines().any(|l| l.split_once('\t').is_some_and(|(_, name)| name == head)))
+}
+
+async fn forget_origin_branch(repo: &Path, branch: &str) -> Result<()> {
+    git(repo, &["update-ref", "-d", &format!("refs/remotes/origin/{branch}")]).await?;
+    Ok(())
+}
+
+/// Whether origin refused to delete `branch` because it is not where the
+/// push's lease said it was.
+fn lease_refused(failure: &str, branch: &str) -> bool {
+    failure.contains(&format!("(delete) -> {branch} (stale info)"))
 }
 
 /// Whether `git push --delete` of `branch` failed because origin no longer
@@ -2048,6 +2076,112 @@ pub(crate) mod tests {
         };
         assert!(untracked.contains("+hello"));
         assert!(diff(p, "../etc/passwd", None, false).await.is_err());
+    }
+
+    #[test]
+    fn a_lease_origin_refused_is_told_from_other_failures() {
+        // `git push --force-with-lease --delete` under LC_ALL=C, git 2.54.0, captured 2026-12-27.
+        let moved = "git push --quiet --force-with-lease=x:6d158d8 --delete -- origin x: To /tmp/o.git\n \
+            ! [rejected]        (delete) -> x (stale info)\n\
+            error: failed to push some refs to '/tmp/o.git'";
+        assert!(lease_refused(moved, "x"));
+        assert!(!lease_refused(moved, "y"));
+        assert!(!gone_on_origin(moved, "x"));
+        assert!(!lease_refused("fatal: Could not read from remote repository.", "x"));
+    }
+
+    /// A clone on `moonlet/fix`, pushed to a bare origin, and the commit
+    /// it was pushed at: the merged PR's head.
+    async fn pushed_branch() -> (tempfile::TempDir, tempfile::TempDir, String) {
+        let dir = repo().await;
+        let p = dir.path();
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "-q", "--bare", "-b", "main"]).await.unwrap();
+        git(p, &["remote", "add", "origin", origin.path().to_str().unwrap()]).await.unwrap();
+        git(p, &["push", "-q", "origin", "main"]).await.unwrap();
+        git(p, &["checkout", "-q", "-b", "moonlet/fix"]).await.unwrap();
+        git(p, &["commit", "-q", "--allow-empty", "-m", "fix"]).await.unwrap();
+        git(p, &["push", "-q", "-u", "origin", "moonlet/fix"]).await.unwrap();
+        let head = git_text(p, &["rev-parse", "HEAD"]).await.unwrap();
+        (dir, origin, head)
+    }
+
+    async fn refs(dir: &Path, pattern: &str) -> String {
+        git_text(dir, &["for-each-ref", "--format=%(refname) %(subject)", pattern]).await.unwrap()
+    }
+
+    const MOVED_ON: &str = "kept on origin: it has commits its merged PR doesn't have";
+    const NO_HEAD: &str = "kept on origin: its merged PR's head commit isn't known here";
+
+    #[tokio::test]
+    async fn a_branch_pushed_to_after_its_merge_stays_on_origin() {
+        let (dir, origin, head) = pushed_branch().await;
+        git(dir.path(), &["commit", "-q", "--allow-empty", "-m", "later"]).await.unwrap();
+        git(dir.path(), &["push", "-q", "origin", "moonlet/fix"]).await.unwrap();
+
+        let e = delete_remote_branch(dir.path(), "moonlet/fix", Some(&head)).await.unwrap_err();
+
+        assert_eq!(format!("{e:#}"), MOVED_ON);
+        assert_eq!(refs(origin.path(), "refs/heads/moonlet").await, "refs/heads/moonlet/fix later");
+    }
+
+    #[tokio::test]
+    async fn a_commit_pushed_from_another_clone_stays_on_origin() {
+        let (dir, origin, head) = pushed_branch().await;
+        let other = tempfile::tempdir().unwrap();
+        git(other.path(), &["clone", "-q", "-b", "moonlet/fix", origin.path().to_str().unwrap(), "."]).await.unwrap();
+        git(other.path(), &["-c", "user.name=o", "-c", "user.email=o@o", "commit", "-q", "--allow-empty", "-m", "elsewhere"]).await.unwrap();
+        git(other.path(), &["push", "-q", "origin", "moonlet/fix"]).await.unwrap();
+
+        let e = delete_remote_branch(dir.path(), "moonlet/fix", Some(&head)).await.unwrap_err();
+
+        assert_eq!(format!("{e:#}"), MOVED_ON);
+        assert_eq!(refs(origin.path(), "refs/heads/moonlet").await, "refs/heads/moonlet/fix elsewhere");
+    }
+
+    #[tokio::test]
+    async fn a_branch_at_its_squash_merged_prs_head_is_deleted() {
+        let (dir, origin, head) = pushed_branch().await;
+        let p = dir.path();
+        // The squash merge: main gets a commit of its own, without the head.
+        git(p, &["checkout", "-q", "main"]).await.unwrap();
+        git(p, &["commit", "-q", "--allow-empty", "-m", "fix (#1)"]).await.unwrap();
+        git(p, &["push", "-q", "origin", "main"]).await.unwrap();
+        git(p, &["branch", "-q", "-D", "moonlet/fix"]).await.unwrap();
+
+        delete_remote_branch(p, "moonlet/fix", Some(&head)).await.unwrap();
+
+        assert_eq!(refs(origin.path(), "refs/heads/moonlet").await, "");
+        assert_eq!(refs(p, "refs/remotes/origin/moonlet").await, "");
+    }
+
+    #[tokio::test]
+    async fn a_branch_origin_no_longer_has_is_no_error_and_its_stale_ref_goes() {
+        for known in [true, false] {
+            for stale in [true, false] {
+                let (dir, origin, head) = pushed_branch().await;
+                git(origin.path(), &["branch", "-q", "-D", "moonlet/fix"]).await.unwrap();
+                if !stale {
+                    git(dir.path(), &["update-ref", "-d", "refs/remotes/origin/moonlet/fix"]).await.unwrap();
+                }
+
+                let done = delete_remote_branch(dir.path(), "moonlet/fix", known.then_some(head.as_str())).await;
+
+                assert!(done.is_ok(), "head known: {known}, stale ref: {stale}: {done:?}");
+                assert_eq!(refs(dir.path(), "refs/remotes/origin/moonlet").await, "");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_branch_stays_on_origin_without_a_merged_head() {
+        let (dir, origin, _) = pushed_branch().await;
+        // None, an option, and a commit this clone does not have.
+        for head in [None, Some("--mirror"), Some("0123456789012345678901234567890123456789")] {
+            let e = delete_remote_branch(dir.path(), "moonlet/fix", head).await.unwrap_err();
+            assert_eq!(format!("{e:#}"), NO_HEAD, "{head:?}");
+        }
+        assert_eq!(refs(origin.path(), "refs/heads/moonlet").await, "refs/heads/moonlet/fix fix");
     }
 
     #[tokio::test]

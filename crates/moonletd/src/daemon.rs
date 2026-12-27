@@ -6045,7 +6045,7 @@ impl Daemon {
                 ));
             }
         }
-        Ok(m::SessionArchive { id, remove_worktree, delete_branch: false, delete_remote: false })
+        Ok(m::SessionArchive { id, remove_worktree, delete_branch: false, delete_remote: false, merged_head: None })
     }
 
     /// What `moonlet session restore` may restore (X22): an archived
@@ -6746,6 +6746,7 @@ impl Daemon {
                                 remove_worktree: plan.remove_worktree,
                                 delete_branch: plan.delete_branch,
                                 delete_remote: plan.delete_remote,
+                                merged_head,
                             };
                             // Recorded first, so the change that archives it
                             // already says why: the app's toast reads both at once.
@@ -10505,6 +10506,9 @@ impl Daemon {
                 let mut r: m::SessionArchive = params(p)?;
                 if unproven_local(conn) {
                     r = self.agent_archive(conn, r.id).await?;
+                }
+                if r.delete_remote {
+                    r.merged_head = self.sessions.merged_head(&r.id).or(r.merged_head);
                 }
                 ok(self.archive_session(r).await.map_err(internal)?)
             }

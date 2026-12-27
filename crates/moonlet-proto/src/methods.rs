@@ -2281,6 +2281,11 @@ pub struct SessionArchive {
     /// is reported, not fatal.
     #[serde(default)]
     pub delete_remote: bool,
+    /// The head commit of the branch's merged PR: `delete_remote` deletes
+    /// the branch only while origin has it there. The daemon's own answer
+    /// wins over the app's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_head: Option<String>,
 }
 
 fn yes() -> bool {

@@ -503,7 +503,11 @@ async function runArchive(c: PickedSession, flags: ReturnType<typeof archiveFlag
   try {
     // Its terminals stop with the archive; what else it runs stops first.
     if (stops) await stopForArchive(c.host, c.ws.id);
-    const done = await rpc<SessionArchived | boolean>(c.host, M.sessionArchive, { id: c.ws.id, ...flags });
+    const done = await rpc<SessionArchived | boolean>(c.host, M.sessionArchive, {
+      id: c.ws.id,
+      ...flags,
+      merged_head: unpushedParams(c.ws, useStore.getState().prs[key]).merged_head,
+    });
     if (typeof done === "object" && done.remote_error) toast(`Couldn't delete ${c.ws.branch} on origin: ${done.remote_error}`, "error");
     setArchiving(key, { loader, done: true, folding: false });
     await sleep(ARCHIVE_MIN_MS - (Date.now() - started));
