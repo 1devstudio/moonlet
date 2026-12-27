@@ -4409,6 +4409,7 @@ async fn a_designs_agent_that_is_not_running_starts_again_from_its_pages() {
         .unwrap();
     let again = started["agent"].as_u64().expect("an agent") as u32;
     assert_ne!(again, first);
+    assert_eq!(started["started"], true);
     let user = dir.join("claude-user");
     let told = until_contains(move || std::fs::read_to_string(&user).unwrap_or_default(), "design check --fix").await;
     assert!(told.contains("its pages are written already. Read them, then wait for what the user asks. Its brief was: A left nav"), "{told}");
@@ -4416,7 +4417,7 @@ async fn a_designs_agent_that_is_not_running_starts_again_from_its_pages() {
     assert!(args.lines().last().unwrap().contains("--permission-mode auto "), "{args}");
 
     let twice: serde_json::Value = c.request(methods::DESIGN_AGENT_START, &design).await.unwrap();
-    assert_eq!(twice["agent"].as_u64(), Some(again as u64));
+    assert_eq!((twice["agent"].as_u64(), &twice["started"]), (Some(again as u64), &serde_json::json!(false)));
     let terminals: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
     assert_eq!(terminals.iter().filter(|t| t.chat).count(), 1, "{terminals:?}");
     let list: serde_json::Value = c.request(methods::DESIGN_LIST, serde_json::json!({"workspace": ws})).await.unwrap();

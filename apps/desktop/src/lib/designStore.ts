@@ -5,7 +5,7 @@
 
 import { create } from "zustand";
 import { DaemonError, onDaemonEvent, onHostStatus, rpc } from "./daemon";
-import { EV, M, type ChatState, type Design, type DesignCard, type CommentChange, type DesignComment, type DesignChanged, type DesignSnapshot, type DesignCover, type DesignCreated, type DesignOpen, type DesignSystem, type DesignSystemCreated, type DesignSystemUpdated } from "./protocol";
+import { EV, M, type ChatState, type Design, type DesignAgentStarted, type DesignCard, type CommentChange, type DesignComment, type DesignChanged, type DesignSnapshot, type DesignCover, type DesignCreated, type DesignOpen, type DesignSystem, type DesignSystemCreated, type DesignSystemUpdated } from "./protocol";
 import { isShown, parseWsKey, wsKey } from "./workspaces";
 import { syncNotice } from "./designSync";
 import { moveConfirm, type Owned } from "./designCopies";
@@ -736,13 +736,9 @@ function agentMode(): string {
   return startWithNow().mode;
 }
 
-/** The agent each design made here started with, by design. */
-const firstAgents = new Map<string, number>();
-
 /** **Create design**: makes the design and starts its agent with the brief (X65). */
 export async function createDesign(host: string, workspace: string, n: { name: string; system: string; brief: string }): Promise<DesignCreated> {
   const created = await rpc<DesignCreated>(host, M.designCreate, { workspace, name: n.name, system: n.system, brief: n.brief, mode: agentMode() });
-  if (created.agent !== null) firstAgents.set(itemKey(host, workspace, created.slug), created.agent);
   await loadDesigns(host, workspace, true).catch(() => {});
   return created;
 }
@@ -752,11 +748,11 @@ export async function createDesign(host: string, workspace: string, n: { name: s
  *  last conversation when the daemon kept one, else starts with the brief.
  *  `fresh` (New conversation) starts over. Then lists the designs again, so
  *  its chat shows. */
-export async function startDesignAgent(host: string, workspace: string, slug: string, fresh = false): Promise<Design> {
+export async function startDesignAgent(host: string, workspace: string, slug: string, fresh = false): Promise<DesignAgentStarted> {
   const key = itemKey(host, workspace, slug);
   useDesign.setState((s) => ({ agentStarts: [...s.agentStarts, key] }));
   try {
-    const design = await rpc<Design>(host, M.designAgentStart, { ...designRef(workspace, slug), mode: agentMode(), ...(fresh ? { fresh: true } : {}) });
+    const design = await rpc<DesignAgentStarted>(host, M.designAgentStart, { ...designRef(workspace, slug), mode: agentMode(), ...(fresh ? { fresh: true } : {}) });
     await loadDesigns(host, workspace, true).catch(() => {});
     return design;
   } finally {
@@ -770,7 +766,7 @@ export async function startDesignAgent(host: string, workspace: string, slug: st
 
 /** **New conversation** (X65): the design's agent starts over with its
  *  brief, its current conversation closed. */
-export function newConversation(host: string, workspace: string, slug: string): Promise<Design> {
+export function newConversation(host: string, workspace: string, slug: string): Promise<DesignAgentStarted> {
   return startDesignAgent(host, workspace, slug, true);
 }
 
@@ -791,10 +787,10 @@ export async function openDesignAgent(host: string, workspace: string, design: D
   if (agent !== null || design.owner || opened.has(key)) return;
   opened.add(key);
   try {
-    const { agent: got } = await startDesignAgent(host, workspace, design.slug);
-    // It was running already, only not listed yet with its terminal, as while
-    // its design is being made: nothing started, so one starts once it is gone.
-    if (got !== null && (got === design.agent || got === firstAgents.get(key))) opened.delete(key);
+    const { started } = await startDesignAgent(host, workspace, design.slug);
+    // It was running already, only not listed yet, as while its design is
+    // being made: nothing started, so one starts once it is gone.
+    if (started === false) opened.delete(key);
   } catch (e) {
     toast(`${design.name}'s agent did not start: ${errorMessage(e)}`, "error");
   }
@@ -819,13 +815,24 @@ export async function createFromNewDesign(host: string, workspace: string, n: { 
 
 /** Removes a design and stops its agent. */
 export async function removeDesign(host: string, workspace: string, slug: string): Promise<void> {
-  await rpc(host, M.designRemove, designRef(workspace, slug));
+  // Its agent ends first, while its screen still shows: none starts for it.
+  const item = itemKey(host, workspace, slug);
+  const had = opened.has(item);
+  opened.add(item);
+  try {
+    await rpc(host, M.designRemove, designRef(workspace, slug));
+  } catch (e) {
+    if (!had) opened.delete(item);
+    throw e;
+  }
   const key = wsKey(host, workspace);
   useDesign.setState((s) => ({ designShown: s.designShown[key] === slug ? { ...s.designShown, [key]: null } : s.designShown }));
   const timer = itemKey(host, workspace, slug);
   clearTimeout(checkTimers[timer]);
   delete checkTimers[timer];
   await loadDesigns(host, workspace, true).catch(() => {});
+  // A design made later under its name is another one.
+  opened.delete(item);
 }
 
 /** **Update** (X65): a session design's two copies of its design system

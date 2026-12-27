@@ -380,6 +380,15 @@ pub struct DesignCreated {
     pub agent_error: Option<String>,
 }
 
+/// `design.agent.start`'s answer (X65): the design, and whether an agent
+/// started, not when the one running was given back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignAgentStarted {
+    #[serde(flatten)]
+    pub design: DesignInfo,
+    pub started: bool,
+}
+
 /// Which agent of Design mode a terminal is (X65).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -83,6 +83,9 @@ impl Failure {
     }
 }
 
+/// How long a closed render window may take to go.
+const CLOSING: Duration = Duration::from_secs(5);
+
 /// The card painted, from its frame's post until the snapshot.
 const PAINT: Duration = Duration::from_millis(300);
 
@@ -171,6 +174,12 @@ async fn render(app: &AppHandle, ask: DesignRender) -> Result<Value, Failure> {
         tracing::warn!("closing the render window: {f}");
         if let Some(w) = app.get_webview_window(LABEL) {
             let _ = w.destroy();
+            // It goes a moment later: until then the next card would be given
+            // to it, and wait for a page that never gets ready.
+            let gone = Deadline::at(Instant::now(), CLOSING);
+            while app.get_webview_window(LABEL).is_some() && !gone.left().is_zero() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         }
         renderer.page_ready.send_replace(false);
         renderer.waiting.lock().unwrap().clear();

@@ -5,7 +5,7 @@ import { agentOnScreen, goToAgent, useStore } from "./store";
 import { designCanvasKey, pageKey, pageOfKey, commentsOf, historyOf, keepComment, loadComments, loadHistory, sendComments, sendingOf, resolveComment, sessionDesignsOf, shownSessionDesign, showSessionDesign, unseenOf, updateSystem, justOpened, tookOpened, pickDesignTab, kitRevOf, builtRevOf } from "./designStore";
 import { cardUrl } from "./designView";
 import { pageRevReader, startFromProjectDesign } from "./designStore";
-import { adoptDesign, agentStarting, createDesign, newConversation, openDesignAgent, startDesignAgent, syncSystem } from "./designStore";
+import { adoptDesign, agentStarting, createDesign, newConversation, openDesignAgent, removeDesign, startDesignAgent, syncSystem } from "./designStore";
 import { moveToWorkspace, openDesign, shareDesign, unshareDesign, shownDesignPlace } from "./designStore";
 import { cardRevOf, cardsOf, checkDesign, createFromNewDesign, createSystem, designsOf, detectStack, latestOf, loadCards, loadDesigns, loadSystems, openCard, saveViewport, pageRevOf, problemsOf, shownCard, shownDesign, shownSystem, showDesign, showSystem, startDesign, systemNameOf, systemsOf, useDesign } from "./designStore";
 
@@ -355,29 +355,41 @@ describe("a Design mode agent's permission mode", () => {
   });
 
   it("still starts a design's agent once it is gone, when opening the design found it running", async () => {
-    // The design is listed with its agent 12 before the terminals are: the
-    // screen shows no agent yet, and the daemon gives the one that runs.
-    answers["design.agent.start"] = () => design({ slug: "listed-first", agent: 12 });
-    answers["design.list"] = () => [design({ slug: "listed-first", agent: 12 })];
-    await openDesignAgent("local", "w-1devstudio", design({ slug: "listed-first", agent: 12 }), null);
-    // Agent 12 ends: a new one starts, once.
-    answers["design.agent.start"] = () => design({ slug: "listed-first", agent: 13 });
-    await openDesignAgent("local", "w-1devstudio", design({ slug: "listed-first", agent: 12 }), null);
-    await openDesignAgent("local", "w-1devstudio", design({ slug: "listed-first", agent: 13 }), null);
-    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(2);
+    // Shown before its agent is listed, as while the design is being made,
+    // copied or moved: the daemon gives the one that runs, and starts none.
+    const starts = () => calls.filter((c) => c.method === "design.agent.start").length;
+    const open = (agent: number | null) => openDesignAgent("local", "w-1devstudio", design({ slug: "just-made", agent }), null);
+    answers["design.list"] = () => [design({ slug: "just-made", agent: 12 })];
+    answers["design.agent.start"] = () => ({ ...design({ slug: "just-made", agent: 12 }), started: false });
+    await open(null);
+    // Agent 12 ends: a new one starts. That start was real, so it is the last.
+    answers["design.agent.start"] = () => ({ ...design({ slug: "just-made", agent: 13 }), started: true });
+    await open(12);
+    await open(13);
+    expect(starts()).toBe(2);
   });
 
-  it("still starts a new design's agent once it is gone, when the design was listed before its agent", async () => {
-    answers["design.create"] = () => ({ ...design({ slug: "just-made", agent: 12 }), agent_error: null });
-    answers["design.list"] = () => [design({ slug: "just-made", agent: null })];
-    await createDesign("local", "w-1devstudio", { name: "Just made", system: "moonlet-desktop", brief: "A page" });
-    answers["design.agent.start"] = () => design({ slug: "just-made", agent: 12 });
-    await openDesignAgent("local", "w-1devstudio", design({ slug: "just-made", agent: null }), null);
-    // Agent 12 ends: a new one starts. That start was real, so it is the last.
-    answers["design.agent.start"] = () => design({ slug: "just-made", agent: 13 });
-    await openDesignAgent("local", "w-1devstudio", design({ slug: "just-made", agent: 12 }), null);
-    await openDesignAgent("local", "w-1devstudio", design({ slug: "just-made", agent: 13 }), null);
-    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(2);
+  it("counts a start as the design's one when an older daemon does not say whether it was", async () => {
+    answers["design.list"] = () => [design({ slug: "older", agent: 12 })];
+    answers["design.agent.start"] = () => design({ slug: "older", agent: 12 });
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "older", agent: null }), null);
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "older", agent: 12 }), null);
+    expect(calls.filter((c) => c.method === "design.agent.start")).toHaveLength(1);
+  });
+
+  it("starts no agent for a design being removed, and starts one again when the removal fails", async () => {
+    const gone = design({ slug: "to-remove", agent: 12 });
+    answers["design.list"] = () => [gone];
+    answers["design.agent.start"] = () => ({ ...gone, agent: 13, started: true });
+    // Its agent ends while the removal is on its way, its screen still open.
+    answers["design.remove"] = async () => {
+      await openDesignAgent("local", "w-1devstudio", gone, null);
+      throw new Error("busy");
+    };
+    await expect(removeDesign("local", "w-1devstudio", "to-remove")).rejects.toThrow("busy");
+    expect(calls.some((c) => c.method === "design.agent.start")).toBe(false);
+    await openDesignAgent("local", "w-1devstudio", gone, null);
+    expect(calls.some((c) => c.method === "design.agent.start")).toBe(true);
   });
 
   it("says a design's agent is starting until the last of two starts at once is over", async () => {

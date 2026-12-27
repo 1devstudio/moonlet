@@ -1976,6 +1976,12 @@ export interface DesignCreated extends Design {
   agent_error: string | null;
 }
 
+/** `design.agent.start`'s answer: the design, and whether an agent started,
+ *  false when it was running already; an older daemon does not say. */
+export interface DesignAgentStarted extends Design {
+  started?: boolean;
+}
+
 /** `design.open`: show this design; with `spawned_by`, an agent started it,
  * and the app shows a toast instead of moving the focus (X65). */
 export interface DesignOpen {

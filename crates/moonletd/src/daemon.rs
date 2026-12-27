@@ -4943,12 +4943,12 @@ impl Daemon {
                     )
                 });
                 let conversation = if fresh { Conversation::New } else { Conversation::Last };
-                self.start_design_agent_with(&at, intro, mode, conversation).await.map_err(|e| match e.downcast_ref::<DesignBusy>() {
+                let (_, started) = self.start_design_agent_with(&at, intro, mode, conversation).await.map_err(|e| match e.downcast_ref::<DesignBusy>() {
                     Some(busy) => RpcError::new("busy", busy.to_string()),
                     None => RpcError::new("agent", format!("{e:#}")),
                 })?;
                 let design = blocking(move || store.design(&at)).await?;
-                ok(self.design_info(design, &self.terminals.list()))
+                ok(moonlet_proto::types::DesignAgentStarted { design: self.design_info(design, &self.terminals.list()), started })
             }
             m::DESIGN_REMOVE => {
                 let r: m::DesignRef = params(p)?;
@@ -5171,15 +5171,16 @@ impl Daemon {
     /// whose last conversation was kept goes on from it instead (see
     /// [`Self::start_design_agent_with`]).
     async fn start_design_agent(&self, at: &DesignAt, intro: Option<String>, mode: Option<String>) -> anyhow::Result<u32> {
-        self.start_design_agent_with(at, intro, mode, Conversation::Last).await
+        Ok(self.start_design_agent_with(at, intro, mode, Conversation::Last).await?.0)
     }
 
     /// [`Self::start_design_agent`], which `conversation` says how to begin:
     /// `Last` goes on from the conversation kept for the design, if any,
     /// sending nothing until the user's next message; `New` (New
     /// conversation) stops a running agent, refused within its turn
-    /// ([`DesignBusy`]), and forgets a kept conversation first.
-    async fn start_design_agent_with(&self, at: &DesignAt, intro: Option<String>, mode: Option<String>, conversation: Conversation) -> anyhow::Result<u32> {
+    /// ([`DesignBusy`]), and forgets a kept conversation first. Gives the
+    /// agent, and whether it started: not when it was running already.
+    async fn start_design_agent_with(&self, at: &DesignAt, intro: Option<String>, mode: Option<String>, conversation: Conversation) -> anyhow::Result<(u32, bool)> {
         use moonlet_core::design::agent;
         use moonlet_proto::types::{DesignAgent, DesignAgentKind};
         let lock = self.lock_of(at, DesignLock::Agent);
@@ -5191,7 +5192,7 @@ impl Daemon {
         let fresh = conversation == Conversation::New;
         if let Some(running) = self.design_agent(at).await.map_err(|e| anyhow::anyhow!("{}", e.message))? {
             if !fresh {
-                return Ok(running.id);
+                return Ok((running.id, false));
             }
             // Under the lock, so no turn starts between the look and the stop.
             if matches!(running.agent_state, moonlet_proto::types::AgentState::Working | moonlet_proto::types::AgentState::Blocked) {
@@ -5237,7 +5238,7 @@ impl Daemon {
         // A shared design has no workspace (X95): its system's first source's.
         let profile = if workspace == LIBRARY { source.and_then(|p| self.workspace_holding(&p)) } else { Some(workspace.clone()) };
         let Some(kept) = kept else {
-            return self.agent_chat(&launch, mode, tag, profile, |id| self.design.set_design_agent(at, id));
+            return self.agent_chat(&launch, mode, tag, profile, |id| self.design.set_design_agent(at, id)).map(|id| (id, true));
         };
         // Its kept conversation, in the folder it is in now.
         let info = self.chats.create_moved(agent_chat_create(&launch, mode, tag, profile)?, kept.state, &kept.cwd, kept.claude.as_deref().map(Path::new))?;
@@ -5266,7 +5267,7 @@ impl Daemon {
         for line in lost.iter().chain(&found) {
             self.tell_referrer(&moonlet_core::artifact::refs::chat_key(info.id), line);
         }
-        Ok(info.id)
+        Ok((info.id, true))
     }
 
     /// Stops the chat `agent` of workspace design `at`, keeping its

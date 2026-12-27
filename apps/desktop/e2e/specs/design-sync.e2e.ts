@@ -57,8 +57,11 @@ describe("Design system sync", () => {
     progress("cards", "1 of 3");
     const steps = $('//ol[@aria-label="Sync steps"]');
     await expect(steps.$('.//li[contains(., "Inventory")]')).toHaveText(expect.stringContaining("3 changed, 1 new, 1 gone"));
-    await expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("Cards"));
-    await expect(steps.$('.//span[@aria-current="step"]')).toHaveText(expect.stringContaining("1 of 3"));
+    // The text is in the search: a step found once stays in the page when the
+    // next one becomes current, and its text never becomes the next one's.
+    const current = (text: string) => steps.$(`.//span[@aria-current="step"][contains(., "${text}")]`);
+    await expect(current("Cards")).toBeExisting();
+    await expect(current("1 of 3")).toBeExisting();
   });
 
   it("stops the sync, then shows what it left: a card edited by hand beside the sync's version", async () => {
