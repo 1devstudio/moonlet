@@ -139,6 +139,19 @@ pub fn schedule_due(r: &Routine, now: u64, offset_s: i64) -> Option<u64> {
     (r.on && fresh && now >= due && now - due < LATE_MS).then_some(due)
 }
 
+/// When routine `r` runs, in words: "every working day at 9:00".
+pub fn when_text(r: &Routine) -> String {
+    let days = if r.working_days { ", on working days" } else { "" };
+    match &r.when {
+        RoutineWhen::Schedule { at } => format!("every {}day at {at}", if r.working_days { "working " } else { "" }),
+        RoutineWhen::Task { board, column } => format!("when a task lands in {column} on {board}{days}"),
+        RoutineWhen::Session { change } => {
+            let does = if change == "pr_merged" { "merges" } else { "is ready" };
+            format!("when the pull request of a session it started {does}{days}")
+        }
+    }
+}
+
 /// Whether routine `r` runs today at all: it is on, and today is a working
 /// day when it asks for one.
 pub fn runs_today(r: &Routine, now: u64, offset_s: i64) -> bool {

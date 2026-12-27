@@ -9,6 +9,7 @@ mod design;
 mod exec;
 mod hook;
 mod ps;
+mod routine;
 mod session;
 mod task;
 mod term;
@@ -270,6 +271,12 @@ enum TeamAction {
     /// do its instructions, routines and resuming it when it already does
     /// much unasked.
     Set(TeamSetArgs),
+    /// What a teammate does on its own (X148): at a time of day, when a task
+    /// lands in a column, or when a pull request is ready or merges.
+    Routine {
+        #[command(subcommand)]
+        action: routine::RoutineAction,
+    },
     /// Ask the user to hire a teammate in this workspace (X141). Nothing is
     /// hired until the user allows it in moonlet; change the rest of its
     /// profile with `team set` after.
@@ -1411,6 +1418,7 @@ async fn run(cmd: Cmd, socket: PathBuf) -> Result<()> {
                     let done: methods::TeamSetDone = c.request(methods::TEAM_SET, set).await.map_err(plain)?;
                     print!("{}", team_set_lines(&done));
                 }
+                TeamAction::Routine { action } => team_routine(&mut c, terminal, token, action).await?,
                 TeamAction::Allow { request } => {
                     let allow = methods::TeamPermission { terminal, token, id: request, allow: true, message: None };
                     let _: serde_json::Value = c.request(methods::TEAM_PERMISSION, allow).await.map_err(plain)?;
@@ -1967,6 +1975,65 @@ fn team_set_lines(done: &methods::TeamSetDone) -> String {
         out.push_str("Tell the user it waits for them; it is not changed until they allow it.\n");
     }
     out
+}
+
+/// `moonlet team routine …` (X148): one routine at a time, so one made in
+/// the app after the list was read stays.
+async fn team_routine(c: &mut Client, terminal: TerminalId, token: String, action: routine::RoutineAction) -> Result<()> {
+    use routine::RoutineAction;
+    let (teammate, verb) = match &action {
+        RoutineAction::Ls { teammate, .. } => (teammate.clone(), ""),
+        RoutineAction::Add { teammate, .. } => (Some(teammate.clone()), "Added"),
+        RoutineAction::Set { teammate, .. } => (Some(teammate.clone()), "Changed"),
+        RoutineAction::Rm { teammate, .. } => (Some(teammate.clone()), "Removed"),
+    };
+    let ask = methods::TeamRoutines { terminal, token: token.clone(), teammate };
+    let read: Vec<methods::TeammateRoutines> = c.request(methods::TEAM_ROUTINES, ask.clone()).await.map_err(plain)?;
+    if let RoutineAction::Ls { json, .. } = action {
+        if json {
+            println!("{}", serde_json::to_string_pretty(&read)?);
+        } else {
+            let now = moonlet_core::paths::now_ms();
+            print!("{}", routine::lines(&read, |at| routine::ago(now.saturating_sub(at))));
+        }
+        return Ok(());
+    }
+    let of = read.into_iter().next().context("no such teammate")?;
+    let mut unchecked = false;
+    let (changes, name) = if let RoutineAction::Rm { routine, .. } = &action {
+        let r = routine::find(&of, routine)?;
+        (methods::TeamUpdate { delete_routine: Some(r.id.clone()), ..Default::default() }, r.name.clone())
+    } else {
+        let mut r = routine::made(&action, &of)?;
+        let kept = of.routines.iter().find(|k| k.id == r.id);
+        if matches!(r.when, moonlet_proto::types::RoutineWhen::Task { .. }) && kept.is_none_or(|k| k.when != r.when) {
+            let shared: Vec<methods::WorkspaceSnapshot> = c.request(methods::TEAM_TASKS, methods::TeamTerminal { terminal }).await.map_err(plain)?;
+            match shared.into_iter().next() {
+                Some(s) => r = routine::on_a_board(r, &s.snapshot)?,
+                None => unchecked = true,
+            }
+        }
+        let name = r.name.clone();
+        (methods::TeamUpdate { routine: Some(r), ..Default::default() }, name)
+    };
+    let id = changes.routine.as_ref().map(|r| r.id.clone());
+    let set = methods::TeamSet { terminal, token, teammate: of.teammate.clone(), changes };
+    let done: methods::TeamSetDone = c.request(methods::TEAM_SET, set).await.map_err(plain)?;
+    if done.ask.is_some() {
+        print!("{}", team_set_lines(&done));
+    } else if let Some(id) = id {
+        // As it was saved: with its id, and its time as moonlet writes it.
+        let saved: Vec<methods::TeammateRoutines> = c.request(methods::TEAM_ROUTINES, ask).await.map_err(plain)?;
+        let r = saved.iter().flat_map(|t| &t.routines).find(|r| if id.is_empty() { r.name == name } else { r.id == id }).context("the routine was removed meanwhile")?;
+        let to = if id.is_empty() { "to" } else { "of" };
+        println!("{verb} \"{}\" {to} {} ({}): {}.", r.name, done.teammate, r.id, routine::runs(r));
+    } else {
+        println!("{verb} \"{name}\" from {}.", done.teammate);
+    }
+    if unchecked {
+        println!("moonlet has shared no board of this workspace yet, so the board and the column are not checked.");
+    }
+    Ok(())
 }
 
 /// `moonlet team hire`: the hire that waits for the user (X141).

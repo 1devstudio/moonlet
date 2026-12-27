@@ -118,6 +118,17 @@ pub fn locate(snapshot: &Value, key: &str) -> Result<(String, String)> {
     }
 }
 
+/// The board called `name`, in any letter case: its id, and its name as
+/// the user wrote it.
+pub fn board(snapshot: &Value, name: &str) -> Result<(String, String)> {
+    let named = |b: &Value| Some((text(b, &["id"])?.to_string(), text(b, &["name"])?.to_string()));
+    let all: Vec<(String, String)> = boards(snapshot).filter_map(named).collect();
+    match all.iter().find(|(_, n)| n.eq_ignore_ascii_case(name.trim())) {
+        Some(b) => Ok(b.clone()),
+        None => bail!("no board named {name} in this workspace; its boards: {}", all.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ")),
+    }
+}
+
 /// The column of `board` that `name` means, as the board writes it: the
 /// app matches a column by its exact name.
 pub fn column(snapshot: &Value, board: &str, name: &str) -> Result<String> {

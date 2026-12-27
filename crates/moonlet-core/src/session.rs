@@ -2811,8 +2811,25 @@ impl SessionManager {
 
     /// The team of the teammate whose chat is `t`, as it sees it (X131).
     pub fn team_roster(&self, t: TerminalId) -> Result<Vec<moonlet_proto::types::TeamMember>> {
+        if self.teammate_of(t).is_some() {
+            return self.team_roster_of_chat(t);
+        }
+        // A session's agent sees who is on its workspace's team (X148).
+        let info = self.terminals.list().into_iter().find(|i| i.id == t);
+        let session = info.and_then(|i| i.session_id).context("only a teammate's chat or a session's agent lists the team")?;
+        let ws = self.session(&session)?.workspace_id.context("this session belongs to no workspace")?;
+        self.roster_of(&ws, None)
+    }
+
+    /// [`Self::team_roster`] for the chat of a teammate alone.
+    pub fn team_roster_of_chat(&self, t: TerminalId) -> Result<Vec<moonlet_proto::types::TeamMember>> {
         let me = self.teammate_of(t).context("only a teammate's chat lists its team")?;
-        let all: Vec<Teammate> = self.team.list().into_iter().filter(|m| m.workspace == me.workspace).collect();
+        self.roster_of(&me.workspace, Some(&me.id))
+    }
+
+    /// The teammates of workspace `ws`, teammate `me` marked as the caller.
+    fn roster_of(&self, ws: &str, me: Option<&str>) -> Result<Vec<moonlet_proto::types::TeamMember>> {
+        let all: Vec<Teammate> = self.team.list().into_iter().filter(|m| m.workspace == ws).collect();
         Ok(all
             .iter()
             .map(|m| moonlet_proto::types::TeamMember {
@@ -2820,7 +2837,7 @@ impl SessionManager {
                 role: m.role.clone(),
                 paused: m.paused,
                 reports_to: m.reports_to.as_ref().and_then(|id| all.iter().find(|o| &o.id == id)).map(|o| o.name.clone()),
-                you: m.id == me.id,
+                you: me == Some(m.id.as_str()),
             })
             .collect())
     }
@@ -2911,6 +2928,31 @@ impl SessionManager {
         self.teammate_named(&ws, name)
     }
 
+    /// The routines of teammate `name`, or of every teammate the caller may
+    /// read (X148): its own alone for one that may not change profiles.
+    pub fn team_routines(&self, t: TerminalId, token: &str, name: Option<&str>) -> Result<Vec<methods::TeammateRoutines>> {
+        let routines = |m: Teammate| methods::TeammateRoutines { teammate: m.name, routines: m.routines };
+        if let Some(me) = self.own_routines_only(t, token, name)? {
+            return Ok(vec![routines(me)]);
+        }
+        let (ws, _) = self.team_editor(t, token)?;
+        if let Some(name) = name {
+            return Ok(vec![routines(self.teammate_named(&ws, name)?)]);
+        }
+        Ok(self.team.list().into_iter().filter(|m| m.workspace == ws).map(routines).collect())
+    }
+
+    /// The teammate whose chat is `t` when it may not change profiles and
+    /// names itself, or nobody (X148): its own routines are open to it.
+    fn own_routines_only(&self, t: TerminalId, token: &str, name: Option<&str>) -> Result<Option<Teammate>> {
+        if self.teammate_of(t).is_none() {
+            return Ok(None);
+        }
+        let me = self.teammate_proven(t, token)?;
+        let itself = name.is_none_or(|n| n.trim().to_lowercase() == me.name.to_lowercase());
+        Ok((itself && !me.edits_team).then_some(me))
+    }
+
     /// Projects of workspace `ws` by name or id, each once.
     fn workspace_projects(&self, ws: &str, given: Vec<String>) -> Result<Vec<String>> {
         let st = self.state.lock().unwrap();
@@ -2929,8 +2971,17 @@ impl SessionManager {
     /// its words, looks and routines is saved now; the rest waits for the
     /// user in an ask the app shows under the teammate's chat.
     pub fn team_set(&self, t: TerminalId, req: methods::TeamSet, bin: &Path) -> Result<methods::TeamSetDone> {
-        let (ws, by) = self.team_editor(t, &req.token)?;
-        let mate = self.teammate_named(&ws, &req.teammate)?;
+        // A teammate that may not change profiles still asks for a change
+        // of one of its own routines (X148).
+        let own = if crate::team::is_one_routine(&req.changes) { self.own_routines_only(t, &req.token, Some(&req.teammate))? } else { None };
+        let (ws, by) = match &own {
+            Some(me) => (me.workspace.clone(), me.name.clone()),
+            None => self.team_editor(t, &req.token)?,
+        };
+        let mate = match &own {
+            Some(me) => me.clone(),
+            None => self.teammate_named(&ws, &req.teammate)?,
+        };
         // One routine by its id is shown and split as the whole list it
         // makes, and made on the routines as they are then.
         let one = (req.changes.routine.clone(), req.changes.delete_routine.clone());
@@ -2958,7 +3009,19 @@ impl SessionManager {
         if let Some(dirs) = change.write_dirs.take() {
             change.write_dirs = Some(self.checked_write_dirs(dirs, &mate.write_dirs)?);
         }
-        let (now, later) = crate::team::split_update(change, &mate);
+        if let Some(routines) = &change.routines {
+            let mut made = 0;
+            crate::routines::clean(routines.clone(), &mate.routines, 0, || {
+                made += 1;
+                format!("new-{made}")
+            })?;
+        }
+        // Its own routines always wait: it reads what other people write,
+        // and a routine outlasts the chat that was misled (X148).
+        let (now, later) = match own {
+            Some(_) => (TeamUpdate { id: mate.id.clone(), ..Default::default() }, Some(change)),
+            None => crate::team::split_update(change, &mate),
+        };
         let changed: Vec<String> = crate::team::update_fields(&now).into_iter().map(str::to_string).collect();
         if changed.is_empty() && later.is_none() {
             bail!("nothing to change: give a setting to change");

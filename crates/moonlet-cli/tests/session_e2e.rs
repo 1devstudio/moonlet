@@ -1386,3 +1386,148 @@ done
     let _: Value = c.request(methods::CHAT_SEND, json!({"id": quinn_chat, "text": "Go on"})).await.unwrap();
     assert!(finished(&ran).await.starts_with("moonlet: Quinn may not change teammates' profiles"));
 }
+
+/// A `claude` that, at each message, runs the shell line the test left for
+/// its own terminal and keeps what that printed.
+const RUNS_A_LINE: &str = r#"#!/bin/sh
+me="$MOONLET_TERMINAL_ID"
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"sess-1","model":"fake"}' ;;
+    *'"type":"user"'*)
+      if [ -f "$HOME/line-$me" ]; then
+        to=$(cat "$HOME/to-$me")
+        sh "$HOME/line-$me" > "$to.tmp" 2>&1
+        echo "exit=$?" >> "$to.tmp"
+        rm "$HOME/line-$me"
+        mv "$to.tmp" "$to"
+      fi
+      echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}' ;;
+  esac
+done
+"#;
+
+/// What `moonlet team <args>` prints, run by the agent of chat `chat`.
+async fn agent_runs(d: &Daemon, c: &mut Client, chat: u64, args: &str) -> String {
+    static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let home = d.home.path();
+    let to = home.join(format!("printed{n}"));
+    let moonlet = Path::new(env!("CARGO_BIN_EXE_moonlet")).canonicalize().unwrap();
+    std::fs::write(home.join(format!("to-{chat}")), to.display().to_string()).unwrap();
+    std::fs::write(home.join(format!("line-{chat}")), format!("'{}' team {args}", moonlet.display())).unwrap();
+    let _: serde_json::Value = c.request(methods::CHAT_SEND, serde_json::json!({"id": chat, "text": "Go on"})).await.unwrap();
+    finished(&to).await
+}
+
+/// X148: a session's agent lists the team and sets up a teammate's routines
+/// one at a time; a teammate changes its own, once the user allows it.
+#[tokio::test]
+async fn an_agent_sets_up_a_teammates_routines() {
+    use serde_json::{Value, json};
+    let d = Daemon::with_claude(RUNS_A_LINE).await;
+    let api = d.home.path().join("code/api");
+    git_repo(&api);
+    let mut c = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let project: Project = c.request(methods::PROJECT_ADD, json!({"path": api})).await.unwrap();
+    let ws: Value = c.request(methods::WORKSPACE_LIST, ()).await.unwrap();
+    let mira: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws[0]["id"], "name": "Mira", "role": "CTO"})).await.unwrap();
+    let quinn: Value = c.request(methods::TEAM_HIRE, json!({"workspace": ws[0]["id"], "name": "Quinn", "role": "QA"})).await.unwrap();
+    let s: Session = c.request(methods::SESSION_CREATE, json!({"project_id": project.id, "name": "Billing export", "agent": "claude"})).await.unwrap();
+    let agent = s.terminals[0] as u64;
+    let routines = |list: &Value, name: &str| -> Vec<(String, Value, bool, bool)> {
+        let t = list.as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
+        t["routines"].as_array().into_iter().flatten().map(|r| (r["name"].as_str().unwrap().to_string(), r["when"].clone(), r["working_days"].as_bool().unwrap(), r["on"].as_bool().unwrap())).collect()
+    };
+
+    // A session's agent sees who is on the team.
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "ls").await,
+        "Mira         CTO                  reports to the user\nQuinn        QA                   reports to the user\nexit=0\n"
+    );
+    assert_eq!(agent_runs(&d, &mut c, agent, "routine ls").await, "Mira has no routines.\nQuinn has no routines.\nexit=0\n");
+
+    // One added, and one the user made meanwhile stays.
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine add mira --name 'Testing at 9' --at 09:00 --working-days --do 'Say what is in Testing.'").await,
+        "Added \"Testing at 9\" to Mira (r1): every working day at 9:00.\nexit=0\n"
+    );
+    let _: Value = c.request(methods::TEAM_UPDATE, json!({"id": mira["id"], "routine": {"name": "Mine", "on": true, "when": {"kind": "session", "change": "pr_merged"}, "text": "Move the task."}})).await.unwrap();
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine set Mira 'testing AT 9' --at 10:00 --every-day --off").await,
+        "Changed \"Testing at 9\" of Mira (r1): every day at 10:00, off.\nexit=0\n"
+    );
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(
+        routines(&list, "Mira"),
+        [
+            ("Testing at 9".to_string(), json!({"kind": "schedule", "at": "10:00"}), false, false),
+            ("Mine".to_string(), json!({"kind": "session", "change": "pr_merged"}), false, true),
+        ]
+    );
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine ls Mira").await,
+        "Mira\n  r1  Testing at 9: every day at 10:00, off, never ran\n      Say what is in Testing.\n  r2  Mine: when the pull request of a session it started merges, never ran\n      Move the task.\nexit=0\n"
+    );
+
+    // Run twice, it makes one routine; what cannot be is refused.
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine add Mira --name mine --at 9:00 --do x").await,
+        "moonlet: Mira already has a routine Mine; change it with `team routine set`\nexit=1\n"
+    );
+    assert_eq!(agent_runs(&d, &mut c, agent, "routine add Mira --name Late --at 25:00 --do x").await, "moonlet: 25:00 is no time of day; write it as 9:00\nexit=1\n");
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine rm Mira Nope").await,
+        "moonlet: Mira has no routine Nope; the routines: Testing at 9 (r1), Mine (r2)\nexit=1\n"
+    );
+
+    // A column no shared board has is refused, once there is a board.
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine add Quinn --name Early --board Acme --column Todo --do 'Look at it.'").await,
+        "Added \"Early\" to Quinn (r3): when a task lands in Todo on Acme.\nmoonlet has shared no board of this workspace yet, so the board and the column are not checked.\nexit=0\n"
+    );
+    let snapshot = json!({"version": 1, "boards": [{"id": "b1", "name": "Acme", "columns": [{"name": "Todo"}, {"name": "Testing"}]}], "boardData": {"b1": {"keys": []}}, "tasks": []});
+    let _: bool = c.request(methods::TASKS_SET_SNAPSHOT, json!({"workspace": ws[0]["id"], "snapshot": snapshot})).await.unwrap();
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine add Quinn --name Check --board acme --column Done --do 'Test it.'").await,
+        "moonlet: Acme has no Done column. Its columns: Todo, Testing\nexit=1\n"
+    );
+    assert_eq!(
+        agent_runs(&d, &mut c, agent, "routine add Quinn --name Check --board acme --column testing --do 'Test it.'").await,
+        "Added \"Check\" to Quinn (r4): when a task lands in Testing on Acme.\nexit=0\n"
+    );
+    assert_eq!(agent_runs(&d, &mut c, agent, "routine rm Quinn r3").await, "Removed \"Early\" from Quinn.\nexit=0\n");
+
+    // Quinn, not let change profiles, changes its own: the user is asked.
+    let chat: Value = c.request(methods::TEAM_CHAT, json!({"id": quinn["id"]})).await.unwrap();
+    let quinn_chat = chat["chat"].as_u64().unwrap();
+    assert_eq!(
+        agent_runs(&d, &mut c, quinn_chat, "routine ls").await,
+        "Quinn\n  r4  Check: when a task lands in Testing on Acme, never ran\n      Test it.\nexit=0\n"
+    );
+    assert_eq!(
+        agent_runs(&d, &mut c, quinn_chat, "routine add Quinn --name Smoke --at 18:00 --do 'Run the smoke test.'").await,
+        "Waiting for the user to allow it in moonlet, under Quinn's chat (ask s1):\n  Routines: Check → Check, Smoke\n  Routine Smoke: new, every day at 18:00\n  Routine Smoke:\nRun the smoke test.\nTell the user it waits for them; it is not changed until they allow it.\nexit=0\n"
+    );
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(routines(&list, "Quinn").len(), 1);
+    let _: Value = c.request(methods::TEAM_SETTINGS_ANSWER, json!({"id": "s1", "allow": true})).await.unwrap();
+    let list: Value = c.request(methods::TEAM_LIST, json!({})).await.unwrap();
+    assert_eq!(routines(&list, "Quinn")[1], ("Smoke".to_string(), json!({"kind": "schedule", "at": "18:00"}), false, true));
+
+    // One that could never be saved is refused, not asked for.
+    assert_eq!(agent_runs(&d, &mut c, quinn_chat, "routine add Quinn --name Late --at 25:00 --do x").await, "moonlet: 25:00 is no time of day; write it as 9:00\nexit=1\n");
+    // Another teammate's, and anything else of its own profile, stay closed.
+    let refused = "moonlet: Quinn may not change teammates' profiles: the user turns that on in Quinn's Profile\nexit=1\n";
+    assert_eq!(agent_runs(&d, &mut c, quinn_chat, "routine add Mira --name Spy --at 9:00 --do x").await, refused);
+    assert_eq!(agent_runs(&d, &mut c, quinn_chat, "routine ls Mira").await, refused);
+    assert_eq!(agent_runs(&d, &mut c, quinn_chat, "set Quinn --role Boss").await, refused);
+    let asks: Value = c.request(methods::TEAM_SETTINGS_ASKS, json!({})).await.unwrap();
+    assert_eq!(asks, json!([]));
+
+    // A process that is no agent's, naming the session's terminal.
+    for args in [&["team", "ls"][..], &["team", "routine", "ls"]] {
+        let out = d.moonlet(Some(s.terminals[0]), args);
+        assert!(!out.status.success(), "{args:?}");
+    }
+}
