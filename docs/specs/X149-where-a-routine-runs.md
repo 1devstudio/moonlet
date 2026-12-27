@@ -9,7 +9,7 @@
 
 ## Summary
 
-A routine runs on the host its teammate lives on, its home. When that is a MacBook with its lid closed, nothing runs. This spec lets the user pick the host of each routine, and lets another host stand in when that one is away, as the user decided on 2026-12-05 (ADR 0018).
+A routine runs on the host its teammate lives on, its home. When that is a MacBook with its lid closed, nothing runs. This spec lets the user pick the host of each routine, and lets another host stand in when that one is away, as the user decided on 2026-12-05 (ADR 0018). When the central host is down, another host runs the routine too, which the user decided on 2026-12-27.
 
 It works for a workspace with team sync on. Without it a teammate exists on one host only, and its routines run there as before.
 
@@ -20,8 +20,9 @@ The account has the central host `studio-mini` and `Alex's MacBook Pro`. Mira's 
 1. In Mira's Routines tab the user opens "Stand-up", at 9:00. **Runs on** says "Where Mira lives (Alex's MacBook Pro)", and under it **If it is away, run on studio-mini** is on.
 2. The next day the lid is closed at 9:00. The stand-up runs on studio-mini. The user reads it on the phone. The routine's card says "Ran today 9:00 on studio-mini · Alex's MacBook Pro was asleep".
 3. The user sets **Runs on** to studio-mini for "Nightly check". It runs there every night, with the MacBook open or closed.
-4. "Sign in to the bank export" needs the MacBook's browser, so the user turns **If it is away…** off. With the lid closed at its time it waits, and the card says "Waiting for Alex's MacBook Pro".
-5. The user tells an agent "run Mira's nightly check on the mini". It runs `moonlet team routine set Mira "Nightly check" --runs-on studio-mini`, and the change waits for the user to allow it.
+4. One morning studio-mini is off. The stand-up is due on the MacBook, which is open: it runs there by itself, and the card says "Ran today 9:00 on Alex's MacBook Pro · studio-mini could not be reached".
+5. "Sign in to the bank export" needs the MacBook's browser, so the user turns **If it is away…** off. With the lid closed at its time it waits, and the card says "Waiting for Alex's MacBook Pro".
+6. The user tells an agent "run Mira's nightly check on the mini". It runs `moonlet team routine set Mira "Nightly check" --runs-on studio-mini`, and the change waits for the user to allow it.
 
 ## Behaviour and acceptance criteria
 
@@ -36,19 +37,24 @@ The account has the central host `studio-mini` and `Alex's MacBook Pro`. Mira's 
 
 ### Which host runs it
 
-- [ ] The order is the routine's host, then the central host when standing in is on. (ADR 0018's ranking replaces "the central host" once step 4 is built.)
+- [ ] The order is the routine's host, then the central host when standing in is on. For a routine set to the central host, the one that stands in is the teammate's home. (ADR 0018's ranking replaces both once step 4 is built.)
 - [ ] A host is passed over when the central host does not reach it, when it said it is going to sleep, or when it did not take the run within 30 seconds.
-- [ ] **No run happens twice.** Each run has a key: the routine and the time it was due, or the routine and what set it off. The central host gives each key to one host, once (ADR 0019).
+- [ ] **While the central host is reached, no run happens twice.** Each run has a key: the routine and the time it was due, or the routine and what set it off. The central host gives each key to one host, once (ADR 0019).
 - [ ] A run a host took and did not finish, because it went to sleep or its daemon stopped, is not run again. The card says "Started 9:00 on Alex's MacBook Pro, did not finish".
-- [ ] With standing in on, a host that cannot reach the central host does not run the routine: another host may be running it. The card there says "Not run: studio-mini could not be reached".
+- [ ] **With the central host down, the routine's host runs it by itself.** It does so when the run is due, it was awake then, and it has not reached the central host for 60 seconds. The card says so. A routine set to the central host runs on the teammate's home the same way, when standing in is on.
+- [ ] A late run is never started that way: a host that wakes at 11:20 and cannot reach the central host waits for it, as the 9:00 run was probably done elsewhere. When the central host is back the same day and gave the key to nobody, the run goes on late.
+- [ ] A host tells the central host the keys it ran by itself once it reaches it, and the central host gives those to nobody.
+- [ ] Two hosts that are both up and cut off from each other can both run a routine. The card then says "Ran twice: on Alex's MacBook Pro and on studio-mini, which could not reach each other".
+- [ ] With the central host and the routine's host both down, nothing runs until step 4 of ADR 0018: the other members have no link to each other, so none can tell who is up. The card says "Missed: no host was up", or the run goes on late the same day.
 - [ ] With standing in off, the routine's host runs it by itself, whether or not it reaches the central host.
 
 ### When
 
 - [ ] A schedule is in the time zone of the routine's host, whichever host runs it. With a host picked in another zone the dialog says "9:00 on devbox is 11:00 here". Each member tells the central host its zone's name, so summer time is right while it is away.
 - [ ] A run no host could take when due runs once, late, when the first host that may run it is back on the same day in that zone. It says so: "Due 9:00, run at 11:20". After midnight it is not run, and the card says "Missed yesterday: no host was up".
+- [ ] The late run is for every routine; there is no setting for it.
 - [ ] A routine due several times while every host was away runs once.
-- [ ] A task or pull request routine is handed out the same way by whichever host saw the change. When two hosts see one change, it runs once.
+- [ ] A task or pull request routine is handed out the same way by whichever host saw the change. When two hosts see one change, it runs once. With the central host down, a host that sees a change runs the routines that are its own, and keeps the others for the central host, for the same day.
 
 ### One host at a time
 
@@ -94,7 +100,7 @@ Runs on      [ Where Mira lives (Alex's MacBook Pro)  ▾ ]
 [x] If it is away, run on studio-mini
 ```
 
-- The switch is not shown when the host is the central host.
+- For the central host the switch says "If it is away, run where Mira lives (Alex's MacBook Pro)". It is not shown when that is the central host too.
 - With the switch off: "It waits until Alex's MacBook Pro is back, for the rest of the day."
 - The routine's card has one line for where and when it last ran, or why it did not.
 - The phone shows both and changes neither, in this version.
@@ -102,9 +108,9 @@ Runs on      [ Where Mira lives (Alex's MacBook Pro)  ▾ ]
 
 ## Protocol and RPCs
 
-- `Routine.place`: `{host?, stand_in}`; `Routine.last_run`: `{key, due, host, state, text?}`, with `state` one of `waiting`, `running`, `done`, `unfinished`, `missed`, `skipped`.
+- `Routine.place`: `{host?, stand_in}`; `Routine.last_run`: `{key, due, host, state, text?}`, with `state` one of `waiting`, `running`, `done`, `unfinished`, `missed`, `skipped`; `alone` when the host ran it without the central host, and `also_on` with the other host when it ran twice.
 - Account record `routine_place`, by routine id: `host`, `stand_in`. A record of its own because it counts from the home and the central host only, while `routine` counts from every member.
-- Over the member link: `routine.offer`, `routine.take`, `routine.ended`, `routine.seen` (a change a host saw), and `routine.stop` (ADR 0019).
+- Over the member link: `routine.offer`, `routine.take`, `routine.ended`, `routine.ran_alone` (the keys a host ran by itself), `routine.seen` (a change a host saw), and `routine.stop` (ADR 0019).
 - `team.confirm_connectors {id}`: from that Mac's own app only, as `team.confirm_home`.
 - `team.update` takes `place` within `routine`. A phone's is dropped.
 - A member or a central host from before this neither offers nor takes runs: routines then run on the home, as in X127.
@@ -112,6 +118,7 @@ Runs on      [ Where Mira lives (Alex's MacBook Pro)  ▾ ]
 ## Data and config
 
 - The central host keeps the run keys it gave out for 7 days in `routine-runs.json` (0600), written before a run is given.
+- Each host keeps the keys it ran by itself in a file of the same kind, written before the run starts, until the central host has them.
 - Each host keeps its routine chats and confirmed connectors in `team.json`.
 
 ## Security considerations
@@ -126,7 +133,7 @@ This needs a security read before code, as ADR 0018 asks of new surfaces.
 
 ## Out of scope
 
-- Ranking the hosts (ADR 0018, step 4). Until then only the central host stands in.
+- Ranking the hosts, and a third host that runs a routine while the central host and the routine's host are both down (ADR 0018, step 4: it needs direct links between members).
 - Seeing a task change while no moonlet app is open: boards are read by the app (ADR 0010).
 - Picking a host by its tools, load or operating system.
 - Moving a run that is going on to another host.
@@ -141,13 +148,17 @@ This needs a security read before code, as ADR 0018 asks of new surfaces.
 
 - Unit (`moonlet-core/src/routines.rs`): the order of hosts; due times in another zone, over a summer-time change; late, missed and once only; the key.
 - Unit (`moonlet-core/src/session/account.rs`): a place counts from the home and the central host alone.
-- Daemon, three hosts (`moonletd/tests/routine_runs.rs`): the home stopped at the due time and studio-mini runs it; a host that takes a run and stops, not run again; two hosts seeing one change; the central host away; a message on the home waits; spend over two hosts; a run without write folders or connectors.
+- Daemon, three hosts (`moonletd/tests/routine_runs.rs`): the home stopped at the due time and studio-mini runs it; a host that takes a run and stops, not run again; two hosts seeing one change; the central host down, the routine's host running it alone and the key not given again; a host that wakes late with the central host down and waits; two hosts cut off from each other, the double run named on the card; a message on the home waits; spend over two hosts; a run without write folders or connectors.
 - CLI e2e: `--runs-on` waits for the user; an unknown host.
 - Desktop (`lib/team.test.ts`): the picker's hosts, the zone line, each card line.
 - Desktop e2e: pick a host and see it saved.
 - Manual, two real Macs: close the lid before a routine is due, and read its result on the phone.
 
+## Decided
+
+1. **Late runs** (2026-12-27): a missed run goes on once, any time the same day, as ADR 0018 says and unlike X132's one hour. The user was told this is the default and did not object.
+2. **The central host down** (2026-12-27): the user wants the routine to run on another host, and accepts that it may rarely run twice.
+
 ## Open questions
 
-1. **Late runs.** X132 drops a schedule more than an hour late ("a host that was asleep at 9:00 does not hold the stand-up at 15:00"); ADR 0018 says missed runs catch up. This spec follows the ADR, for the rest of the day. Should it be a choice per routine?
-2. **The central host away.** With standing in on, a MacBook that is awake does not run its own routine while the central host is down, so that none runs twice. Is a rare double run better than a missed one?
+None.
