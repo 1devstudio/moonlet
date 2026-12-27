@@ -2977,15 +2977,25 @@ mod tests {
         }
     }
 
+    /// The central head's `team/big.md` was made on top of `agreed`, so a
+    /// purge of that version, issued afterwards, still covers it.
+    fn assert_made_on_top_of(c: &Central, agreed: &Stamp, len: usize) {
+        let cut = &c.head.files["team/big.md"];
+        assert_eq!(cut.base.as_ref(), Some(agreed), "{len} bytes");
+        assert!(Purge::new("wiki", "ws-1", "team/big.md", agreed.clone()).covers("wiki", "ws-1", "team/big.md", cut), "{len} bytes");
+    }
+
     #[test]
     fn a_members_big_page_cut_below_1_mib_goes_round_again() {
         for len in [JUST_OVER, FAR_OVER] {
             let (mut c, mut lap, mut mini) = agreed_from_a_member();
+            let agreed = c.head.files["team/big.md"].stamp.clone();
             lap.write("team/big.md", &"b".repeat(len));
             lap.round(&mut c, T0 + 2).unwrap();
             lap.write("team/big.md", "cut\n");
             lap.round(&mut c, T0 + 3).unwrap();
             mini.round(&mut c, T0 + 4).unwrap();
+            assert_made_on_top_of(&c, &agreed, len);
             assert_eq!(mini.page("team/big.md").as_deref(), Some("cut\n"), "{len} bytes");
             assert_eq!(lap.page("team/big.md").as_deref(), Some("cut\n"), "{len} bytes");
             assert!(held_back(&lap.seen).is_empty(), "{len} bytes");
@@ -2996,10 +3006,12 @@ mod tests {
     fn the_central_hosts_big_page_cut_below_1_mib_goes_round_again() {
         for len in [JUST_OVER, FAR_OVER] {
             let (mut c, mut lap) = agreed_from_the_central_host();
+            let agreed = c.head.files["team/big.md"].stamp.clone();
             c.write("team/big.md", &"b".repeat(len));
             c.own_round(T0 + 2);
             c.write("team/big.md", "cut\n");
             c.own_round(T0 + 3);
+            assert_made_on_top_of(&c, &agreed, len);
             lap.round(&mut c, T0 + 4).unwrap();
             assert_eq!(lap.page("team/big.md").as_deref(), Some("cut\n"), "{len} bytes");
             assert_eq!(c.page("team/big.md").as_deref(), Some("cut\n"), "{len} bytes");
