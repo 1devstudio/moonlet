@@ -252,6 +252,7 @@ impl SessionManager {
     /// follows one made elsewhere ([`Self::sync_team`]); one whose write
     /// folders changed takes them from its next message.
     pub(super) fn update_synced(&self, now: Teammate, mut req: TeamUpdate, relaunch: bool, bin: &Path) -> Result<Teammate> {
+        self.team.by_ids_now(&mut req);
         if let Some(home) = now.home.as_ref().filter(|_| self.runs_here(&now).is_err()) {
             let home = now.home_name.as_deref().unwrap_or(home);
             if req.write_dirs.is_some() {
@@ -2966,6 +2967,40 @@ mod tests {
             for m in h.all() {
                 assert_eq!(m.list_team()[0].instructions, "Review every PR.");
             }
+        }
+    }
+
+    /// X127: a routine's id from before the host took team sync, as an app
+    /// still shows it, names the same routine for an edit and a delete that
+    /// come as it takes it; when it last ran stays.
+    #[tokio::test]
+    async fn a_routine_changed_by_its_id_from_before_team_sync_is_changed_as_the_host_takes_it() {
+        let bin = Path::new("/opt/moonlet");
+        for (how, left) in [("edit", &["10:00"][..]), ("list", &["10:00"]), ("delete", &[])] {
+            let (h, mira, _chat, _chats) = running_on_book().await;
+            switch(&h, false);
+            h.sync();
+            let id = mira.id.clone();
+            h.book.update_teammate(TeamUpdate { id: id.clone(), routines: Some(vec![routine("Stand-up", "9:00")]), ..Default::default() }, bin).unwrap();
+            let shown = h.book.list_team()[0].routines[0].id.clone();
+            h.book.team.routine_ran(&id, &shown, 1_234).unwrap();
+            switch(&h, true);
+            let blocked = not_saved(&h, 1);
+            h.sync();
+            drop(blocked);
+            let later = moonlet_proto::types::Routine { id: shown.clone(), ..routine("Stand-up", "10:00") };
+            let req = match how {
+                "edit" => TeamUpdate { id, routine: Some(later), ..Default::default() },
+                "list" => TeamUpdate { id, routines: Some(vec![later]), ..Default::default() },
+                _ => TeamUpdate { id, delete_routine: Some(shown), ..Default::default() },
+            };
+            h.book.update_teammate(req, bin).unwrap_or_else(|e| panic!("{how}: {e}"));
+            h.sync();
+            for m in h.all() {
+                let at: Vec<_> = m.list_team()[0].routines.iter().map(|r| r.when.clone()).collect();
+                assert_eq!(at, left.iter().map(|at| moonlet_proto::types::RoutineWhen::Schedule { at: at.to_string() }).collect::<Vec<_>>(), "{how}");
+            }
+            assert!(h.book.list_team()[0].routines.iter().all(|r| r.last_ran == Some(1_234)), "{how}");
         }
     }
 

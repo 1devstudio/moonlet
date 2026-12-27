@@ -241,6 +241,10 @@ pub struct Team {
     /// id: a teammate whose home is one runs nowhere until it is back. In
     /// memory only, never in `team.json`.
     away: Mutex<std::collections::BTreeMap<String, moonlet_proto::types::Away>>,
+    /// The routines [`Self::renumber_routines`] gave a new id, by their
+    /// teammate's id and the old one, which an app may still show. In memory
+    /// only.
+    renumbered: Mutex<std::collections::BTreeMap<(String, String), String>>,
 }
 
 impl Team {
@@ -254,6 +258,7 @@ impl Team {
             file,
             saved: Mutex::new(saved),
             away: Mutex::default(),
+            renumbered: Mutex::default(),
         }
     }
 
@@ -810,18 +815,31 @@ impl Team {
     pub fn renumber_routines(&self, workspaces: &std::collections::BTreeSet<String>, mut new_id: impl FnMut() -> String) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
         let before = saved.clone();
-        let mut any = false;
+        let mut given = Vec::new();
         let Saved { teammates, unsent, .. } = &mut *saved;
         for t in teammates.iter_mut().chain(unsent.iter_mut().map(|(t, _)| t)).filter(|t| workspaces.contains(&t.workspace)) {
             for r in t.routines.iter_mut().filter(|r| counted_here(&r.id)) {
-                r.id = new_id();
-                any = true;
+                let id = new_id();
+                given.push(((t.id.clone(), std::mem::replace(&mut r.id, id.clone())), id));
             }
         }
-        if any {
+        if !given.is_empty() {
             self.save_or(&mut saved, before)?;
+            self.renumbered.lock().unwrap().extend(given);
         }
         Ok(())
+    }
+
+    /// Puts the id a routine has now where `req` names it by the one it had
+    /// before [`Self::renumber_routines`].
+    pub fn by_ids_now(&self, req: &mut TeamUpdate) {
+        let renumbered = self.renumbered.lock().unwrap();
+        let edited = req.routine.iter_mut().chain(req.routines.iter_mut().flatten()).map(|r| &mut r.id);
+        for id in edited.chain(&mut req.delete_routine) {
+            if let Some(now) = renumbered.get(&(req.id.clone(), id.clone())) {
+                id.clone_from(now);
+            }
+        }
     }
 
     /// Teammate `id` as this host, its home, last took it from the log.
