@@ -416,8 +416,8 @@ fn clears(kind: &FolderKind, seen: &mut Seen, mine: &Manifest, marks: &Marks, cl
 /// each page `taken` holds that `disk` (what [`snapshot`] read) lacks is
 /// written from `store` to `place`, through no link; each page it deletes,
 /// and each it [left out](crate::synced_folder::Taken::left_out), is
-/// removed, so the next detect does not offer it again as new (Kevin a112,
-/// B6). A page changed on disk since `disk` was read is left as it is, and
+/// removed, so the next detect does not offer it again as new. A page
+/// changed on disk since `disk` was read is left as it is, and
 /// skipped where the head changes it: kept at the version the round read,
 /// the next round offers the change on top of that, and it meets the
 /// head's as two edits do, one set aside. Never recorded at the head's

@@ -6361,9 +6361,9 @@ mod tests {
         assert_eq!(mini.git_settings_over(own).archive_branch, BranchOnArchive::Always);
     }
 
-    /// Kevin's must-fix: an archive field a member's log holds without the
-    /// central host counts on no Mac, not even that member; a member also
-    /// cannot slip one into the record every member's change counts for.
+    /// X55: an archive field a member's log holds without the central host
+    /// counts on no Mac, not even that member; nor does one it writes into
+    /// the record every member's change counts for.
     #[tokio::test]
     async fn an_archive_setting_a_member_writes_counts_on_no_mac_not_even_its_own() {
         let (_homes, mini, book, air) = refereed_account().await;
@@ -6384,8 +6384,8 @@ mod tests {
         assert_eq!(book.permission_asks().len(), 3);
     }
 
-    /// Kevin's must-fix: the same change, asked of the central host and
-    /// made its own there, counts on every Mac.
+    /// X55: an archive field set in a member's app, asked of the central
+    /// host and made its own there, counts on every Mac.
     #[tokio::test]
     async fn an_archive_setting_asked_of_the_central_host_and_made_its_own_counts_everywhere() {
         let (_homes, mini, book, air) = refereed_account().await;
@@ -6929,8 +6929,8 @@ mod tests {
         }
     }
 
-    /// Kevin's rule: a teammate's spend limit written by a member that is
-    /// not its home counts on no Mac, that member's included; written by
+    /// X127: a teammate's spend limit written by a member that is not its
+    /// home counts on no Mac, that member's included; written by
     /// its home, or by the central host, it counts everywhere.
     #[tokio::test]
     async fn a_spend_limit_from_a_member_that_is_not_the_home_counts_on_no_mac_not_even_its_own() {

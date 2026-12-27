@@ -1108,7 +1108,7 @@ mod tests {
 
     /// A request that fails keeps the folder the host holds: what the
     /// puts before it took stays in the head on the disk, not lost with
-    /// the failed request (Kevin a500).
+    /// the failed request.
     #[tokio::test]
     async fn a_failed_request_keeps_what_the_puts_before_it_took() {
         let team = tempfile::tempdir().unwrap();
@@ -1126,7 +1126,7 @@ mod tests {
 
     /// A purge that cannot be applied fails its request, and the folder
     /// stays held: what the puts before it took stays in the head on the
-    /// disk (Kevin a500).
+    /// disk.
     #[tokio::test]
     async fn a_purge_that_cannot_be_applied_keeps_what_the_puts_before_it_took() {
         use moonlet_core::synced_folder::Purge;

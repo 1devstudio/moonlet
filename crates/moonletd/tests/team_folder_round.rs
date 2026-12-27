@@ -380,7 +380,7 @@ async fn a_mac_away_for_a_team_purge_and_off_carries_it_out_once_it_is_back() {
     assert_eq!(text(&air, &mira, "notes/plain.md").as_deref(), Some("# Plain\n"));
 }
 
-/// X127 (Marvin a1289): the Air has no teammate in workspace Lab, and has
+/// X127: the Air has no teammate in workspace Lab, and has
 /// received only one file of its team folder, `TEAM.md` written on the
 /// MacBook. It shows Lab's team as synced and available, with the shared
 /// folder's own folders made.
