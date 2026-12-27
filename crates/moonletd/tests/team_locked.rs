@@ -224,6 +224,83 @@ async fn two_linked_macs_keep_their_teams_through_the_update_and_a_change_of_cen
     }
 }
 
+/// The `git.toml` 0.2.16 wrote with every archive setting at the value that
+/// removes the most.
+const WIDE: &str = r#"branch_prefix = "moonlet/"
+start_from = "local"
+archive_worktree = "remove"
+archive_branch = "always"
+delete_remote_branch = true
+warn_unpushed = false
+stage_all = true
+draft_prs = false
+fetch_minutes = 5
+fast_forward_base = false
+archive_on_merge = true
+archive_on_close = true
+auto_fix_prs = false
+"#;
+/// And with a kept folder and branch.
+const KEEP: &str = r#"branch_prefix = "moonlet/"
+start_from = "local"
+archive_worktree = "keep"
+archive_branch = "keep"
+delete_remote_branch = false
+warn_unpushed = true
+stage_all = true
+draft_prs = false
+fetch_minutes = 5
+fast_forward_base = false
+archive_on_merge = false
+archive_on_close = false
+auto_fix_prs = false
+"#;
+
+/// X55: three linked Macs with a `git.toml` as 0.2.16 wrote it are updated.
+/// The central host's removes the most, one is the defaults, one keeps all:
+/// each goes on by its own, also after a restart, until the user sets a
+/// field on the central host, which then counts on every Mac.
+#[tokio::test]
+async fn each_mac_archives_as_its_own_git_toml_says_after_the_update_from_0_2_16() {
+    let (mini, addr) = host(&old(), CENTRAL_ID, "studio-mini", &[]).await;
+    let (book, _) = host(&old(), BOOK, "Alex's MacBook Pro", &[]).await;
+    let (air, _) = host(&old(), AIR, "Alex's MacBook Air", &[]).await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    link(&air, &mini, &addr, "Alex's MacBook Air").await;
+    let mut macs = [mini, book, air];
+    for (d, own) in macs.iter_mut().zip([Some(WIDE), None, Some(KEEP)]) {
+        d.stop();
+        d.exe = NEW.into();
+        if let Some(own) = own {
+            std::fs::write(d.home.path().join("git.toml"), own).unwrap();
+        }
+    }
+    let archiving = async |d: &Daemon| {
+        let g: Value = d.call("git.settings", json!({})).await;
+        ["archive_worktree", "archive_branch", "delete_remote_branch", "warn_unpushed", "archive_on_merge", "archive_on_close"].map(|f| g[f].clone())
+    };
+    let wide = json!(["remove", "always", true, false, true, true]);
+    for when in ["the update", "a restart"] {
+        for d in &mut macs {
+            d.restart().await;
+        }
+        listening_again(&macs[0], &addr).await;
+        for d in &macs[1..] {
+            in_step(d, &macs[0]).await;
+        }
+        for (d, own) in macs.iter().zip([wide.clone(), json!(["remove", "merged", false, true, false, false]), json!(["keep", "keep", false, true, false, false])]) {
+            assert_eq!(json!(archiving(d).await), own, "{when}");
+        }
+    }
+    let _: Value = macs[0].call("git.set_settings", json!({ "archive_on_merge": true })).await;
+    for d in &macs[1..] {
+        in_step(d, &macs[0]).await;
+    }
+    for (d, now) in macs.iter().zip([wide, json!(["remove", "merged", false, true, true, false]), json!(["keep", "keep", false, true, true, false])]) {
+        assert_eq!(json!(archiving(d).await), now);
+    }
+}
+
 /// X127 (the lock): team sync is turned on by nobody: the app, the CLI, also
 /// one told otherwise in its own shell, a phone, a paired Mac or a linked one.
 /// Off is taken and changes nothing. The list the app's row reads says that
