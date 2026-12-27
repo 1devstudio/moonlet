@@ -169,10 +169,10 @@ fn permission_counts(c: &Change, me: Option<&str>, referee: &str, homes: &Homes)
 /// Whether change `c` counts on from a central host this member had
 /// before (X89), until its new one or this member's app sets the field
 /// again. Not its setups, which run code on every member by themselves,
-/// nor its team files: a new central host's user allows those again. Nor a
-/// teammate's home and access, which have a rule of their own (X127).
+/// nor its team files: a new central host's user allows those again. Nor
+/// what team sync writes, which has a rule of its own (X127).
 fn kept_from_before(log: &Log, c: &Change) -> bool {
-    ![SETUP_APPROVAL, TEAM_FILES, TEAMMATE_ACCESS, TEAMMATE_HOME].iter().any(|k| k.as_str() == c.kind) && log.from_former_central(c)
+    ![SETUP_APPROVAL, TEAM_FILES].iter().chain(TEAM_SYNC_KINDS).any(|k| k.as_str() == c.kind) && log.from_former_central(c)
 }
 
 /// Each teammate's home, by teammate id: the worker id of the host that
@@ -481,14 +481,15 @@ fn team_stamps(log: &Log) -> Map<String, crate::team::Stamps> {
 /// A change held as the link moved to another central host counts as made
 /// no later than that move, so a clock that ran ahead before it passes
 /// nothing set after it (X89); so does a central host's copy of one, which
-/// says the same at its time and counter.
+/// says the same at its time and counter. What team sync writes keeps its
+/// own time (X127).
 fn latest_where<'a>(
     log: &'a Log,
     kind: RecordKind,
     keep: impl Fn(&Change) -> bool,
 ) -> (Map<(String, String), &'a Change>, BTreeSet<String>) {
     let mut moved: Map<(u64, u32), Vec<(&Change, u64)>> = Map::new();
-    for c in log.changes_of(kind) {
+    for c in log.changes_of(kind).filter(|_| !TEAM_SYNC_KINDS.contains(&kind)) {
         if let Some(at) = log.ahead_of_move(c) {
             moved.entry((c.stamp.ms, c.stamp.n)).or_default().push((c, at));
         }
@@ -2786,8 +2787,8 @@ impl SessionManager {
     /// counts at once, on every member; an archive field is asked of the
     /// central host, and counts once it made the change its own. A field
     /// that is not the account's, or a value that does not fit, is
-    /// refused, and nothing is set. One with the value that counts, or that
-    /// this member's app still asks for, stays as it is.
+    /// refused, and nothing is set. On a member, one with the value that
+    /// counts, or that its app still asks for, stays as it is.
     pub fn set_git_account(&self, fields: &serde_json::Map<String, Value>) -> Result<()> {
         for (field, value) in fields {
             if !account_git_field(field) {
@@ -2803,15 +2804,11 @@ impl SessionManager {
             let defaults = a.log.records(GIT_DEFAULTS).remove(GIT).unwrap_or_default();
             // What counts, or what this member's app still asks: a value its
             // log holds that its app never set is no reason not to ask.
-            let gate = permission_gate(&a.log);
-            let asked: BTreeSet<(&str, u64)> = a.log.asks().iter().map(|r| (r.member.as_str(), r.seq)).collect();
-            let seen = a
-                .log
-                .records_where(GIT_ARCHIVE, |c| {
-                    asked.contains(&(c.stamp.member.as_str(), c.seq)) || gate.is_some_and(|(me, referee)| permission_counts(c, me, referee, &Homes::new()))
-                })
-                .remove(GIT)
-                .unwrap_or_default();
+            let seen = {
+                let counts = counting(&a.log, GIT_ARCHIVE);
+                let asked: BTreeSet<(&str, u64)> = a.log.asks().iter().map(|r| (r.member.as_str(), r.seq)).collect();
+                records_by_order(&a.log, GIT_ARCHIVE, |c| asked.contains(&(c.stamp.member.as_str(), c.seq)) || counts(c)).remove(GIT).unwrap_or_default()
+            };
             let mut log = a.log.clone();
             let mut plain = Vec::new();
             let mut asked = Vec::new();
@@ -2821,7 +2818,9 @@ impl SessionManager {
                 } else {
                     (GIT_DEFAULTS, &defaults, &mut plain)
                 };
-                if had.get(field) != Some(value) {
+                // Set again on the central host, an archive field is written
+                // again: a member may keep another from one before it (X89).
+                if had.get(field) != Some(value) || (kind == GIT_ARCHIVE && self.central_here()) {
                     into.push(log.set(now_ms(), kind, GIT, field, value.clone()));
                 }
             }
@@ -5644,6 +5643,24 @@ mod tests {
         assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
     }
 
+    /// The first save as studio names its account fails, so the MacBook puts
+    /// its link's change right once, not again at the next answer.
+    #[tokio::test]
+    async fn a_change_of_central_host_saved_only_at_the_next_answer_is_put_right_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_c, studio) = central("studio").await;
+        approves_four_hours_behind(&studio, -3 * HOUR, &["pnpm check", "pnpm lint"]);
+        let (homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
+        linked_anew(&book);
+        let now = now_ms();
+        let answers = || exchange_at(&book, &studio, Some((now, now.saturating_add_signed(-4 * HOUR))));
+        std::fs::set_permissions(homes[1].path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        answers();
+        std::fs::set_permissions(homes[1].path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        answers();
+        assert_eq!(book.heavy_approval(&shop()), Some((words(&["pnpm check"]), vec![])));
+    }
+
     #[tokio::test]
     async fn a_new_central_host_that_says_no_time_leaves_the_change_at_the_members_time() {
         let (_homes, _mini, book) = approved_by_studio_mini(&["pnpm check"]).await;
@@ -6181,6 +6198,33 @@ mod tests {
         mini.apply_account(vec![git_written_by_itself(&mini, "git_archive", "archive_worktree", serde_json::json!("delete"))]);
         let own = moonlet_proto::types::GitSettings::default();
         assert_eq!(mini.git_settings_over(own.clone()), own);
+    }
+
+    /// X55, X89: what the central host before set of the archive settings
+    /// stays on a member linked to a new one, field by field, until that
+    /// sets the field: also to the value it has there already.
+    #[tokio::test]
+    async fn archive_settings_of_the_central_host_before_stay_until_the_new_one_sets_them() {
+        use moonlet_proto::types::BranchOnArchive;
+        let (_a, mini) = central("mini").await;
+        let (_b, book) = member("book").await;
+        let (_c, studio) = central("studio").await;
+        let merged = git_fields(serde_json::json!({ "archive_branch": "merged" }));
+        studio.set_git_account(&merged).unwrap();
+        joins(&book, &mini).await;
+        mini.set_git_account(&git_fields(serde_json::json!({ "archive_branch": "keep", "warn_unpushed": true }))).unwrap();
+        exchange(&book, &mini);
+        joins(&book, &studio).await;
+        // The MacBook's own git.toml would delete more.
+        let own = moonlet_proto::types::GitSettings { archive_branch: BranchOnArchive::Always, warn_unpushed: false, ..Default::default() };
+        let here = |m: &SessionManager| m.git_settings_over(own.clone());
+        assert_eq!((here(&book).archive_branch, here(&book).warn_unpushed), (BranchOnArchive::Keep, true));
+        // Its app that sets what it has asks nothing.
+        book.set_git_account(&git_fields(serde_json::json!({ "archive_branch": "keep" }))).unwrap();
+        assert_eq!(book.permission_asks(), vec![]);
+        studio.set_git_account(&merged).unwrap();
+        exchange(&book, &studio);
+        assert_eq!((here(&book).archive_branch, here(&book).warn_unpushed), (BranchOnArchive::Merged, true));
     }
 
     /// Kevin's must-fix: an archive field a member's log holds without the
