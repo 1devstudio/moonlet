@@ -3,7 +3,7 @@
 
 import { $, browser, expect } from "@wdio/globals";
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { choose, closeSettings, fill, openSettings, projectId, rpc, sel, SESSION, world } from "../fixtures";
 
@@ -155,5 +155,91 @@ describe("Git settings", () => {
     await closeSettings();
     await browser.waitUntil(() => rpc<{ branch_prefix: string }>(w, "git.settings", {}).branch_prefix === "closed/", { timeoutMsg: "the prefix was lost on close" });
     rpc(w, "git.set_settings", { branch_prefix: "moonlet/" });
+  });
+});
+
+// "Also delete the branch on origin" (X55): a merged PR's branch goes from
+// origin only while it is at the PR's head.
+describe("Archive with the branch deleted on origin", () => {
+  const project = join(w.root, "e2e-archive-origin");
+  const origin = join(w.root, "e2e-archive-origin.git");
+  const fakeGh = join(w.root, "bin", "gh");
+  const prs = join(w.root, "e2e-archive-prs");
+  let previousGh: string | null = null;
+  let projectIdHere = "";
+
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.email=e2e@moonlet.test", "-c", "user.name=e2e", ...args], { cwd, env: w.env, stdio: "pipe" }).toString().trim();
+  const onOrigin = (branch: string) => git(origin, "for-each-ref", "--format=%(subject)", `refs/heads/${branch}`);
+
+  /** A session with one pushed commit, which is the head of its merged PR. */
+  function mergedSession(name: string, number: number) {
+    const s = rpc<{ path: string; branch: string }>(w, "session.create", { project_id: projectIdHere, name, agent: "none" });
+    git(s.path, "commit", "-q", "--allow-empty", "-m", "work");
+    git(s.path, "push", "-q", "-u", "origin", "HEAD");
+    const pr = { number, url: `https://github.com/acme/web/pull/${number}`, state: "MERGED", title: name, isDraft: false, reviewDecision: "", statusCheckRollup: [], headRefOid: git(s.path, "rev-parse", "HEAD"), createdAt: "2099-01-01T00:00:00Z" };
+    writeFileSync(join(prs, `${s.branch.replaceAll("/", "_")}.json`), JSON.stringify(pr));
+    writeFileSync(join(prs, `${number}.json`), JSON.stringify(pr));
+    return s;
+  }
+
+  /** Archives session `name` from its menu, once the app knows its PR. */
+  async function archive(name: string, number: number) {
+    await $(sel.sessionRow(name)).click();
+    await expect($(`//button[contains(@title, "Open in browser")][.//span[normalize-space()="#${number}"]]`)).toBeDisplayed();
+    await $('button[title="More"]').click();
+    await $(sel.button("Archive session…")).click();
+    await expect($(sel.confirmButton("Archive"))).toBeEnabled();
+    await $(sel.confirmButton("Archive")).click();
+    await expect($(sel.sessionRow(name))).not.toBeExisting({ wait: 15_000 });
+  }
+
+  before(() => {
+    previousGh = existsSync(fakeGh) ? readFileSync(fakeGh, "utf8") : null;
+    mkdirSync(prs);
+    // `gh pr list --head <branch>` and `gh pr view <number>`, from files.
+    writeFileSync(
+      fakeGh,
+      `#!/bin/sh
+case "$1 $2" in
+  "pr list") f="${prs}/$(echo "$4" | tr / _).json"; if [ -f "$f" ]; then echo "[$(cat "$f")]"; else echo '[]'; fi ;;
+  "pr view") cat "${prs}/$3.json" 2>/dev/null || { echo 'no pull requests found' >&2; exit 1; } ;;
+  *) exit 1 ;;
+esac
+`,
+    );
+    chmodSync(fakeGh, 0o755);
+    mkdirSync(project);
+    writeFileSync(join(project, "README.md"), "archive\n");
+    git(project, "init", "-q", "-b", "main");
+    git(project, "add", "-A");
+    git(project, "commit", "-qm", "init");
+    git(w.root, "init", "-q", "--bare", "-b", "main", origin);
+    git(project, "remote", "add", "origin", origin);
+    git(project, "push", "-q", "origin", "main");
+    projectIdHere = rpc<{ id: string }>(w, "project.add", { path: project }).id;
+    rpc(w, "git.set_settings", { archive_branch: "merged", delete_remote_branch: true });
+  });
+
+  after(() => {
+    rpc(w, "git.set_settings", { delete_remote_branch: false });
+    rpc(w, "project.remove", { id: projectIdHere });
+    if (previousGh === null) rmSync(fakeGh, { force: true });
+    else writeFileSync(fakeGh, previousGh);
+  });
+
+  it("deletes a branch still at its merged PR's head", async () => {
+    const s = mergedSession("Merged as pushed", 31);
+    await archive("Merged as pushed", 31);
+    await browser.waitUntil(() => onOrigin(s.branch) === "", { timeoutMsg: "the branch is still on origin" });
+  });
+
+  it("keeps a branch pushed to after its merge, and says so", async () => {
+    const s = mergedSession("Pushed after merge", 32);
+    git(s.path, "commit", "-q", "--allow-empty", "-m", "later");
+    git(s.path, "push", "-q", "origin", "HEAD");
+    await archive("Pushed after merge", 32);
+    await expect($(sel.text(`Couldn't delete ${s.branch} on origin: kept on origin: it has commits its merged PR doesn't have`))).toBeDisplayed();
+    expect(onOrigin(s.branch)).toBe("later");
   });
 });
