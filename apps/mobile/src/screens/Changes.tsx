@@ -28,8 +28,8 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
   const staged = files.filter((f) => f.staged).length;
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-3 px-4 py-2.5">
+    <div className="flex h-full flex-col large-text:overflow-y-auto large-text:[&>*]:shrink-0">
+      <div className="flex items-center gap-3 px-4 py-2.5 large-text:flex-wrap">
         <div className="flex rounded-[9px] bg-panel p-[3px]">
           {(["base", "head"] as const).map((a) => (
             <button key={a} type="button" onClick={() => setAgainst(a)} className={cx("h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-[7px] px-3 ui-text-13", against === a ? "bg-border-strong font-semibold" : "text-muted")}>
@@ -43,12 +43,12 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
         </span>
         {status && <DiffStat add={status.additions} del={status.deletions} />}
       </div>
-      <main className="scroll min-h-0 flex-1 pb-3">
+      <main className="scroll min-h-0 flex-1 pb-3 large-text:min-h-[55%]">
         {status === undefined && <div className="p-6 ui-text-14 text-muted">Loading changes…</div>}
         {status && files.length === 0 && <div className="p-6 ui-text-14 text-muted">No changes {against === "base" ? `against ${session.base}` : "since the last commit"}.</div>}
         {folderGroups(files).map((g) => (
           <div key={g.dir} className="flex flex-col">
-            <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 font-mono ui-text-12 text-faint">
+            <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 font-mono ui-text-12 text-faint large-text:break-all">
               <Folder size={12} />
               {g.dir || "."}
             </div>
@@ -69,10 +69,10 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
                 ) : (
                   <span className="w-12 flex-none" aria-hidden="true" />
                 )}
-                <button type="button" onClick={() => showScreen({ kind: "diff", host, id: session.id, path: f.path, against })} className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 pr-4 text-left">
+                <button type="button" onClick={() => showScreen({ kind: "diff", host, id: session.id, path: f.path, against })} className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 pr-4 text-left large-text:flex-wrap large-text:gap-y-0 large-text:py-2">
                   <span className={cx("min-w-3 whitespace-nowrap font-mono ui-text-12 font-semibold", LETTER_COLOR[statusLetter(f)])}>{statusLetter(f)}</span>
-                  <span className="min-w-0 flex-1 truncate ui-text-14.5">{f.name}</span>
-                  {f.binary ? <span className="ui-text-12 text-faint">bin</span> : <DiffStat add={f.additions} del={f.deletions} />}
+                  <span className="min-w-0 flex-1 truncate ui-text-14.5 large-text:basis-[60%]">{f.name}</span>
+                  <span className="contents large-text:order-1 large-text:block large-text:basis-full">{f.binary ? <span className="ui-text-12 text-faint">bin</span> : <DiffStat add={f.additions} del={f.deletions} />}</span>
                   <ChevronRight size={16} className="text-faint" />
                 </button>
               </div>
@@ -89,9 +89,9 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
           {commits ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
         </button>
         {commits?.map((c) => (
-          <div key={c.sha} className="flex gap-2 px-4 py-1.5 ui-text-13">
+          <div key={c.sha} className="flex gap-2 px-4 py-1.5 ui-text-13 large-text:flex-wrap">
             <span className="font-mono text-faint">{c.sha.slice(0, 7)}</span>
-            <span className="min-w-0 flex-1 truncate">{c.subject}</span>
+            <span className="min-w-0 flex-1 truncate large-text:basis-full">{c.subject}</span>
           </div>
         ))}
       </main>
@@ -101,7 +101,7 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
         </label>
         <input id="msg" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What changed" className="h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:shrink-0 rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
         {error && <span className="ui-text-12.5 text-error">{error}</span>}
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
           <Btn
             tone="primary"
             disabled={busy || !staged || !message.trim()}
