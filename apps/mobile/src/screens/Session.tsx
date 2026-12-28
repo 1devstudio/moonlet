@@ -32,6 +32,7 @@ import { jobsTabCount } from "@desktop/lib/jobs";
 import { useSessionJobs } from "@desktop/lib/jobsStore";
 import { sessionTabs } from "../lib/jobsView";
 import { sessionPanes, shortcutFor, useLayout } from "../lib/layout";
+import { keepTabShown } from "../lib/tabRow";
 
 /** The segmented control for 4, 5 or 6 tabs: its columns and type. Six share
  * the spare room evenly, so long labels keep apart. */
@@ -43,6 +44,18 @@ const TAB_GRID: Record<number, { cols: string; text: string }> = {
 };
 
 const TAB_LABEL: Record<SessionTab, string> = { chat: "Chat", task: "Task", terminal: "Terminal", changes: "Changes", pr: "PR", jobs: "Jobs" };
+
+/** The tab row. Where it scrolls, the selected tab shows: on open, on a change,
+ *  when `widths` says a label changed and when a size does. */
+function TabRow({ on, widths, className, children }: { on: SessionTab; widths: string; className: string; children: ReactNode }) {
+  const row = useRef<HTMLElement>(null);
+  useEffect(() => (row.current ? keepTabShown(row.current) : undefined), [on, widths]);
+  return (
+    <nav ref={row} className={className}>
+      {children}
+    </nav>
+  );
+}
 
 /** Archiving, as the host's Git settings say (X55): what happens to the
  * folder and branch, and work that is only on the host. */
@@ -219,7 +232,11 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
 
   // The design's segmented tabs; Chat carries a dot while the session needs the user.
   const tabNav = (list: SessionTab[], on: SessionTab, place: string) => (
-    <nav className={cx(place, "grid flex-none rounded-[12px] border border-border bg-panel p-[3px] scaled-text:flex scaled-text:overflow-x-auto", TAB_GRID[list.length].cols)}>
+    <TabRow
+      on={on}
+      widths={list.map((t) => `${t}:${typeof badge[t] === "number" ? badge[t] : !!badge[t]}`).join()}
+      className={cx(place, "grid flex-none rounded-[12px] border border-border bg-panel p-[3px] scaled-text:flex scaled-text:overflow-x-auto", TAB_GRID[list.length].cols)}
+    >
       {list.map((t) => (
         <button
           key={t}
@@ -233,7 +250,7 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
           {badge[t] && (t === "pr" ? badge[t] : <span className="chrome-text-12 font-normal text-faint">{badge[t]}</span>)}
         </button>
       ))}
-    </nav>
+    </TabRow>
   );
   const body = (t: SessionTab) => (
     <>
