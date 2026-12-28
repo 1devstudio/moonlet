@@ -46,8 +46,8 @@ export function HostsScreen() {
             <div key={h.id} className="flex gap-3 rounded-[14px] border border-border bg-panel p-3.5">
               <span className="flex h-9 w-9 flex-none items-center justify-center rounded-[10px] bg-raised text-muted">{h.via ? <Server size={18} /> : <Laptop size={18} />}</span>
               <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate ui-text-15 font-semibold">{h.label}</span>
+                <div className="flex items-center gap-2 large-text:flex-wrap">
+                  <span className="truncate ui-text-15 font-semibold large-text:basis-full">{h.label}</span>
                   <span className="h-[7px] w-[7px] flex-none rounded-full" style={{ background: HOST_COLOR[word] }} />
                   <span className="ui-text-12.5" style={{ color: HOST_COLOR[word] }}>
                     {word}

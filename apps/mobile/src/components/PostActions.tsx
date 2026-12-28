@@ -55,7 +55,7 @@ export function PostActions({ host, p, archived, run }: { host: string; p: Post;
         </form>
       )}
       {acts.decide && (
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
           <Btn tone="primary" disabled={busy} onClick={() => go(decidePost(host, p.channel, p.id, true))}>
             Approve
           </Btn>
@@ -75,7 +75,7 @@ export function AskActions({ host, terminal, ask, onOpen }: { host: string; term
       <code className="rounded-[10px] bg-raised px-3 py-2.5 font-mono ui-text-12.5 break-all whitespace-pre-wrap">{askLine(ask)}</code>
       <AskDetail ask={ask} />
       {ask.reason && <span className="ui-text-13 text-muted">{ask.reason}</span>}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-3 gap-2 large-text:grid-cols-1">
         <Btn tone="primary" disabled={busy} onClick={() => answer("allow")}>
           Approve
         </Btn>
