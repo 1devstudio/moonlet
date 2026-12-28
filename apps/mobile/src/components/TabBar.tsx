@@ -28,7 +28,7 @@ export function TabBar({ badge }: { badge: number }) {
             aria-label={id === "new" ? label : undefined}
             aria-current={current ? "page" : undefined}
             onClick={() => showTab(id)}
-            className={cx("relative flex h-[50px] flex-col items-center justify-center gap-[3px] chrome-text-11 font-medium", current ? "text-fg" : "text-faint")}
+            className={cx("relative flex flex-col items-center justify-center gap-[3px] chrome-text-11 font-medium", id === "new" ? "h-[50px]" : "min-h-[50px] py-1", current ? "text-fg" : "text-faint")}
           >
             {id === "new" ? (
               // The centre action: a round accent button with no label, rising
@@ -43,7 +43,7 @@ export function TabBar({ badge }: { badge: number }) {
               </>
             )}
             {n > 0 && (
-              <span className={cx("absolute top-0.5 left-[54%] flex h-4 min-w-4 items-center justify-center rounded-full px-1 chrome-text-10.5 font-bold text-bg", id === "tasks" ? "bg-accent" : "bg-blocked")}>{n}</span>
+              <span className={cx("absolute top-0.5 left-[54%] flex min-h-4 leading-[calc(15px*var(--ui-scale-chrome,1))] min-w-4 items-center justify-center rounded-full px-1 chrome-text-10.5 font-bold text-bg", id === "tasks" ? "bg-accent" : "bg-blocked")}>{n}</span>
             )}
           </button>
         );

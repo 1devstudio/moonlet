@@ -36,7 +36,7 @@ export function LinkSheet({ host, session, onClose }: { host: string; session: S
         </span>
         <span className="ui-text-12.5 text-muted">{r.line}</span>
       </span>
-      <button type="button" disabled={busy} onClick={() => link(r)} className={cx("h-8 flex-none rounded-[8px] px-3 ui-text-13.5", suggested ? "bg-fg font-semibold text-bg" : "border border-border-strong")}>
+      <button type="button" disabled={busy} onClick={() => link(r)} className={cx("min-h-8 py-0.5 flex-none rounded-[8px] px-3 ui-text-13.5", suggested ? "bg-fg font-semibold text-bg" : "border border-border-strong")}>
         Link
       </button>
     </div>
@@ -50,7 +50,7 @@ export function LinkSheet({ host, session, onClose }: { host: string; session: S
           <X size={17} />
         </button>
       </div>
-      <label className="mx-4 flex h-11 items-center gap-2.5 rounded-[12px] border border-border-strong bg-raised px-3">
+      <label className="mx-4 flex min-h-11 py-1 shrink-0 items-center gap-2.5 rounded-[12px] border border-border-strong bg-raised px-3">
         <Search size={17} className="text-faint" />
         <input aria-label="Search tasks" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search tasks, or paste a key or URL" className="min-w-0 flex-1 bg-transparent ui-text-15 outline-none" />
       </label>

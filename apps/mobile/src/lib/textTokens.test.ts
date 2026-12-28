@@ -31,6 +31,10 @@ describe("the phone's text sizes", () => {
     expect(found(/text-\[[\d.]+px\]/g)).toEqual([]);
   });
 
+  it("has no line height in fixed px", () => {
+    expect(found(/leading-\[[\d.]+px\]/g)).toEqual([]);
+  });
+
   it("has no literal fontSize", () => {
     expect(found(/fontSize:\s*["'`]?[\d.]+/g)).toEqual([]);
   });

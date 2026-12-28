@@ -112,14 +112,14 @@ const Box = ({ children, label }: { children: ReactNode; label?: string }) => (
   </div>
 );
 
-const Stale = () => <span className="flex-none rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[18px] text-muted">Stale</span>;
+const Stale = () => <span className="flex-none rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[calc(18px*var(--ui-scale,1))] text-muted">Stale</span>;
 
 function Marked({ text, query }: { text: string; query: string }) {
   return <bdi>{markParts(text, query).map((part, i) => (part.mark ? <mark key={i} className="bg-transparent font-semibold text-accent-2">{part.text}</mark> : part.text))}</bdi>;
 }
 
 const TwoHosts = () => (
-  <span className="flex flex-none items-center gap-1 rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[18px] whitespace-nowrap text-muted">
+  <span className="flex flex-none items-center gap-1 rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[calc(18px*var(--ui-scale,1))] whitespace-nowrap text-muted">
     <GitCompare size={11} />2 hosts
   </span>
 );
@@ -144,7 +144,7 @@ function BadNameRow({ name, label, hint }: { name: string; label: string; hint: 
         <span className="min-w-[min(100%,10em)] flex-[1_1_0]">
           <CutPath path={name} />
         </span>
-        <span className="flex flex-none items-center gap-1 rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[18px] text-muted">
+        <span className="flex flex-none items-center gap-1 rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[calc(18px*var(--ui-scale,1))] text-muted">
           <AlertTriangle size={11} className="text-blocked" />
           Not synced
         </span>
@@ -271,7 +271,7 @@ function Failed({ title, error, onRetry }: { title: string; error: string | null
       <AlertTriangle size={22} className="text-muted" />
       <span className="ui-text-15 font-semibold">{title}</span>
       {error && <span className="ui-text-13.5 leading-snug text-muted">{error}</span>}
-      <Btn className="mt-2 h-10 px-5" onClick={onRetry}>
+      <Btn className="mt-2 min-h-10 px-5" onClick={onRetry}>
         Try again
       </Btn>
     </div>
@@ -350,7 +350,7 @@ function ListBody({ screen, list, error, reload }: { screen: WikiScreenRef; list
         <>
           <label className="relative flex items-center">
             <Search size={16} className="pointer-events-none absolute left-3 text-muted" />
-            <input type="search" aria-label="Search the wiki" placeholder="Search the wiki" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} className="h-11 w-full rounded-[10px] border border-border-strong bg-bg pr-10 pl-9 ui-text-16 outline-none focus:border-accent [&::-webkit-search-cancel-button]:hidden" />
+            <input type="search" aria-label="Search the wiki" placeholder="Search the wiki" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} className="min-h-11 py-1 w-full rounded-[10px] border border-border-strong bg-bg pr-10 pl-9 ui-text-16 outline-none focus:border-accent [&::-webkit-search-cancel-button]:hidden" />
             {query && (
               <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="absolute right-0 flex h-11 w-11 items-center justify-center text-muted">
                 <X size={16} />
@@ -602,7 +602,7 @@ export function WikiRow({ host, workspace, from, memory = false, name }: { host:
       data-wiki-row
       aria-label={text.label}
       onClick={() => showScreen({ kind: "wiki", host, workspace, path: null, from })}
-      className={cx("flex items-center gap-2.5 text-left", memory ? "min-h-[46px] px-3.5 py-2" : "mx-2 h-[44px] w-[calc(100%-1rem)] rounded-lg px-2.5")}
+      className={cx("flex items-center gap-2.5 text-left", memory ? "min-h-[46px] px-3.5 py-2" : "mx-2 min-h-[44px] py-1 [.flex-col>&]:shrink-0 w-[calc(100%-1rem)] rounded-lg px-2.5")}
     >
       <BookOpen size={memory ? 16 : 20} className="flex-none text-muted" />
       <span className="flex min-w-0 flex-1 flex-col">
@@ -626,7 +626,7 @@ function BackBar({ screen }: { screen: WikiScreenRef }) {
   const back = backLabel(screen);
   return (
     <header className="flex flex-none items-center px-1 pb-1" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
-      <button type="button" aria-label={back.label} onClick={() => showScreen(screen.from ?? null)} className="flex h-11 items-center gap-0.5 pr-3 chrome-text-16 text-accent">
+      <button type="button" aria-label={back.label} onClick={() => showScreen(screen.from ?? null)} className="flex min-h-11 py-1 items-center gap-0.5 pr-3 chrome-text-16 text-accent">
         <ChevronLeft size={24} />
         {back.text}
       </button>

@@ -60,7 +60,7 @@ function MoveSheet({ b, t, onClose }: { b: PhoneBoard; t: Detail; onClose: () =>
       </div>
       <div className="flex flex-col gap-3 border-t border-border px-4 pt-3">
         <p className="m-0 ui-text-12.5 leading-[1.45] text-faint">{m.note}</p>
-        <Btn tone="primary" className="h-12 rounded-[12px] chrome-text-15" disabled={!row || row.name === current} onClick={move}>
+        <Btn tone="primary" className="min-h-12 rounded-[12px] chrome-text-15" disabled={!row || row.name === current} onClick={move}>
           Move to {picked}
         </Btn>
       </div>
@@ -118,7 +118,7 @@ function Comments({ b, t }: { b: PhoneBoard; t: Detail }) {
           rows={2}
           className="min-h-16 min-w-0 flex-1 resize-none rounded-[12px] border border-border-strong bg-panel px-3 py-2.5 ui-text-15 outline-none"
         />
-        <Btn tone="primary" className="h-11 px-4" disabled={!draft.trim() || e?.posting} onClick={() => void postComment(b, t.task)}>
+        <Btn tone="primary" className="min-h-11 px-4" disabled={!draft.trim() || e?.posting} onClick={() => void postComment(b, t.task)}>
           {e?.posting ? "Posting…" : "Comment"}
         </Btn>
       </div>
@@ -160,14 +160,14 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
         <div className="flex flex-col gap-3">
           <h1 className="m-0 ui-text-22 leading-tight font-semibold">{t.title}</h1>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => setMoveOpen(true)} className="flex h-9 items-center gap-2 rounded-[18px] border border-border-strong px-3 ui-text-14">
+            <button type="button" onClick={() => setMoveOpen(true)} className="flex min-h-9 py-1 items-center gap-2 rounded-[18px] border border-border-strong px-3 ui-text-14">
               {category && <CategoryGlyph category={category} size={13} />}
               {t.state ?? "State"}
               <ChevronDown size={14} className="text-muted" />
             </button>
-            {t.kind && <span className="flex h-9 items-center rounded-[18px] bg-raised px-3 ui-text-13.5 text-muted">{t.kind}</span>}
+            {t.kind && <span className="flex min-h-9 py-1 items-center rounded-[18px] bg-raised px-3 ui-text-13.5 text-muted">{t.kind}</span>}
             {t.priority && (
-              <span className="flex h-9 items-center gap-1.5 rounded-[18px] bg-raised px-3 ui-text-13.5 text-muted">
+              <span className="flex min-h-9 py-1 items-center gap-1.5 rounded-[18px] bg-raised px-3 ui-text-13.5 text-muted">
                 <PriorityBars priority={t.task.priority} />
                 {t.priority}
               </span>
@@ -213,10 +213,10 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
             </span>
             <p className="m-0 ui-text-14 leading-[1.45]">{sync.why}</p>
             <div className="flex gap-2">
-              <button type="button" onClick={() => fixCard(b, t.card!, () => setCleaning(true))} className="h-11 flex-1 rounded-[10px] bg-accent ui-text-14.5 font-semibold text-bg">
+              <button type="button" onClick={() => fixCard(b, t.card!, () => setCleaning(true))} className="min-h-11 py-1 flex-1 rounded-[10px] bg-accent ui-text-14.5 font-semibold text-bg">
                 {sync.fix}
               </button>
-              <button type="button" onClick={() => updateSettings({ notNow: { ...notNow, [sync.key]: true } })} className="h-11 px-5 ui-text-14.5 text-muted">
+              <button type="button" onClick={() => updateSettings({ notNow: { ...notNow, [sync.key]: true } })} className="min-h-11 py-1 px-5 ui-text-14.5 text-muted">
                 Not now
               </button>
             </div>
@@ -228,7 +228,7 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
             <h2 id="task-sessions" className="eyebrow m-0 flex-1">
               Sessions {t.sessions.length}
             </h2>
-            <button type="button" onClick={() => startFromTask({ board, task })} className="flex h-9 items-center gap-1.5 rounded-[10px] border border-border-strong px-3 ui-text-13.5">
+            <button type="button" onClick={() => startFromTask({ board, task })} className="flex min-h-9 py-1 items-center gap-1.5 rounded-[10px] border border-border-strong px-3 ui-text-13.5">
               <Plus size={14} /> New session
             </button>
           </div>
@@ -238,7 +238,7 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
               <div className="flex items-center gap-2">
                 <StateGlyph state={s.state} />
                 <span className="min-w-0 flex-1 truncate ui-text-15 font-medium">{s.name}</span>
-                <button type="button" onClick={() => showScreen({ kind: "session", host: b.host, id: s.id, tab: "chat" })} className="h-8 rounded-[8px] bg-fg px-3 ui-text-13.5 font-semibold text-bg">
+                <button type="button" onClick={() => showScreen({ kind: "session", host: b.host, id: s.id, tab: "chat" })} className="min-h-8 py-0.5 rounded-[8px] bg-fg px-3 ui-text-13.5 font-semibold text-bg">
                   Open
                 </button>
               </div>
@@ -268,7 +268,7 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
                 <span className="truncate font-mono ui-text-13">{w.branch}</span>
                 <span className="ui-text-12 text-faint">Worktree without a session</span>
               </span>
-              <Btn className="h-9" onClick={() => startFromTask({ board, task, worktree: { path: w.path, branch: w.branch, project: w.project } })}>
+              <Btn className="min-h-9" onClick={() => startFromTask({ board, task, worktree: { path: w.path, branch: w.branch, project: w.project } })}>
                 Start
               </Btn>
             </div>
@@ -336,7 +336,7 @@ export function TaskTab({ board, task }: { board: string; task: string }) {
     <div className="flex h-full flex-col">
       {/* The session's header has the key; the tracker link stays reachable here. */}
       <div className="flex flex-none justify-end px-4">
-        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex h-9 items-center gap-1.5 ui-text-13.5 text-muted">
+        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex min-h-9 py-1 items-center gap-1.5 ui-text-13.5 text-muted">
           Open in {trackerName(t.task.connection)} <ExternalLink size={13} />
         </button>
       </div>
@@ -378,7 +378,7 @@ export function TaskScreen({ board, task, created }: { board: string; task: stri
           {copied ? <Check size={15} /> : <Copy size={15} />}
         </button>
         <span className="flex-1" />
-        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex h-10 items-center gap-1.5 chrome-text-13.5 text-muted">
+        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex min-h-10 py-1 items-center gap-1.5 chrome-text-13.5 text-muted">
           Open in {trackerName(t.task.connection)} <ExternalLink size={13} />
         </button>
       </header>

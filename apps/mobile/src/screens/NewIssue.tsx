@@ -15,7 +15,7 @@ function Picker({ label, value, options, onPick }: { label: string; value: strin
   return (
     <label className="flex flex-col gap-1 ui-text-13 text-muted">
       {label}
-      <select value={value ?? ""} onChange={(e) => onPick(e.target.value)} className="h-11 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 text-fg">
+      <select value={value ?? ""} onChange={(e) => onPick(e.target.value)} className="min-h-11 py-1 shrink-0 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 text-fg">
         {value === undefined && <option value="">Choose…</option>}
         {options.map((o) => (
           <option key={o.id} value={o.id}>
@@ -75,7 +75,7 @@ export function NewIssueSheet({ b, column, onClose }: { b: PhoneBoard; column: s
           <span className="chrome-text-16 font-semibold">New issue in {column}</span>
           <span className="chrome-text-12.5 text-muted">{b.board.name}</span>
         </div>
-        <input autoFocus value={draft.title} onChange={(e) => set({ title: e.target.value })} placeholder="Title" className="h-11 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none" />
+        <input autoFocus value={draft.title} onChange={(e) => set({ title: e.target.value })} placeholder="Title" className="min-h-11 py-1 shrink-0 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none" />
         <textarea rows={4} value={draft.description} onChange={(e) => set({ description: e.target.value })} placeholder="Description (Markdown)" className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-14.5 outline-none" />
         {form.askPlace && <Picker label={b.board.origin.kind === "github_project" ? "Repository" : "Project"} value={draft.place} options={form.places.map((p) => ({ id: p, name: p }))} onPick={(id) => set({ place: id, issueType: undefined })} />}
         {form.askType && options?.issueTypes && <Picker label="Issue type" value={draft.issueType} options={options.issueTypes} onPick={(id) => set({ issueType: id })} />}
@@ -94,7 +94,7 @@ export function NewIssueSheet({ b, column, onClose }: { b: PhoneBoard; column: s
               {[...options.labels, ...draft.labels.filter((x) => !options.labels.some((l) => l.id === x)).map((x) => ({ id: x, name: x }))].map((l) => {
                 const on = draft.labels.includes(l.id);
                 return (
-                  <button key={l.id} type="button" onClick={() => set({ labels: on ? draft.labels.filter((x) => x !== l.id) : [...draft.labels, l.id] })} className={cx("h-8 rounded-full border px-3 ui-text-13", on ? "border-accent bg-selected" : "border-border-strong")}>
+                  <button key={l.id} type="button" onClick={() => set({ labels: on ? draft.labels.filter((x) => x !== l.id) : [...draft.labels, l.id] })} className={cx("min-h-8 py-0.5 rounded-full border px-3 ui-text-13", on ? "border-accent bg-selected" : "border-border-strong")}>
                     {l.name}
                   </button>
                 );
@@ -114,7 +114,7 @@ export function NewIssueSheet({ b, column, onClose }: { b: PhoneBoard; column: s
                   setNewLabel("");
                 }}
                 placeholder="Add a label"
-                className="h-10 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-14.5 outline-none"
+                className="min-h-10 py-1 shrink-0 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-14.5 outline-none"
               />
             )}
           </div>

@@ -212,8 +212,8 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       {sheet === "pinned" && pinned && <PinnedSheet host={host} c={c} pinned={pinned} nameOf={nameOf} failed={error} onClose={() => setSheet(null)} post={(p) => <PostView host={host} p={p} archived={archived} nameOf={nameOf} run={run} />} />}
       <div role="toolbar" aria-label="Filter the feed" className="flex flex-none gap-2 overflow-x-auto border-b border-border px-4">
         {FILTERS.map((f) => (
-          <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)} className="flex h-11 flex-none items-center">
-            <span className={cx("flex h-8 items-center rounded-full border px-3 ui-text-13", filter === f.id ? "border-fg bg-fg text-bg" : "border-border-strong bg-panel text-fg")}>{f.label}</span>
+          <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)} className="flex min-h-11 flex-none items-center">
+            <span className={cx("flex min-h-8 py-0.5 items-center rounded-full border px-3 ui-text-13", filter === f.id ? "border-fg bg-fg text-bg" : "border-border-strong bg-panel text-fg")}>{f.label}</span>
           </button>
         ))}
       </div>
