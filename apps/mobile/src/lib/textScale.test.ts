@@ -36,6 +36,7 @@ afterEach(() => {
   document.documentElement.removeAttribute("style");
   document.documentElement.removeAttribute("data-text-large");
   document.documentElement.removeAttribute("data-text-scaled");
+  document.documentElement.removeAttribute("data-text-bars");
 });
 
 describe("phoneScale", () => {
@@ -111,6 +112,19 @@ describe("applyTextScale", () => {
     body = "14px";
     applyTextScale();
     expect(scaled()).toBe(false);
+  });
+
+  it("marks text past the chrome cap, where the tab bar drops its labels", () => {
+    const past = () => document.documentElement.hasAttribute("data-text-bars");
+    onIos("28px"); // AX1, 1.65: at the cap, not past it
+    applyTextScale();
+    expect(past()).toBe(false);
+    body = "33px";
+    applyTextScale();
+    expect(past()).toBe(true);
+    body = "17px";
+    applyTextScale();
+    expect(past()).toBe(false);
   });
 
   it("is 1 off iOS, whatever the probe reads", () => {

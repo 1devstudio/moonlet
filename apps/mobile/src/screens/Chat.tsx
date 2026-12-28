@@ -206,7 +206,7 @@ function HeldLine({ host, terminal, what, onTakeBack }: { host: string; terminal
       <Loader2 size={14} className="flex-none animate-spin text-accent" />
       <span className="min-w-0 flex-1 leading-snug">
         {held.line}
-        {what === "message" && typeof params?.text === "string" && <span className="mt-0.5 block truncate text-faint">“{params.text}”</span>}
+        {what === "message" && typeof params?.text === "string" && <span className="one-line mt-0.5 block truncate text-faint">“{params.text}”</span>}
       </span>
       <button
         type="button"

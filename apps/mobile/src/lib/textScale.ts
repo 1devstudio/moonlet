@@ -3,9 +3,10 @@
 // so a hidden element in that font tells the app the setting. It becomes
 // `--ui-scale` (content) and `--ui-scale-chrome` (bars, badges, eyebrows).
 // Above the default size the root also has `data-text-scaled`, where boxes may
-// grow, and above xxxLarge `data-text-large`, where layouts change.
+// grow, above xxxLarge `data-text-large`, where layouts change, and past the
+// chrome cap `data-text-bars`, where the tab bar keeps only its icons.
 
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 /** As iOS does for its own bars, chrome stops growing here. */
 export const CHROME_CAP = 1.65;
@@ -37,6 +38,7 @@ export function applyTextScale(doc: Document = document): void {
   doc.documentElement.style.setProperty("--ui-scale-chrome", String(Math.min(scale, CHROME_CAP)));
   doc.documentElement.toggleAttribute("data-text-scaled", scale > 1);
   doc.documentElement.toggleAttribute("data-text-large", scale > LARGE_TEXT);
+  doc.documentElement.toggleAttribute("data-text-bars", scale > CHROME_CAP);
 }
 
 /** Applies the scale now, and again when it may have changed: the app comes
@@ -53,12 +55,20 @@ export function watchTextScale(): () => void {
   };
 }
 
-function onLargeText(changed: () => void) {
-  const marks = new MutationObserver(changed);
-  marks.observe(document.documentElement, { attributeFilter: ["data-text-large"] });
-  return () => marks.disconnect();
+/** Whether the root has a mark, for what CSS can't change alone (the
+ *  `large-text:` and `scaled-text:` variants, in index.css, are for the rest). */
+function useMark(mark: string) {
+  const watch = useCallback(
+    (changed: () => void) => {
+      const marks = new MutationObserver(changed);
+      marks.observe(document.documentElement, { attributeFilter: [mark] });
+      return () => marks.disconnect();
+    },
+    [mark],
+  );
+  return useSyncExternalStore(watch, () => document.documentElement.hasAttribute(mark));
 }
 
-/** Whether the text is large, for a layout CSS can't change alone (the
- *  `large-text:` variant, in index.css, is for the rest). */
-export const useLargeText = () => useSyncExternalStore(onLargeText, () => document.documentElement.hasAttribute("data-text-large"));
+export const useLargeText = () => useMark("data-text-large");
+/** Past the chrome cap: the tab bar's labels are gone. */
+export const useIconBars = () => useMark("data-text-bars");

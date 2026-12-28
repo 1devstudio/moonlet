@@ -155,7 +155,7 @@ function Thinking({ item }: { item: ChatItem }) {
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-left ui-text-13.5">
         <Brain size={15} className="shrink-0 text-muted" />
         <span className="shrink-0 font-medium">Thinking</span>
-        {!open && <span className="min-w-0 truncate text-muted">{thinkingPreview(item.text)}</span>}
+        {!open && <span className="one-line min-w-0 truncate text-muted">{thinkingPreview(item.text)}</span>}
       </button>
       {open && <div className="selectable mb-2 ml-6 border-l border-border pl-3 ui-text-13.5 leading-relaxed whitespace-pre-wrap text-muted italic">{item.text}</div>}
     </div>
@@ -168,7 +168,7 @@ export function AskerLine({ name }: { name: string }) {
     <div className="flex min-w-0 items-center gap-1.5 ui-text-12.5 text-muted">
       <Bot size={13} className="shrink-0" />
       <span className="shrink-0">Agent</span>
-      <span className="min-w-0 truncate text-fg">{name}</span>
+      <span className="one-line min-w-0 truncate text-fg">{name}</span>
     </div>
   );
 }
@@ -257,7 +257,7 @@ export function AgentsList({ chat, onOpen }: { chat: AgentsOf; onOpen: (key: str
             <span className={cx("shrink-0 ui-text-12.5", AGENT_STATE[r.state].text)}>{AGENT_STATE[r.state].label}</span>
             <span className="min-w-10 shrink-0 text-right whitespace-nowrap font-mono ui-text-12 text-faint tabular-nums">{r.elapsed}</span>
           </span>
-          {r.line && <span className={cx("truncate pl-[22px] ui-text-13", r.line.tone === "error" ? "text-error" : "text-muted")}>{r.line.text}</span>}
+          {r.line && <span className={cx("one-line truncate pl-[22px] ui-text-13", r.line.tone === "error" ? "text-error" : "text-muted")}>{r.line.text}</span>}
         </button>
       ))}
     </div>

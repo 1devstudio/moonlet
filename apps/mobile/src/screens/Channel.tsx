@@ -205,7 +205,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       {sheet === "close" && <CloseChannelSheet host={host} c={c} onClose={() => setSheet(null)} />}
       {pinned && (
         <button type="button" aria-haspopup="dialog" onClick={() => setSheet("pinned")} className="flex min-h-11 flex-none items-center gap-2 px-4 text-left ui-text-13 text-muted">
-          <span className="min-w-0 flex-1 truncate">{summaryRow(pinned, archived)}</span>
+          <span className="one-line min-w-0 flex-1 truncate">{summaryRow(pinned, archived)}</span>
           <ChevronRight size={16} className="flex-none text-faint" />
         </button>
       )}
@@ -346,7 +346,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
           </div>
         )}
         <div className="flex-none border-t border-border px-3 pt-2" style={{ paddingBottom: "calc(var(--safe-bottom) + 8px)" }}>
-          {members.length > 0 && <div className="truncate px-1 pb-1.5 ui-text-12.5 text-muted">{members.map((m) => `${m.name} ${rowEnd(m.end).label.toLowerCase()}`).join(" · ")}</div>}
+          {members.length > 0 && <div className="one-line truncate px-1 pb-1.5 ui-text-12.5 text-muted">{members.map((m) => `${m.name} ${rowEnd(m.end).label.toLowerCase()}`).join(" · ")}</div>}
           <PickedFiles files={files} onRemove={(i) => channelBoxes.setFiles(key, files.filter((_, j) => j !== i))} />
           <div className="flex items-end gap-1.5">
             <AttachFiles onPicked={(more) => channelBoxes.setFiles(key, picked(channelBoxes.of(key).files, more))} />
