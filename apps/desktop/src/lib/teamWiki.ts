@@ -596,6 +596,9 @@ export function heldRows(l: Pick<WikiList, "held" | "pages">, query = ""): { pat
 /** Why none of the wiki syncs; null when it does. */
 export const pastCapLine = (cap: WikiList["past_cap"]) => (cap === "content" ? "The wiki is over 64 MB, so none of it syncs." : cap === "files" ? "The wiki holds over 5,000 files, so none of it syncs." : null);
 
+/** The Remove of a kept copy: its second click names the page, as what is at that path now is what goes. */
+export const removeCopyLabel = (path: string, asked: boolean) => (asked ? `Remove ${visibleName(path)} for good` : "Remove");
+
 /** Removes this Mac's own copy of a page a purge took from every Mac. */
 export const removeWikiCopy = (call: WikiCall, workspace: string, path: string) => call<true>("team.wiki_remove_copy", { workspace, path });
 

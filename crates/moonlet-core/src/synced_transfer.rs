@@ -256,6 +256,10 @@ pub struct Seen {
     /// The blobs of the versions its last fetch named for a file held back:
     /// kept, and not asked for again while the store has them.
     pending: BTreeSet<Blob>,
+    /// The kept copies of purged files its last round found gone. Gone at
+    /// the next too, one is no longer noted: an editor that saves by
+    /// deleting and writing again is never that long.
+    missing: BTreeSet<String>,
 }
 
 /// Why a file is held back from a folder's rounds.
@@ -395,11 +399,17 @@ pub fn snapshot(store: &Store, place: &dyn FolderDisk, seen: &mut Seen, marks: &
     let files = place.files(&same, &fits)?;
     let purged = |path: &str| seen.held.get(path) == Some(&true);
     let mut held: HeldPages = files.over.iter().map(|path| (path.clone(), purged(path))).collect();
-    // A purged text is held while its file is there; what this host cannot
-    // read now (a project it does not know) stays as it was.
+    // A purged text is held until its file is gone for two rounds in a
+    // row; what this host cannot read now (a project it does not know)
+    // stays as it was.
+    let mut missing = BTreeSet::new();
     for (path, was) in &seen.held {
-        if !place.knows(path) || (*was && place.len(path).is_some()) {
+        let gone = || *was && place.len(path).is_none();
+        if !place.knows(path) || (*was && !gone()) {
             held.insert(path.clone(), *was);
+        } else if gone() && !seen.missing.contains(path) {
+            held.insert(path.clone(), true);
+            missing.insert(path.clone());
         }
     }
     let (mut disk, mut now) = (Disk::new(), BTreeMap::new());
@@ -424,6 +434,7 @@ pub fn snapshot(store: &Store, place: &dyn FolderDisk, seen: &mut Seen, marks: &
     }
     seen.pages = now;
     seen.held = held;
+    seen.missing = missing;
     Ok(disk)
 }
 
@@ -632,6 +643,25 @@ pub fn apply_purges(mine: &mut Manifest, behind: &mut Behind, held: &mut HeldPag
     saved?;
     *mine = kept;
     Ok(purged)
+}
+
+/// Removes this host's copy of file `path`, one a purge took from every
+/// host and this one held back, and forgets its note at once: the user
+/// asked, so a file written there next is new. `files` is the manifest its
+/// record keeps, the central host's of its own folder when `central`. Any
+/// other file is refused: removing it would delete it everywhere.
+pub fn remove_kept_copy(m: &mut Member, files: &Manifest, path: &str, central: bool, now_ms: u64) -> anyhow::Result<()> {
+    if m.seen.held.get(path) != Some(&true) {
+        anyhow::bail!("not a page this computer keeps a copy of after a purge");
+    }
+    m.place.remove(path)?;
+    m.seen.held.remove(path);
+    m.seen.missing.remove(path);
+    let record = m.seen.record(files);
+    match central {
+        true => m.store.save_own(&record),
+        false => m.store.save_head(&record, now_ms).and_then(|()| m.store.flush(now_ms)),
+    }
 }
 
 /// Whether this host keeps its copy of file `path` when a purge takes it:
@@ -1723,6 +1753,13 @@ mod tests {
 
         fn round(&mut self, c: &mut Central, now: u64) -> Result<Received, Refused> {
             self.round_sent(c, now).map(|(got, _)| got)
+        }
+
+        /// The app's Remove of the copy a purge left of `path`.
+        fn remove_copy(&mut self, path: &str, now: u64) -> anyhow::Result<()> {
+            let shared = self.shared();
+            let mut member = Member { store: &mut self.store, place: &WikiDisk { shared: &shared, projects: &self.projects, index: Some((&shared, "index.json")) }, seen: &mut self.seen };
+            remove_kept_copy(&mut member, &self.mine, path, false, now)
         }
 
         /// Its head and nights are lost: it takes the central host's tree.
@@ -4025,26 +4062,72 @@ mod tests {
         }
     }
 
-    /// The copy a purge left goes into no day, and Remove takes that copy
-    /// and no other page.
+    /// A purge reaches the days already copied that hold the text, on its
+    /// holder and on every other host, and no later day takes it.
     #[test]
-    fn a_copy_a_purge_left_goes_into_no_day_and_only_it_is_removed_here() {
-        let (mut c, mut lap) = sent_then_held_back(JUST_OVER);
-        lap.write("team/small.md", "s1\n");
-        assert!(crate::team_memory::wiki_remove_purged(&lap.shared(), "team/big.md", false).is_err(), "no purge yet");
-        let at = c.purge_now(Some("team/big.md"));
-        lap.round(&mut c, at).unwrap();
-        lap.store.flush(at + 2_000).unwrap();
-        crate::team_memory::copy_wiki(&lap.shared(), "2027-01-02", &[]).unwrap();
-        let day = crate::team_memory::day_pages(&lap.shared(), "2027-01-02", &[]).unwrap();
-        assert_eq!(day.keys().map(String::as_str).collect::<Vec<_>>(), ["team/small.md"]);
-        assert!(crate::team_memory::wiki_remove_purged(&lap.shared(), "team/small.md", false).is_err());
-        crate::team_memory::wiki_remove_purged(&lap.shared(), "team/big.md", false).unwrap();
-        assert_eq!(lap.page("team/big.md"), None);
+    fn no_day_keeps_the_text_of_a_held_page_a_purge_took() {
+        let days = |shared: &std::path::Path, day: &str| crate::team_memory::day_pages(shared, day, &[]).unwrap().into_keys().collect::<Vec<_>>();
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut lap, mut mini) = agreed_from_a_member();
+            crate::team_memory::copy_wiki(&mini.shared(), "2026-11-01", &[]).unwrap();
+            crate::team_memory::copy_wiki(&lap.shared(), "2026-11-01", &[]).unwrap();
+            lap.write("team/big.md", &"b".repeat(len));
+            lap.round(&mut c, T0 + 2).unwrap();
+            crate::team_memory::copy_wiki(&lap.shared(), "2026-11-02", &[]).unwrap();
+            assert_eq!(days(&lap.shared(), "2026-11-02"), ["team/big.md", "team/small.md"], "{len} bytes");
+            let at = c.purge_now(Some("team/big.md"));
+            lap.round(&mut c, at).unwrap();
+            mini.round(&mut c, at + 1).unwrap();
+            lap.store.flush(at + 2_000).unwrap();
+            crate::team_memory::copy_wiki(&lap.shared(), "2027-01-02", &[]).unwrap();
+            for (shared, day) in [(lap.shared(), "2026-11-01"), (lap.shared(), "2026-11-02"), (lap.shared(), "2027-01-02"), (mini.shared(), "2026-11-01")] {
+                assert_eq!(days(&shared, day), ["team/small.md"], "{len} bytes, {day}");
+            }
+        }
     }
 
-    /// Removed and written again once its host has carried the purge out, it
-    /// is a new page and goes out.
+    /// Remove takes the copy a purge left and no other page, and forgets
+    /// its note at once: written again right after, it is new.
+    #[test]
+    fn a_page_written_right_after_remove_goes_out() {
+        let (mut c, mut lap) = sent_then_held_back(JUST_OVER);
+        lap.write("team/small.md", "s1\n");
+        assert!(lap.remove_copy("team/big.md", T0 + 3).is_err(), "no purge yet");
+        let at = c.purge_now(Some("team/big.md"));
+        lap.round(&mut c, at).unwrap();
+        assert!(lap.remove_copy("team/small.md", at).is_err());
+        lap.remove_copy("team/big.md", at).unwrap();
+        assert_eq!(lap.page("team/big.md"), None);
+        assert!(held_back(&lap.seen).is_empty());
+        lap.write("team/big.md", "anew\n");
+        lap.round(&mut c, at + 1).unwrap();
+        c.own_round(at + 2);
+        assert_eq!(c.page("team/big.md").as_deref(), Some("anew\n"));
+    }
+
+    /// An editor that saves by deleting and writing again, even with a
+    /// round in between, never makes a purged page go out.
+    #[test]
+    fn a_purged_page_removed_and_written_again_within_a_round_stays_unsent() {
+        for round_between in [false, true] {
+            let (mut c, mut lap) = sent_then_held_back(JUST_OVER);
+            let at = c.purge_now(Some("team/big.md"));
+            lap.round(&mut c, at).unwrap();
+            std::fs::remove_file(lap.shared().join("wiki/team/big.md")).unwrap();
+            if round_between {
+                lap.round(&mut c, at + 1).unwrap();
+            }
+            lap.write("team/big.md", "cut\n");
+            lap.round(&mut c, at + 2).unwrap();
+            lap.round(&mut c, at + 3).unwrap();
+            c.own_round(at + 4);
+            assert_eq!(c.page("team/big.md"), None, "a round between: {round_between}");
+            assert_kept_here_alone(&c, &lap, "cut\n", JUST_OVER);
+        }
+    }
+
+    /// Gone for two rounds once its host has carried the purge out, a page
+    /// written there is new and goes out.
     #[test]
     fn a_page_written_anew_after_a_purge_left_its_copy_goes_out() {
         for len in [JUST_OVER, FAR_OVER] {
@@ -4053,10 +4136,11 @@ mod tests {
             lap.round(&mut c, at).unwrap();
             std::fs::remove_file(lap.shared().join("wiki/team/big.md")).unwrap();
             lap.round(&mut c, at + 1).unwrap();
+            lap.round(&mut c, at + 2).unwrap();
             assert!(held_back(&lap.seen).is_empty(), "{len} bytes");
             lap.write("team/big.md", "anew\n");
-            lap.round(&mut c, at + 2).unwrap();
-            c.own_round(at + 3);
+            lap.round(&mut c, at + 3).unwrap();
+            c.own_round(at + 4);
             assert_eq!(c.page("team/big.md").as_deref(), Some("anew\n"), "{len} bytes");
             assert_eq!(lap.page("team/big.md").as_deref(), Some("anew\n"), "{len} bytes");
         }

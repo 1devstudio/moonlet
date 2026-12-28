@@ -1580,16 +1580,6 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
     Ok(out)
 }
 
-/// Removes this host's copy of page `path`, one a purge took from every
-/// host and held back here (`own`: as the central host records it). Any
-/// other page is refused: removing it would delete it everywhere.
-pub fn wiki_remove_purged(shared: &Path, path: &str, own: bool) -> Result<()> {
-    if crate::synced_store::held_record(shared, own).get(path) != Some(&true) {
-        bail!("not a page this computer keeps a copy of after a purge");
-    }
-    wiki_remove(shared, path)
-}
-
 /// The size of page `path` of the wiki in `shared`; none when it is no
 /// file, reached through no link.
 pub fn wiki_len(shared: &Path, path: &str) -> Option<u64> {

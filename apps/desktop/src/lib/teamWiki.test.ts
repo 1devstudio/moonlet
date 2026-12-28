@@ -5,7 +5,7 @@ import { BAD_NAME_HINT, askAgainIn, badNames, copiesOf, copyPage, copyRow, copie
 import { changedLine, latestLine, syncLine, withoutMarker } from "./teamWiki";
 import { badNameLabel, copyLabel, missingCopyLabel } from "./teamWiki";
 import { historyWithout, lessPurged, newerChange, purgeAction, purgeButtons, purgeMessage, readAgainStarted, purgeConfirmed, purgeOf, purgeRule, purgeWords } from "./teamWiki";
-import { heldOf, heldRows, pastCapLine, removeWikiCopy } from "./teamWiki";
+import { heldOf, heldRows, pastCapLine, removeCopyLabel, removeWikiCopy } from "./teamWiki";
 import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -968,6 +968,11 @@ describe("pages held back from the sync", () => {
       { path: "team/gone.md", line: "Removed from every Mac; this Mac still has its own copy", opens: false },
     ]);
     expect(heldRows(list, "gone").map((r) => r.path)).toEqual(["team/gone.md"]);
+  });
+
+  it("names the page before it removes a copy for good", () => {
+    expect(removeCopyLabel("team/gone.md", false)).toBe("Remove");
+    expect(removeCopyLabel("team/gone.md", true)).toBe("Remove team/gone.md for good");
   });
 
   it("says why none of the wiki syncs", () => {

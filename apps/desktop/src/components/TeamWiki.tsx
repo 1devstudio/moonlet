@@ -28,6 +28,7 @@ import {
   heldOf,
   heldRows,
   pastCapLine,
+  removeCopyLabel,
   removeWikiCopy,
   changedLine,
   copiesOf,
@@ -522,7 +523,7 @@ export function TeamWiki({ host, workspace, page: asked }: { host: string; works
             title={held.line}
             lines={[]}
             // The only copy left: a second click removes it.
-            link={held.removable && shown ? { text: removing === shown ? "Remove for good" : "Remove", onOpen: () => removeCopy(shown) } : undefined}
+            link={held.removable && shown ? { text: removeCopyLabel(shown, removing === shown), onOpen: () => removeCopy(shown) } : undefined}
           />
         )}
         {since && (

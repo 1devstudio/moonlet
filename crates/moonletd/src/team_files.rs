@@ -14,7 +14,7 @@ use moonlet_core::synced_disk::{FolderDisk, WikiDisk};
 use moonlet_core::synced_store::{Authors, FolderKind, LIVE_CAP, STORE_CAP, Store, WIKI};
 use moonlet_core::team_folder::TeamDisk;
 use moonlet_core::synced_disk::PastCap;
-use moonlet_core::synced_transfer::{Alone, Folder, Member, Offer, OwnRound, PurgeStopped, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, purge_alone, receive, take_round};
+use moonlet_core::synced_transfer::{Alone, Folder, Member, Offer, OwnRound, PurgeStopped, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, purge_alone, receive, remove_kept_copy, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
@@ -233,6 +233,21 @@ impl TeamFolders {
         let (seen, out) = run.await.map_err(|_| internal(stopped_early()))??;
         unread.insert(key, seen);
         out
+    }
+
+    /// Removes this host's copy of file `path` of its own folder of
+    /// `workspace`, one a purge left, and its note with it.
+    pub async fn remove_copy(&self, kind: &'static FolderKind, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace, path: String) -> Result<(), RpcError> {
+        self.with_folder(kind.name, workspace, account, join, move |held, _, now| {
+            let Held { workspace, store, own, own_seen, .. } = held;
+            let own = own.get_or_insert_with(|| own_files(store, own_seen));
+            place.spot.with_disk(workspace, now, |disk| {
+                let mut member = Member { store, place: disk, seen: own_seen };
+                // Fixed words: the error may name a file.
+                remove_kept_copy(&mut member, own, &path, true, now).map_err(|_| RpcError::new("invalid_params", "that copy cannot be removed"))
+            })
+        })
+        .await
     }
 
     /// Runs `f` on the folder, loaded first when this host holds it in no
@@ -535,6 +550,38 @@ impl MemberFolders {
                 (Err(stopped_early()), Log::new(""))
             }
         }
+    }
+
+    /// Removes this host's copy of file `path` of workspace `ws`'s folder,
+    /// one a purge left, and its note with it. Gives the clock back.
+    pub async fn remove_copy(&self, kind: &'static FolderKind, ws: &str, p: Place, path: String) -> (anyhow::Result<()>, Log) {
+        let mut held = self.held.lock().await;
+        let key = (kind.name.to_string(), ws.to_string());
+        let taken = held.remove(&key);
+        let ws_owned = ws.to_string();
+        let run = tokio::task::spawn_blocking(move || {
+            let mut p = p;
+            let now = moonlet_core::account::now_ms();
+            let mut m = match taken.map_or_else(|| Mine::load(kind, &ws_owned, &mut p, now), Ok) {
+                Ok(m) => m,
+                Err(e) => return (None, Err(e), p.clock),
+            };
+            // A lost head is not written over.
+            if m.adopt {
+                return (Some(m), Err(anyhow::anyhow!("this folder's record is lost")), p.clock);
+            }
+            let out = p.spot.with_disk(&ws_owned, now, |disk| {
+                let mut member = Member { store: &mut m.store, place: disk, seen: &mut m.seen };
+                remove_kept_copy(&mut member, &m.mine, &path, false, now)
+            });
+            (Some(m), out, p.clock)
+        })
+        .await;
+        let Ok((m, out, clock)) = run else { return (Err(stopped_early()), Log::new("")) };
+        if let Some(m) = m {
+            held.insert(key, m);
+        }
+        (out, clock)
     }
 
     /// Carries the purges out on workspace `ws`'s wiki here, with no round

@@ -4447,6 +4447,27 @@ impl Daemon {
         copies_set_aside(&self.wiki_manifest(ws), projects, &Default::default()).into_iter().map(|a| a.id).collect()
     }
 
+    /// Removes this host's copy of page `path` of workspace `ws`'s wiki,
+    /// one a purge left, through the folder as this daemon holds it, so its
+    /// note goes at once.
+    async fn remove_wiki_copy(&self, ws: &str, path: String) -> Result<(), RpcError> {
+        let (shared, projects) = self.sessions.wiki_shared(ws).map_err(store_error)?;
+        let (index_dir, index_name) = self.sessions.wiki_index_place(ws);
+        let leftovers = index_dir.join("sync-leftovers");
+        let spot = crate::team_files::Spot::Wiki { shared, projects, index_dir, index_name };
+        if self.link.info().central.is_none() {
+            let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);
+            return self.team_folders.remove_copy(&WIKI, ws, || self.folder_account(), join, crate::team_files::OwnPlace { spot }, path).await;
+        }
+        let Some(clock) = self.sessions.clock_fork() else { return Err(RpcError::new("no_account", "this host shares no account")) };
+        let workspaces = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
+        let place = crate::team_files::Place { leftovers, team: self.sessions.team_root(), workspaces, spot, authors: Default::default(), purges: self.sessions.folder_purges(), clock };
+        let (out, clock) = self.member_folders.remove_copy(&WIKI, ws, place, path).await;
+        self.sessions.clock_join(&clock);
+        // Fixed words: the error may name a page.
+        out.map_err(|_| RpcError::new("invalid_params", "that copy cannot be removed"))
+    }
+
     /// The pages of workspace `ws`'s wiki this host holds back from the
     /// sync, as its store's record has them (X142).
     async fn held_wiki_pages(&self, ws: &str) -> Vec<moonlet_proto::types::WikiHeld> {
@@ -10803,10 +10824,8 @@ impl Daemon {
             m::TEAM_WIKI_REMOVE_COPY => {
                 self.app_or_paired_mac(conn, "a copy a purge left")?;
                 let r: m::TeamWikiPage = params(p)?;
-                let (shared, _) = self.sessions.wiki_shared(&r.workspace).map_err(store_error)?;
-                let own = self.link.info().central.is_none();
-                blocking(move || moonlet_core::team_memory::wiki_remove_purged(&shared, &r.path, own)).await?;
-                // The next round then forgets it.
+                self.remove_wiki_copy(&r.workspace, r.path).await?;
+                // What is listed is read again at once.
                 self.wiki_kick.notify_one();
                 ok(true)
             }
