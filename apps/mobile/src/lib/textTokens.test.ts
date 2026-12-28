@@ -14,7 +14,6 @@ const FIXED = new Set([
   "components/Splash.tsx", // matches the launch screen (X40)
   "lib/splash.ts", // the same splash, as static HTML
   "screens/Terminal.tsx", // xterm fits the host's columns
-  "screens/Teammate.tsx", // until Step 2 (#967) lands
 ]);
 
 const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !FIXED.has(f));

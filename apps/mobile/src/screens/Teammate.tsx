@@ -34,8 +34,8 @@ export function TeamMark({ name, color, size }: { name: string; color: Teammate[
 
 const Heading = ({ title, hint }: { title: string; hint?: string }) => (
   <div className="flex flex-col gap-0.5 px-1 pt-4 pb-1.5">
-    <h2 className="m-0 text-[12px] font-semibold uppercase tracking-[0.08em] text-muted">{title}</h2>
-    {hint && <span className="text-[12.5px] leading-snug text-faint">{hint}</span>}
+    <h2 className="m-0 ui-text-12 font-semibold uppercase tracking-[0.08em] text-muted">{title}</h2>
+    {hint && <span className="ui-text-12.5 leading-snug text-faint">{hint}</span>}
   </div>
 );
 
@@ -50,12 +50,12 @@ function Picks({ label, hint, picks, onPick }: { label: string; hint: string; pi
   return (
     <div className="flex flex-col gap-2 px-3.5 py-3">
       <div className="flex flex-col gap-0.5">
-        <span className="text-[14.5px]">{label}</span>
-        <span className="text-[12.5px] leading-snug text-muted">{hint}</span>
+        <span className="ui-text-14.5">{label}</span>
+        <span className="ui-text-12.5 leading-snug text-muted">{hint}</span>
       </div>
       <div role="radiogroup" aria-label={label} className="grid auto-cols-fr grid-flow-col rounded-[10px] border border-border bg-bg p-[3px]">
         {picks.map((p) => (
-          <button key={p.id} type="button" role="radio" aria-checked={p.on} onClick={() => onPick(p.id)} className={cx("h-9 rounded-[8px] text-[13.5px]", p.on ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+          <button key={p.id} type="button" role="radio" aria-checked={p.on} onClick={() => onPick(p.id)} className={cx("min-h-9 py-1 rounded-[8px] chrome-text-13.5", p.on ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
             {p.label}
           </button>
         ))}
@@ -83,10 +83,10 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
       {asks.map((a) => (
         <div key={a.id} role="group" aria-label={a.title} className="mx-3 mb-2 flex flex-none flex-col gap-2 rounded-[12px] border border-blocked/50 bg-panel p-3">
           <div className="flex items-baseline gap-2">
-            <span className="min-w-0 flex-1 text-[14.5px] font-semibold">{a.title}</span>
-            <span className="flex-none text-[12px] text-faint">{waited(a.at, now)}</span>
+            <span className="min-w-0 flex-1 ui-text-14.5 font-semibold">{a.title}</span>
+            <span className="flex-none ui-text-12 text-faint">{waited(a.at, now)}</span>
           </div>
-          {a.detail && <span className="text-[13px] leading-snug text-muted">{a.detail}</span>}
+          {a.detail && <span className="ui-text-13 leading-snug text-muted">{a.detail}</span>}
           <div className="grid grid-cols-3 gap-2">
             <Btn tone="primary" onClick={() => void answerBoardAsk(host, a.id, true).catch((e) => setError(errorText(e)))}>
               Allow
@@ -100,8 +100,8 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
       ))}
       {limit && (
         <div role="group" aria-label={limit.title} className="mx-3 mb-2 flex flex-none flex-col gap-2 rounded-[12px] border border-border-strong bg-panel p-3">
-          <span className="text-[14.5px] font-semibold">{limit.title}</span>
-          <span className="text-[13px] leading-snug text-muted">{limit.line}</span>
+          <span className="ui-text-14.5 font-semibold">{limit.title}</span>
+          <span className="ui-text-13 leading-snug text-muted">{limit.line}</span>
           <Btn tone="primary" onClick={() => void updateTeammate(host, { id: t.id, raise_today: limit.raiseTo }).catch((e) => setError(errorText(e)))}>
             {limit.raise}
           </Btn>
@@ -110,22 +110,22 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
       {createdCards(channels ?? [], t.id, team, projects ?? [], now).map((c) => (
         <div key={c.id} role="group" aria-label={c.title} className="mx-3 mb-2 flex flex-none items-center gap-3 rounded-[12px] border border-border-strong bg-panel p-3">
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-[14.5px] font-semibold">{c.title}</span>
-            <span className="text-[13px] text-muted">{[c.projects, c.teammates].filter(Boolean).join(" · ")}</span>
+            <span className="ui-text-14.5 font-semibold">{c.title}</span>
+            <span className="ui-text-13 text-muted">{[c.projects, c.teammates].filter(Boolean).join(" · ")}</span>
           </div>
           <Btn onClick={() => showScreen({ kind: "channel", host, id: c.id })}>Open</Btn>
         </div>
       ))}
-      {error && <p className="m-0 flex-none px-4 pb-2 text-[12.5px] text-error">{error}</p>}
+      {error && <p className="m-0 flex-none px-4 pb-2 ui-text-12.5 text-error">{error}</p>}
       <div className="min-h-0 flex-1">
         {terminal && t.chat != null ? (
           <ChatView host={host} terminal={t.chat} cwd={terminal.cwd} from={{ kind: "teammate", host, id: t.id, tab: "chat" }} />
         ) : (
-          <p className="p-6 text-[14px] text-muted">{chatWaitLine(t)}</p>
+          <p className="p-6 ui-text-14 text-muted">{chatWaitLine(t)}</p>
         )}
       </div>
       {notice && (
-        <div role="status" className="flex-none border-t border-border bg-panel px-4 py-2 text-[12.5px] text-muted">
+        <div role="status" className="flex-none border-t border-border bg-panel px-4 py-2 ui-text-12.5 text-muted">
           {notice}
         </div>
       )}
@@ -145,14 +145,14 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
   return (
     <div className="scroll h-full px-3 pb-6">
       <div className="flex items-center gap-3 px-1 pt-2">
-        <span aria-label="Work summary" className="min-w-0 flex-1 text-[13.5px] text-muted">
+        <span aria-label="Work summary" className="min-w-0 flex-1 ui-text-13.5 text-muted">
           {work.summary}
         </span>
-        <Btn className="h-9" disabled={busy || targets.length === 0} onClick={() => void run(() => Promise.all(targets.map((id) => rpc(host, M.chatInterrupt, { id }))))}>
+        <Btn className="min-h-9" disabled={busy || targets.length === 0} onClick={() => void run(() => Promise.all(targets.map((id) => rpc(host, M.chatInterrupt, { id }))))}>
           Stop all
         </Btn>
       </div>
-      {error && <p className="m-0 px-1 pt-2 text-[12.5px] text-error">{error}</p>}
+      {error && <p className="m-0 px-1 pt-2 ui-text-12.5 text-error">{error}</p>}
       {work.queued.length > 0 && (
         <>
           <Heading title="Waiting" hint={queueHint(t)} />
@@ -160,10 +160,10 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
             {work.queued.map((q) => (
               <div key={q.id} data-queued={q.name} className="flex min-h-[54px] items-center gap-2 px-3.5 py-2.5">
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="truncate text-[14.5px]">{q.name}</span>
-                  {q.sub && <span className="truncate text-[12.5px] text-muted">{q.sub}</span>}
+                  <span className="truncate ui-text-14.5">{q.name}</span>
+                  {q.sub && <span className="truncate ui-text-12.5 text-muted">{q.sub}</span>}
                 </span>
-                <Btn className="h-8 flex-none px-2.5 text-[12.5px]" disabled={busy} onClick={() => void run(() => cancelQueued(host, q.id))}>
+                <Btn className="min-h-8 flex-none px-2.5 chrome-text-12.5" disabled={busy} onClick={() => void run(() => cancelQueued(host, q.id))}>
                   Cancel
                 </Btn>
               </div>
@@ -177,17 +177,17 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
           <div key={s.id} data-session={s.name} className="flex min-h-[54px] items-center gap-2 px-3.5 py-2.5">
             <button type="button" onClick={() => showScreen({ kind: "session", host, id: s.id, tab: "chat" })} className="flex min-w-0 flex-1 items-center gap-3 text-left">
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-[14.5px]">{s.name}</span>
-                {s.sub && <span className="truncate text-[12.5px] text-muted">{s.sub}</span>}
+                <span className="truncate ui-text-14.5">{s.name}</span>
+                {s.sub && <span className="truncate ui-text-12.5 text-muted">{s.sub}</span>}
               </span>
-              {s.needsYou && <span className="flex-none text-[12.5px] font-medium text-blocked">needs you</span>}
+              {s.needsYou && <span className="flex-none ui-text-12.5 font-medium text-blocked">needs you</span>}
             </button>
-            <Btn className="h-8 flex-none px-2.5 text-[12.5px]" disabled={busy} title={`${t.name} stops following ${s.name}; it is yours.`} onClick={() => void run(() => takeOver(host, s.id))}>
+            <Btn className="min-h-8 flex-none px-2.5 chrome-text-12.5" disabled={busy} title={`${t.name} stops following ${s.name}; it is yours.`} onClick={() => void run(() => takeOver(host, s.id))}>
               Take over
             </Btn>
           </div>
         ))}
-        {work.sessions.length === 0 && <span className="px-3.5 py-3 text-[13.5px] text-muted">{`${t.name} follows no session.`}</span>}
+        {work.sessions.length === 0 && <span className="px-3.5 py-3 ui-text-13.5 text-muted">{`${t.name} follows no session.`}</span>}
       </Box>
       {[
         { title: "Asked teammates", lines: work.asked },
@@ -200,8 +200,8 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
               <Box label={part.title}>
                 {part.lines.map((l) => (
                   <div key={l.id} className="flex flex-col gap-0.5 px-3.5 py-2.5">
-                    <span className="text-[14.5px] leading-snug">{l.title}</span>
-                    <span className={cx("text-[12.5px] leading-snug", l.open ? "text-faint" : "text-muted")}>{l.sub}</span>
+                    <span className="ui-text-14.5 leading-snug">{l.title}</span>
+                    <span className={cx("ui-text-12.5 leading-snug", l.open ? "text-faint" : "text-muted")}>{l.sub}</span>
                   </div>
                 ))}
               </Box>
@@ -217,7 +217,7 @@ const KINDS: { id: RoutineForm["kind"]; label: string }[] = [
   { id: "session", label: "A session changes" },
   { id: "schedule", label: "On a schedule" },
 ];
-const field = "h-11 w-full rounded-[10px] border border-border-strong bg-bg px-3 text-[15px] outline-none";
+const field = "min-h-11 py-1 [.flex-col>&]:shrink-0 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
 
 /** Adds a routine, or edits or removes one. */
 function RoutineSheet({ host, t, editing, onClose }: { host: string; t: Teammate; editing?: Routine; onClose: () => void }) {
@@ -235,11 +235,11 @@ function RoutineSheet({ host, t, editing, onClose }: { host: string; t: Teammate
     <Sheet label={title} onClose={onClose}>
       {/* On a short screen the sheet scrolls; a shrinking child would cut its rows off. */}
       <div className="scroll flex flex-col gap-3 px-4 pb-2 *:shrink-0">
-        <span className="text-[16px] font-semibold">{title}</span>
+        <span className="chrome-text-16 font-semibold">{title}</span>
         <input aria-label="Name" value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Hand to QA" className={field} />
         <div role="radiogroup" aria-label="When" className="flex flex-col overflow-hidden rounded-[10px] border border-border-strong">
           {KINDS.map((k) => (
-            <button key={k.id} type="button" role="radio" aria-checked={form.kind === k.id} onClick={() => set({ kind: k.id })} className={cx("h-10 border-b border-border px-3 text-left text-[14.5px] last:border-b-0", form.kind === k.id ? "bg-selected font-semibold" : "text-muted")}>
+            <button key={k.id} type="button" role="radio" aria-checked={form.kind === k.id} onClick={() => set({ kind: k.id })} className={cx("min-h-10 py-1 shrink-0 border-b border-border px-3 text-left ui-text-14.5 last:border-b-0", form.kind === k.id ? "bg-selected font-semibold" : "text-muted")}>
               {k.label}
             </button>
           ))}
@@ -264,9 +264,9 @@ function RoutineSheet({ host, t, editing, onClose }: { host: string; t: Teammate
             </Box>
           </>
         )}
-        <textarea aria-label="What to do" rows={4} value={form.text} onChange={(e) => set({ text: e.target.value })} placeholder={`What ${t.name} does`} className="rounded-[10px] border border-border-strong bg-bg p-3 text-[14.5px] outline-none" />
-        <span className="text-[12.5px] leading-snug text-muted">{`Runs as a message in ${t.name}'s chat, so you see every run and can answer it.`}</span>
-        {error && <span className="text-[12.5px] text-error">{error}</span>}
+        <textarea aria-label="What to do" rows={4} value={form.text} onChange={(e) => set({ text: e.target.value })} placeholder={`What ${t.name} does`} className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-14.5 outline-none" />
+        <span className="ui-text-12.5 leading-snug text-muted">{`Runs as a message in ${t.name}'s chat, so you see every run and can answer it.`}</span>
+        {error && <span className="ui-text-12.5 text-error">{error}</span>}
         <Btn tone="primary" disabled={busy || !made} onClick={() => made && save(withRoutine(t, made))}>
           {editing ? "Save" : "Add routine"}
         </Btn>
@@ -294,15 +294,15 @@ function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
         {routines.map((r) => (
           <div key={r.id} data-routine={r.name} className="flex items-center gap-3 px-3.5 py-3">
             <button type="button" aria-label={`Edit ${r.name}`} onClick={() => setSheet({ editing: r })} className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-              <span className={cx("text-[14.5px] font-medium", !r.on && "text-muted")}>{r.name}</span>
-              <span className="text-[12.5px] leading-snug text-muted">{`${routineWhen(r)} ${r.text}`}</span>
+              <span className={cx("ui-text-14.5 font-medium", !r.on && "text-muted")}>{r.name}</span>
+              <span className="ui-text-12.5 leading-snug text-muted">{`${routineWhen(r)} ${r.text}`}</span>
             </button>
             <button type="button" role="switch" aria-checked={r.on} aria-label={r.name} onClick={() => change(routineSwitched(t, r.id, !r.on))} className={cx("relative h-[26px] w-[44px] flex-none rounded-full transition-colors", r.on ? "bg-accent" : "bg-border-strong")}>
               <span className={cx("absolute top-[3px] h-5 w-5 rounded-full bg-fg transition-all", r.on ? "left-[21px]" : "left-[3px]")} />
             </button>
           </div>
         ))}
-        {routines.length === 0 && <span className="px-3.5 py-3 text-[13.5px] text-muted">{`No routines. ${t.name} works only when you or a teammate ask.`}</span>}
+        {routines.length === 0 && <span className="px-3.5 py-3 ui-text-13.5 text-muted">{`No routines. ${t.name} works only when you or a teammate ask.`}</span>}
       </Box>
       <div className="pt-2">
         <Btn className="w-full" onClick={() => setSheet({})}>
@@ -310,7 +310,7 @@ function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
         </Btn>
       </div>
       <Heading title="Limits" hint={`What ${t.name} may do without asking.`} />
-      {error && <p className="m-0 px-1 pb-2 text-[12.5px] text-error">{error}</p>}
+      {error && <p className="m-0 px-1 pb-2 ui-text-12.5 text-error">{error}</p>}
       <Box label="Limits">
         <Picks label="Sessions at once" hint={`More work waits in ${t.name}'s queue.`} picks={picks(limitPicks(t.max_sessions, SESSION_LIMITS, String))} onPick={(v) => change({ id: t.id, max_sessions: Number(v) })} />
         <Picks label="Spend per day" hint={`At the limit ${t.name} stops and tells you.`} picks={picks(limitPicks(t.spend_per_day, SPEND_LIMITS, dollars))} onPick={(v) => change({ id: t.id, spend_per_day: Number(v) })} />
@@ -323,7 +323,7 @@ function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
           ]}
           onPick={(v) => change({ id: t.id, board_changes: v === "allowed" })}
         />
-        <span aria-label="Who approves" className="px-3.5 py-3 text-[13.5px] leading-snug text-muted">
+        <span aria-label="Who approves" className="px-3.5 py-3 ui-text-13.5 leading-snug text-muted">
           {approvalLine(t)}
         </span>
       </Box>
@@ -334,9 +334,9 @@ function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
       {leaving && (
         <Sheet label={`Let ${t.name} go`} onClose={() => setLeaving(false)}>
           <div className="flex flex-col gap-3 px-4 pb-2">
-            <span className="text-[16px] font-semibold">{`Let ${t.name} go?`}</span>
-            <span className="text-[13.5px] leading-snug text-muted">{`${t.name}'s chat ends and its routines stop. The sessions ${t.name} started are kept, and so are its notes on the Mac.`}</span>
-            {error && <span className="text-[12.5px] text-error">{error}</span>}
+            <span className="chrome-text-16 font-semibold">{`Let ${t.name} go?`}</span>
+            <span className="ui-text-13.5 leading-snug text-muted">{`${t.name}'s chat ends and its routines stop. The sessions ${t.name} started are kept, and so are its notes on the Mac.`}</span>
+            {error && <span className="ui-text-12.5 text-error">{error}</span>}
             <Btn className="text-error" onClick={() => void letGo(host, t.id).then(() => showScreen(null), (e) => setError(errorText(e)))}>{`Let ${t.name} go`}</Btn>
             <Btn onClick={() => setLeaving(false)}>Cancel</Btn>
           </div>
@@ -351,11 +351,11 @@ function Files({ rows, none, onOpen }: { rows: MemoryRow[]; none: string; onOpen
     <Box>
       {rows.map((r) => (
         <button key={r.path} type="button" data-memory={r.path} onClick={() => onOpen(r.path)} className="flex min-h-[46px] items-center gap-3 px-3.5 text-left">
-          <span className="min-w-0 flex-1 truncate text-[14.5px]">{r.label}</span>
-          <span className="flex-none text-[12.5px] text-muted">{r.sub}</span>
+          <span className="min-w-0 flex-1 truncate ui-text-14.5">{r.label}</span>
+          <span className="flex-none ui-text-12.5 text-muted">{r.sub}</span>
         </button>
       ))}
-      {rows.length === 0 && <span className="px-3.5 py-3 text-[13.5px] text-muted">{none}</span>}
+      {rows.length === 0 && <span className="px-3.5 py-3 ui-text-13.5 text-muted">{none}</span>}
     </Box>
   );
 }
@@ -475,8 +475,8 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
   const night = overview?.nights[0];
   return (
     <div className="scroll h-full px-3 pb-6">
-      {error && <p className="m-0 px-1 pt-3 text-[12.5px] text-error">{error}</p>}
-      {!rows && !error && <p className="m-0 px-1 pt-3 text-[13.5px] text-muted">Reading…</p>}
+      {error && <p className="m-0 px-1 pt-3 ui-text-12.5 text-error">{error}</p>}
+      {!rows && !error && <p className="m-0 px-1 pt-3 ui-text-13.5 text-muted">Reading…</p>}
       {rows && <input aria-label="Search memory" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${t.name}'s memory`} className={cx(field, "mt-3")} />}
       {rows && hits && (
         <>
@@ -484,11 +484,11 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
           <Box label="Found">
             {hits.map((h) => (
               <button key={`${h.path}:${h.line}`} type="button" data-hit={h.path} onClick={() => open(h.path)} className="flex flex-col gap-0.5 px-3.5 py-2.5 text-left">
-                <span className="text-[14px] leading-snug">{h.text}</span>
-                <span className="text-[12.5px] text-muted">{`${h.path} · line ${h.line}`}</span>
+                <span className="ui-text-14 leading-snug">{h.text}</span>
+                <span className="ui-text-12.5 text-muted">{`${h.path} · line ${h.line}`}</span>
               </button>
             ))}
-            {hits.length === 0 && <span className="px-3.5 py-3 text-[13.5px] text-muted">Nothing found.</span>}
+            {hits.length === 0 && <span className="px-3.5 py-3 ui-text-13.5 text-muted">Nothing found.</span>}
           </Box>
         </>
       )}
@@ -503,15 +503,15 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
               <Box label="Last night's changes">
                 <div className="flex flex-col gap-1 px-3.5 py-3">
                   {diff.added.map((l) => (
-                    <span key={`+${l}`} className="text-[13px] leading-snug text-[#7ec699]">{`+ ${l}`}</span>
+                    <span key={`+${l}`} className="ui-text-13 leading-snug text-[#7ec699]">{`+ ${l}`}</span>
                   ))}
                   {diff.removed.map((l) => (
-                    <span key={`-${l}`} className="text-[13px] leading-snug text-muted line-through">{`− ${l}`}</span>
+                    <span key={`-${l}`} className="ui-text-13 leading-snug text-muted line-through">{`− ${l}`}</span>
                   ))}
                 </div>
               </Box>
               <div className="pt-2">
-                <Btn className="h-9" disabled={busy} onClick={() => void run(async () => setOverview(await restoreMemory(host, t.id, night)))}>
+                <Btn className="min-h-9" disabled={busy} onClick={() => void run(async () => setOverview(await restoreMemory(host, t.id, night)))}>
                   Undo
                 </Btn>
               </div>
@@ -532,10 +532,10 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
           }}
         >
           <div className="scroll flex flex-col gap-2 px-4 pb-2">
-            <span className="text-[16px] font-semibold">{file.path}</span>
-            {fileNote(file.path, t.name) && <span className="text-[12.5px] leading-snug text-muted">{fileNote(file.path, t.name)}</span>}
+            <span className="chrome-text-16 font-semibold">{file.path}</span>
+            {fileNote(file.path, t.name) && <span className="chrome-text-12.5 leading-snug text-muted">{fileNote(file.path, t.name)}</span>}
             {editor === null ? (
-              <pre className="m-0 whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg p-3 font-mono text-[12.5px] leading-relaxed">{file.read.state === "reading" ? "Reading…" : file.read.state === "failed" ? file.read.error : file.read.text}</pre>
+              <pre className="m-0 whitespace-pre-wrap break-words rounded-[10px] border border-border bg-bg p-3 font-mono ui-text-12.5 leading-relaxed">{file.read.state === "reading" ? "Reading…" : file.read.state === "failed" ? file.read.error : file.read.text}</pre>
             ) : (
               <>
                 <textarea
@@ -545,21 +545,21 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
                   readOnly={showing}
                   value={showing ? (editor.theirs ?? "") : editor.text}
                   onChange={(e) => setEditor({ ...editor, text: e.target.value })}
-                  className="rounded-[10px] border border-border-strong bg-bg p-3 font-mono text-[12.5px] leading-relaxed outline-none"
+                  className="rounded-[10px] border border-border-strong bg-bg p-3 font-mono ui-text-12.5 leading-relaxed outline-none"
                 />
-                {!showing && <span className={cx("text-[12.5px]", fits(editor.text) ? "text-muted" : "text-error")}>{`${charCount(editor.text)} / ${MEMORY_LIMIT} characters`}</span>}
+                {!showing && <span className={cx("ui-text-12.5", fits(editor.text) ? "text-muted" : "text-error")}>{`${charCount(editor.text)} / ${MEMORY_LIMIT} characters`}</span>}
               </>
             )}
-            {saveErrorUnder(failed, file.path) && <span className="text-[12.5px] text-error">{saveErrorUnder(failed, file.path)}</span>}
+            {saveErrorUnder(failed, file.path) && <span className="ui-text-12.5 text-error">{saveErrorUnder(failed, file.path)}</span>}
             {line && (
               <div role="status" className="flex flex-col">
-                <span className="flex items-start gap-1.5 text-[12px] leading-snug text-fg">
+                <span className="flex items-start gap-1.5 ui-text-12 leading-snug text-fg">
                   <CircleAlert size={12} aria-hidden className="mt-[2px] shrink-0 text-blocked" />
                   <span className="min-w-0">{line.text}</span>
                 </span>
                 <button
                   type="button"
-                  className="flex h-11 items-center self-start bg-transparent p-0 text-[12px] text-accent"
+                  className="flex min-h-11 py-1 shrink-0 items-center self-start bg-transparent p-0 ui-text-12 text-accent"
                   onClick={() => {
                     hold();
                     if (editor?.theirs != null) setShowNew(!showing);
@@ -609,7 +609,7 @@ export function TeammateScreen({ host, id, tab }: { host: string; id: string; ta
         <header className="flex items-center px-2 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
           {back}
         </header>
-        <p className="p-6 text-[14px] text-muted">This teammate is no longer on the team, or its host is offline.</p>
+        <p className="p-6 ui-text-14 text-muted">This teammate is no longer on the team, or its host is offline.</p>
       </div>
     );
   return (
@@ -618,8 +618,8 @@ export function TeammateScreen({ host, id, tab }: { host: string; id: string; ta
         {back}
         <TeamMark name={t.name} color={t.color} size={30} />
         <div className="ml-1.5 flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[16px] font-semibold">{t.name}</span>
-          <span className="truncate text-[12px] text-faint">{teammateLine(t, team)}</span>
+          <span className="truncate chrome-text-16 font-semibold">{t.name}</span>
+          <span className="truncate chrome-text-12 text-faint">{teammateLine(t, team)}</span>
         </div>
         <button type="button" aria-label={t.paused ? `Resume ${t.name}` : `Pause ${t.name}`} onClick={() => void updateTeammate(host, { id: t.id, paused: !t.paused }).then(() => setError(null), (e) => setError(errorText(e)))} className="flex h-10 w-10 items-center justify-center text-muted">
           {t.paused ? <Play size={19} /> : <Pause size={19} />}
@@ -627,13 +627,13 @@ export function TeammateScreen({ host, id, tab }: { host: string; id: string; ta
       </header>
       <nav aria-label="Teammate" className="mx-4 mb-2 grid flex-none grid-cols-4 rounded-[12px] border border-border bg-panel p-[3px]">
         {TEAMMATE_TABS.map((x) => (
-          <button key={x.id} type="button" aria-current={tab === x.id ? "page" : undefined} onClick={() => showScreen({ kind: "teammate", host, id, tab: x.id })} className={cx("pointer-hover flex h-9 min-w-0 items-center justify-center gap-1.5 rounded-[9px] text-[14px]", tab === x.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+          <button key={x.id} type="button" aria-current={tab === x.id ? "page" : undefined} onClick={() => showScreen({ kind: "teammate", host, id, tab: x.id })} className={cx("pointer-hover flex min-h-9 py-1 min-w-0 items-center justify-center gap-1.5 rounded-[9px] chrome-text-14", tab === x.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
             {x.label}
             {x.id === "chat" && tab !== "chat" && needs && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
           </button>
         ))}
       </nav>
-      {error && <p className="m-0 flex-none px-4 pb-2 text-[12.5px] text-error">{error}</p>}
+      {error && <p className="m-0 flex-none px-4 pb-2 ui-text-12.5 text-error">{error}</p>}
       <div className="min-h-0 flex-1">
         {tab === "chat" && <ChatTab key={t.id} host={host} t={t} />}
         {tab === "work" && <WorkTab host={host} t={t} />}
