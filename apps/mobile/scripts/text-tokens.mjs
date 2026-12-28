@@ -46,7 +46,8 @@ for (const path of readdirSync(src, { recursive: true }).sort()) {
   let count = 0;
   let capped = 0;
   const out = lines.map((line, i) =>
-    line.replace(SIZE, (_, px) => {
+    // Initials in a circle keep their px size, as the avatar marks do.
+    /initials(\(c\.author\))?\}<\/span>/.test(line) ? line : line.replace(SIZE, (_, px) => {
       count++;
       if (!chrome?.(i, Number(px))) return `ui-text-${px}`;
       capped++;

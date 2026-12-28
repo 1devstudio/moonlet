@@ -120,7 +120,7 @@ function TaskCard({ c, b, failure }: { c: CardView; b: PhoneBoard; failure: stri
         <PriorityBars priority={c.priority} />
         <span className="flex-1" />
         {c.points && <span className="font-mono ui-text-11.5 text-faint">{c.points}</span>}
-        {c.initials && <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-raised ui-text-10.5 font-semibold text-muted">{c.initials}</span>}
+        {c.initials && <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-raised text-[10.5px] font-semibold text-muted">{c.initials}</span>}
       </div>
       <button type="button" onClick={onOpen} className="text-left ui-text-15 leading-[1.35] font-medium">
         {c.title}

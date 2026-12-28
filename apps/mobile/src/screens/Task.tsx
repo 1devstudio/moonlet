@@ -94,7 +94,7 @@ function Comments({ b, t }: { b: PhoneBoard; t: Detail }) {
       )}
       {v.rows.map((c) => (
         <div key={c.id} className="flex gap-2.5">
-          <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-raised ui-text-11 font-semibold text-muted">{initials(c.author)}</span>
+          <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-raised text-[11px] font-semibold text-muted">{initials(c.author)}</span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="ui-text-13.5">
               <span className="font-semibold">{c.author}</span> <span className="text-faint">{c.ago}</span>
@@ -180,7 +180,7 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
               <>
                 <dt className="text-muted">Assignee</dt>
                 <dd className="m-0 flex items-center gap-2">
-                  <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-raised ui-text-10 font-semibold text-muted">{t.assignee.initials}</span>
+                  <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-raised text-[10px] font-semibold text-muted">{t.assignee.initials}</span>
                   {t.assignee.name}
                 </dd>
               </>

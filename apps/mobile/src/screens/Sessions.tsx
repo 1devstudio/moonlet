@@ -222,9 +222,9 @@ function Group({ g }: { g: ProjectGroup }) {
   return (
     <div className="mb-1 flex flex-col large-text:[&>div>div[title]:first-child]:h-auto large-text:[&>div>div[title]>span:last-child]:whitespace-normal">
       {g.heading === "project" && g.project && (
-        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex min-h-[44px] shrink-0 items-center gap-2 pl-4 pr-1.5">
+        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex min-h-[44px] shrink-0 items-center gap-2 pl-4 pr-1.5 large-text:py-1">
           <ProjectMarkView src={g.avatar} />
-          <span className="truncate ui-text-14 font-semibold text-[#d6d6d6]">{g.label}</span>
+          <span className="truncate ui-text-14 font-semibold text-[#d6d6d6] large-text:line-clamp-2 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{g.label}</span>
           {g.on && <span className="shrink-0 font-mono ui-text-11 text-faint">on {g.on}</span>}
           {column?.prefix && <span className="shrink-0 font-mono ui-text-11.5 text-faint">{column.prefix}</span>}
           {folded && <ChevronRight size={12} className="shrink-0 text-faint" />}
@@ -244,8 +244,8 @@ function Group({ g }: { g: ProjectGroup }) {
         </div>
       )}
       {g.heading === "label" && (
-        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex min-h-[38px] shrink-0 items-center gap-1.5 pl-4 pr-3">
-          <span className={cx("truncate ui-text-11.5 font-medium text-muted", g.kind === "status" && "uppercase tracking-[0.1em]")}>{g.label}</span>
+        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex min-h-[38px] shrink-0 items-center gap-1.5 pl-4 pr-3 large-text:py-1">
+          <span className={cx("truncate ui-text-11.5 font-medium text-muted large-text:line-clamp-2 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]", g.kind === "status" && "uppercase tracking-[0.1em]")}>{g.label}</span>
           {folded && <ChevronRight size={12} className="shrink-0 text-faint" />}
         </div>
       )}
@@ -260,9 +260,9 @@ function SectionBlock({ s, groups }: { s: SessionSection; groups: ProjectGroup[]
   const [menu, setMenu] = useState(false);
   return (
     <div className="mb-3">
-      <div className="mx-2 flex min-h-[40px] items-center gap-1 rounded-lg bg-bg pl-2.5 pr-0.5">
-        <button type="button" aria-expanded={!folded} onClick={() => tapFold(s.foldKey)} className="flex h-full min-w-0 flex-1 items-center gap-1.5 text-left">
-          <span className="truncate ui-text-14 font-semibold text-muted">{s.name}</span>
+      <div className="mx-2 flex min-h-[40px] items-center gap-1 rounded-lg bg-bg pl-2.5 pr-0.5 large-text:py-1">
+        <button type="button" aria-expanded={!folded} onClick={() => tapFold(s.foldKey)} className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left">
+          <span className="truncate ui-text-14 font-semibold text-muted large-text:line-clamp-2 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{s.name}</span>
           {s.where && <span className="truncate font-mono ui-text-11 text-faint">@{s.where}</span>}
           {folded && <ChevronRight size={13} className="shrink-0 text-faint" />}
         </button>
