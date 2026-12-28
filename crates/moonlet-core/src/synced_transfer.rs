@@ -655,6 +655,10 @@ pub fn remove_kept_copy(m: &mut Member, files: &Manifest, path: &str, central: b
         anyhow::bail!("not a page this computer keeps a copy of after a purge");
     }
     m.place.remove(path)?;
+    // The copy is gone whether or not the index can be saved.
+    if let Err(e) = m.place.forget(&[path.to_string()]) {
+        tracing::warn!("a removed copy is still in what is kept beside its folder: {:#}", e.root_cause());
+    }
     m.seen.held.remove(path);
     m.seen.missing.remove(path);
     let record = m.seen.record(files);
@@ -4084,6 +4088,72 @@ mod tests {
                 assert_eq!(days(&shared, day), ["team/small.md"], "{len} bytes, {day}");
             }
         }
+    }
+
+    /// A page held for its size goes into the central host's day, cut at
+    /// 1 MiB, and members are sent that day. A purge takes it out of the
+    /// days on both.
+    #[test]
+    fn the_central_hosts_day_sends_a_held_page_cut_at_1_mib_until_a_purge() {
+        const DAY: &str = "2026-11-01";
+        // The day as a member is sent it: a bundle of its pages, checked as
+        // the member checks it, written as its own copy of the day.
+        let send = |c: &Central, mini: &Host| {
+            let (mut manifest, mut blobs) = (Manifest::new(), BTreeMap::new());
+            for (path, text) in crate::team_memory::day_pages(&c.shared(), DAY, &[]).unwrap() {
+                let blob = sha(text.as_bytes());
+                manifest.insert(path, Version { stamp: stamp(0, 0, "central"), blob: Some(blob), base: None, of: None });
+                blobs.insert(blob, text.into_bytes());
+            }
+            let sent = decode_bundle(&encode_bundle(&check(manifest, |_| true).unwrap(), &blobs)).unwrap();
+            let pages = sent.manifest.iter().map(|(path, v)| (path.clone(), String::from_utf8(sent.blobs[&v.blob.unwrap()].clone()).unwrap())).collect();
+            crate::team_memory::put_day(&mini.shared(), DAY, &pages).unwrap();
+        };
+        let lengths = |shared: &std::path::Path| crate::team_memory::day_pages(shared, DAY, &[]).unwrap().into_iter().map(|(path, text)| (path, text.len())).collect::<Vec<_>>();
+        for len in [JUST_OVER, FAR_OVER] {
+            let (mut c, mut mini) = (Central::new(), Host::new("mini"));
+            c.write("team/small.md", "s1\n");
+            c.write("team/big.md", &"b".repeat(len));
+            c.own_round(crate::account::now_ms());
+            mini.round(&mut c, crate::account::now_ms()).unwrap();
+            assert_eq!(mini.page("team/big.md"), None, "{len} bytes: the page itself is held back");
+            crate::team_memory::copy_wiki(&c.shared(), DAY, &[]).unwrap();
+            send(&c, &mini);
+            let before = [("team/big.md".to_string(), 1_048_576), ("team/small.md".to_string(), 3)];
+            assert_eq!(lengths(&mini.shared()), before, "{len} bytes");
+
+            let at = c.purge_now(Some("team/big.md"));
+            c.own_round(at);
+            mini.round(&mut c, at + 1).unwrap();
+            // As a member's daemon carries the purges out on its days.
+            let shared = mini.shared();
+            crate::team_memory::purge_days(&shared, |day, path| c.purges.reaches_day("wiki", "ws-1", path, day, crate::team_memory::day_written_ms(&shared, day))).unwrap();
+            let after = [("team/small.md".to_string(), 3)];
+            assert_eq!(lengths(&shared), after, "{len} bytes");
+            assert_eq!(lengths(&c.shared()), after, "{len} bytes");
+            // Sent again, the day brings none of it back.
+            send(&c, &mini);
+            assert_eq!(lengths(&shared), after, "{len} bytes");
+        }
+    }
+
+    /// Once removed, the page is found by no search and the index kept here
+    /// no longer holds its title.
+    #[test]
+    fn a_removed_copy_is_left_in_no_search_and_no_index() {
+        let (mut c, mut lap) = sent_then_held_back(JUST_OVER);
+        let shared = lap.shared();
+        lap.write("team/big.md", &format!("# Harbour plans\n{}", "b".repeat(JUST_OVER)));
+        let mut index = crate::team_memory::WikiIndex::load(&shared, "index.json");
+        index.refresh(&shared, &[], &mut u64::MAX.clone());
+        index.save(&shared, "index.json").unwrap();
+        let at = c.purge_now(Some("team/big.md"));
+        lap.round(&mut c, at).unwrap();
+        let kept = || std::fs::read_to_string(shared.join("index.json")).unwrap();
+        assert!(kept().contains("Harbour plans"), "the copy is still here, and listed");
+        lap.remove_copy("team/big.md", at).unwrap();
+        assert!(crate::team_memory::wiki_search(&shared, &[], "Harbour").unwrap().hits.is_empty());
+        assert!(!kept().contains("Harbour plans"), "{}", kept());
     }
 
     /// Remove takes the copy a purge left and no other page, and forgets
