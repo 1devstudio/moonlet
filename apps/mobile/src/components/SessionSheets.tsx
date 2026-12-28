@@ -45,7 +45,7 @@ function Header({ title, onBack }: { title: string; onBack?: () => void }) {
       ) : (
         <span className="w-2" />
       )}
-      <span className="min-w-0 flex-1 truncate ui-text-16 font-semibold">{title}</span>
+      <span className="min-w-0 flex-1 truncate chrome-text-16 font-semibold">{title}</span>
     </div>
   );
 }

@@ -36,10 +36,10 @@ import { sessionPanes, shortcutFor, useLayout } from "../lib/layout";
 /** The segmented control for 4, 5 or 6 tabs: its columns and type. Six share
  * the spare room evenly, so long labels keep apart. */
 const TAB_GRID: Record<number, { cols: string; text: string }> = {
-  3: { cols: "grid-cols-3", text: "gap-1.5 ui-text-14" },
-  4: { cols: "grid-cols-4", text: "gap-1.5 ui-text-14" },
-  5: { cols: "grid-cols-5", text: "ui-text-13" },
-  6: { cols: "grid-cols-[repeat(6,auto)]", text: "ui-text-12" },
+  3: { cols: "grid-cols-3", text: "gap-1.5 chrome-text-14" },
+  4: { cols: "grid-cols-4", text: "gap-1.5 chrome-text-14" },
+  5: { cols: "grid-cols-5", text: "chrome-text-13" },
+  6: { cols: "grid-cols-[repeat(6,auto)]", text: "chrome-text-12" },
 };
 
 const TAB_LABEL: Record<SessionTab, string> = { chat: "Chat", task: "Task", terminal: "Terminal", changes: "Changes", pr: "PR", jobs: "Jobs" };
@@ -92,7 +92,7 @@ export function ArchiveSheet({ host, session, pr, onClose }: { host: string; ses
   return (
     <Sheet label="Archive session" onClose={onClose}>
       <div className="scroll flex flex-col gap-3 px-4 pb-2">
-        <span className="ui-text-16 font-semibold">Archive session</span>
+        <span className="chrome-text-16 font-semibold">Archive session</span>
         {work === undefined ? (
           <p className="ui-text-14 text-muted">Looking for work only on {hostLabel}…</p>
         ) : (
@@ -230,7 +230,7 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         >
           {TAB_LABEL[t]}
           {t === "chat" && on !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
-          {badge[t] && (t === "pr" ? badge[t] : <span className="ui-text-12 font-normal text-faint">{badge[t]}</span>)}
+          {badge[t] && (t === "pr" ? badge[t] : <span className="chrome-text-12 font-normal text-faint">{badge[t]}</span>)}
         </button>
       ))}
     </nav>
@@ -261,9 +261,9 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex min-w-0 items-center gap-2">
               <StateGlyph state={sessionState(d, session)} />
-              <span className="truncate ui-text-16 font-semibold">{session.name}</span>
+              <span className="truncate chrome-text-16 font-semibold">{session.name}</span>
             </div>
-            <span className="flex min-w-0 items-center gap-1.5 ui-text-12 text-faint">
+            <span className="flex min-w-0 items-center gap-1.5 chrome-text-12 text-faint">
               {task && (
                 <button type="button" aria-label={`Open ${task.key}`} onClick={openTask} className="flex-none font-mono font-semibold text-accent-2">
                   {task.key}

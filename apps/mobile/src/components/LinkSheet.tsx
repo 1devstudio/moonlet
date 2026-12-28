@@ -45,7 +45,7 @@ export function LinkSheet({ host, session, onClose }: { host: string; session: S
   return (
     <Sheet label={sheet.title} onClose={onClose}>
       <div className="flex items-start gap-3 px-[18px] pt-1 pb-3">
-        <h2 className="m-0 min-w-0 flex-1 ui-text-19 leading-tight font-semibold">{sheet.title}</h2>
+        <h2 className="m-0 min-w-0 flex-1 chrome-text-19 leading-tight font-semibold">{sheet.title}</h2>
         <button type="button" aria-label="Close" onClick={onClose} className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-raised text-muted">
           <X size={17} />
         </button>

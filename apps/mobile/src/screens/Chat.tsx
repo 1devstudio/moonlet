@@ -166,7 +166,7 @@ function AsideSheet({ aside, onRequeue, onClose }: { aside: Aside; onRequeue: ()
   return (
     <Sheet label="Aside" onClose={onClose}>
       <div className="scroll flex flex-col gap-3 px-4 pb-2">
-        <div className="flex items-center gap-2 ui-text-13">
+        <div className="flex items-center gap-2 chrome-text-13">
           <MessageSquareDashed size={15} className="text-accent" />
           <span className="font-medium">Aside</span>
           <span className="text-muted">Not added to the session · can't run tools</span>

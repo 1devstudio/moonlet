@@ -85,7 +85,7 @@ export function CleanUpSheet({ c, b, onClose }: { c: CardView; b: PhoneBoard; on
   return (
     <Sheet label={`Clean up ${c.key}?`} onClose={onClose}>
       <div className="flex flex-col gap-3 px-5 pt-1 pb-2">
-        <h2 className="m-0 ui-text-17 font-semibold">Clean up {c.key}?</h2>
+        <h2 className="m-0 chrome-text-17 font-semibold">Clean up {c.key}?</h2>
         <p className="m-0 ui-text-14 leading-[1.45] text-muted">{cleanUpMessage(c.card.rows.length, c.card.orphans.length, [])}</p>
         {error && <p className="m-0 ui-text-13 text-error">{error}</p>}
         <Btn tone="primary" disabled={busy} onClick={() => void run(() => fixOnMac(b, c.task, c.driftKey ?? "")).then((ok) => ok && onClose())}>
@@ -177,7 +177,7 @@ function Switcher({ shown, onClose }: { shown: string | null; onClose: () => voi
   return (
     <Sheet label="Boards" onClose={onClose}>
       <div className="flex items-center px-5 pt-1 pb-3">
-        <h2 className="m-0 flex-1 ui-text-16 font-semibold">Boards</h2>
+        <h2 className="m-0 flex-1 chrome-text-16 font-semibold">Boards</h2>
         <button type="button" aria-label="Close" onClick={onClose} className="flex h-9 w-9 items-center justify-center rounded-full bg-raised text-muted">
           <X size={17} />
         </button>
@@ -259,7 +259,7 @@ export function TasksScreen() {
 
   const head = (
     <div className="flex items-center gap-2.5">
-      <h1 className="m-0 ui-text-28 font-semibold tracking-[-0.01em]">Tasks</h1>
+      <h1 className="m-0 chrome-text-28 font-semibold tracking-[-0.01em]">Tasks</h1>
       <span className="flex-1" />
       {current && (
         <button type="button" aria-label="Find a task" onClick={() => setQuery(query === null ? "" : null)} className="flex h-11 w-11 items-center justify-center rounded-full text-muted">
@@ -301,8 +301,8 @@ export function TasksScreen() {
         <button type="button" aria-label="Switch board" onClick={() => setSwitching(true)} className={cx("pointer-hover flex items-center gap-2.5 rounded-[12px] border border-border bg-panel px-3 py-2.5 text-left", lanes && "w-full max-w-[520px]")}>
           <TrackerMark mark={mark} />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate ui-text-15 font-semibold">{screen.title}</span>
-            <span className="truncate ui-text-12 text-muted">{screen.subtitle}</span>
+            <span className="truncate chrome-text-15 font-semibold">{screen.title}</span>
+            <span className="truncate chrome-text-12 text-muted">{screen.subtitle}</span>
           </span>
           <ChevronDown size={16} className="text-muted" />
         </button>
@@ -310,12 +310,12 @@ export function TasksScreen() {
           <button
             type="button"
             onClick={() => updateSettings({ mine: { ...mineBoards, [current.key]: !mine } })}
-            className="flex h-8 items-center gap-1 rounded-full border border-border-strong px-[11px] ui-text-12.5"
+            className="flex h-8 items-center gap-1 rounded-full border border-border-strong px-[11px] chrome-text-12.5"
           >
             Assignee: {mine ? "me" : "anyone"} <ChevronDown size={12} className="text-muted" />
           </button>
           {screen.outOfSync > 0 && (
-            <span className="flex h-8 items-center gap-1.5 rounded-full bg-[rgba(217,119,87,0.12)] px-[11px] ui-text-12.5 text-accent-2">
+            <span className="flex h-8 items-center gap-1.5 rounded-full bg-[rgba(217,119,87,0.12)] px-[11px] chrome-text-12.5 text-accent-2">
               <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               {screen.outOfSync} out of sync
             </span>

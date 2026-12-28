@@ -66,7 +66,7 @@ export function NewChannelSheet({ host, workspace, onClose }: { host: string; wo
         <Btn tone="ghost" className="justify-self-start" onClick={onClose}>
           Cancel
         </Btn>
-        <h2 className="m-0 ui-text-16 font-semibold">New channel</h2>
+        <h2 className="m-0 chrome-text-16 font-semibold">New channel</h2>
         <Btn tone="ghost" className="justify-self-end font-semibold !text-fg" disabled={busy || !made.ok} onClick={create}>
           {busy ? "Creating…" : "Create"}
         </Btn>
@@ -146,7 +146,7 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
   return (
     <Sheet label={`Close #${c.slug}`} onClose={onClose}>
       <div className="flex flex-none flex-col gap-1 px-4 pt-1 pb-3">
-        <h2 className="m-0 ui-text-17 font-semibold">Close channel</h2>
+        <h2 className="m-0 chrome-text-17 font-semibold">Close channel</h2>
         {view.paths.length > 0 && <span className="ui-text-13 text-muted">{!c.projects.length ? "Saved to the team's wiki:" : `Saved to the project${view.paths.length > 1 ? "s'" : "'s"} wiki:`}</span>}
         {view.paths.map((p) => (
           <code key={p} className="font-mono ui-text-12.5 break-all">
@@ -206,7 +206,7 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
 
 const SheetHead = ({ title, onClose }: { title: string; onClose: () => void }) => (
   <div className="flex flex-none items-center px-4 pb-1">
-    <h2 className="m-0 min-w-0 flex-1 truncate ui-text-17 font-semibold">{title}</h2>
+    <h2 className="m-0 min-w-0 flex-1 truncate chrome-text-17 font-semibold">{title}</h2>
     <button type="button" aria-label="Close" onClick={onClose} className="-mr-2 flex h-11 w-11 flex-none items-center justify-center text-muted">
       <X size={18} />
     </button>
@@ -316,7 +316,7 @@ export function RenameChannelSheet({ host, c, onClose }: { host: string; c: Chan
           <Btn tone="ghost" className="justify-self-start" onClick={onClose}>
             Cancel
           </Btn>
-          <h2 className="m-0 ui-text-16 font-semibold">Rename channel</h2>
+          <h2 className="m-0 chrome-text-16 font-semibold">Rename channel</h2>
           <Btn type="submit" tone="ghost" className="justify-self-end font-semibold !text-fg" disabled={busy || !slug}>
             Save
           </Btn>

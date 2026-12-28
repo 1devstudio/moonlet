@@ -32,7 +32,7 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
   return (
     <Sheet label="Hire a teammate" onClose={onClose}>
       <div className="scroll flex flex-col gap-3 px-4 pb-2">
-        <span className="ui-text-16 font-semibold">Hire a teammate</span>
+        <span className="chrome-text-16 font-semibold">Hire a teammate</span>
         <div role="radiogroup" aria-label="Role" className="flex flex-wrap gap-1.5">
           {ROLE_TEMPLATES.map((r) => (
             <button

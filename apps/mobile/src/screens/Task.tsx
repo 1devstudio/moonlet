@@ -37,10 +37,10 @@ function MoveSheet({ b, t, onClose }: { b: PhoneBoard; t: Detail; onClose: () =>
     <Sheet label={m.title} onClose={onClose}>
       <div className="flex items-start gap-3 px-[18px] pt-1 pb-1">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h2 className="m-0 ui-text-19 font-semibold">
+          <h2 className="m-0 chrome-text-19 font-semibold">
             Move <span className="font-mono">{t.key}</span>
           </h2>
-          <span className="ui-text-13 text-muted">{m.sub}</span>
+          <span className="chrome-text-13 text-muted">{m.sub}</span>
         </div>
         <button type="button" aria-label="Close" onClick={onClose} className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-raised text-muted">
           <X size={17} />
@@ -60,7 +60,7 @@ function MoveSheet({ b, t, onClose }: { b: PhoneBoard; t: Detail; onClose: () =>
       </div>
       <div className="flex flex-col gap-3 border-t border-border px-4 pt-3">
         <p className="m-0 ui-text-12.5 leading-[1.45] text-faint">{m.note}</p>
-        <Btn tone="primary" className="h-12 rounded-[12px] ui-text-15" disabled={!row || row.name === current} onClick={move}>
+        <Btn tone="primary" className="h-12 rounded-[12px] chrome-text-15" disabled={!row || row.name === current} onClick={move}>
           Move to {picked}
         </Btn>
       </div>
@@ -373,12 +373,12 @@ export function TaskScreen({ board, task, created }: { board: string; task: stri
           <ChevronLeft size={22} />
         </button>
         <TrackerMark mark={t.mark} />
-        <span className="font-mono ui-text-15 font-semibold">{t.key}</span>
+        <span className="font-mono chrome-text-15 font-semibold">{t.key}</span>
         <button type="button" aria-label={copied ? "Copied" : `Copy ${t.key}`} onClick={copy} className="flex h-9 w-9 items-center justify-center text-muted">
           {copied ? <Check size={15} /> : <Copy size={15} />}
         </button>
         <span className="flex-1" />
-        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex h-10 items-center gap-1.5 ui-text-13.5 text-muted">
+        <button type="button" onClick={() => void openUrl(t.url).catch(console.error)} className="flex h-10 items-center gap-1.5 chrome-text-13.5 text-muted">
           Open in {trackerName(t.task.connection)} <ExternalLink size={13} />
         </button>
       </header>

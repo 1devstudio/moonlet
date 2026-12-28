@@ -72,8 +72,8 @@ export function NewIssueSheet({ b, column, onClose }: { b: PhoneBoard; column: s
     <Sheet label={`New issue in ${column}`} onClose={onClose}>
       <div className="scroll flex flex-col gap-3 px-4 pb-2">
         <div className="flex flex-col">
-          <span className="ui-text-16 font-semibold">New issue in {column}</span>
-          <span className="ui-text-12.5 text-muted">{b.board.name}</span>
+          <span className="chrome-text-16 font-semibold">New issue in {column}</span>
+          <span className="chrome-text-12.5 text-muted">{b.board.name}</span>
         </div>
         <input autoFocus value={draft.title} onChange={(e) => set({ title: e.target.value })} placeholder="Title" className="h-11 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none" />
         <textarea rows={4} value={draft.description} onChange={(e) => set({ description: e.target.value })} placeholder="Description (Markdown)" className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-14.5 outline-none" />

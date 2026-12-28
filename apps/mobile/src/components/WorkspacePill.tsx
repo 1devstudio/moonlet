@@ -67,11 +67,11 @@ export function WorkspacePill() {
 
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} className="flex h-9 min-w-0 items-center gap-[7px] rounded-[18px] border border-border-strong bg-panel px-3 ui-text-13.5 whitespace-nowrap">
+      <button type="button" onClick={() => setOpen(true)} className="flex h-9 min-w-0 items-center gap-[7px] rounded-[18px] border border-border-strong bg-panel px-3 chrome-text-13.5 whitespace-nowrap">
         <span className="h-2 w-2 rounded-full" style={{ background: current ? colorHex(current.color) : "var(--color-muted)" }} />
         {current?.name ?? "All workspaces"}
         {/* Two of one name in one account (X68): which one is chosen. */}
-        {current?.from && <span className="max-w-[96px] truncate ui-text-12 text-faint">from {current.from}</span>}
+        {current?.from && <span className="max-w-[96px] truncate chrome-text-12 text-faint">from {current.from}</span>}
         <ChevronDown size={14} className="text-muted" />
       </button>
       {open && (
@@ -122,7 +122,7 @@ export function WorkspacePill() {
           )}
           {step.kind === "confirm" && (
             <div className="flex flex-col gap-3 px-4 pt-1 pb-2">
-              <span className="ui-text-16 font-semibold">{step.prompt.title}</span>
+              <span className="chrome-text-16 font-semibold">{step.prompt.title}</span>
               <p className="ui-text-14 leading-[1.45] text-muted">{confirmView(step.prompt, false).message}</p>
               {error && <span className="ui-text-12.5 text-error">{error}</span>}
               <Btn tone="primary" disabled={busy} onClick={() => void merge(step)}>

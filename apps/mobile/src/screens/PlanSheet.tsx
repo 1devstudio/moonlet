@@ -53,13 +53,13 @@ export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; 
         <div className="flex flex-col gap-1 px-4 pb-3">
           <div className="flex items-center gap-2">
             <ListChecks size={17} className="text-blocked" />
-            <span className="ui-text-17 font-semibold">Claude has a plan</span>
+            <span className="chrome-text-17 font-semibold">Claude has a plan</span>
             <span className="flex-1" />
             <button type="button" aria-label="Close" onClick={close} className="flex h-8 w-8 items-center justify-center rounded-full bg-raised text-muted">
               <X size={16} />
             </button>
           </div>
-          <span className="flex items-center gap-1.5 ui-text-12.5 text-muted">
+          <span className="flex items-center gap-1.5 chrome-text-12.5 text-muted">
             <AgentIcon agent="claude" size={13} />
             {[project, hostLabel, ask?.asked_at ? `waiting ${ageText(ask.asked_at, now)}` : null].filter(Boolean).join(" · ")}
           </span>

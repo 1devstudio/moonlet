@@ -285,7 +285,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   return (
     <>
       <SyncLine list={reached ? list : null} />
-      <h1 className="m-0 ui-text-28 font-semibold tracking-[-0.01em]">Wiki</h1>
+      <h1 className="m-0 chrome-text-28 font-semibold tracking-[-0.01em]">Wiki</h1>
       <ListBody screen={screen} list={list} error={error} reload={reload} />
     </>
   );
@@ -626,7 +626,7 @@ function BackBar({ screen }: { screen: WikiScreenRef }) {
   const back = backLabel(screen);
   return (
     <header className="flex flex-none items-center px-1 pb-1" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
-      <button type="button" aria-label={back.label} onClick={() => showScreen(screen.from ?? null)} className="flex h-11 items-center gap-0.5 pr-3 ui-text-16 text-accent">
+      <button type="button" aria-label={back.label} onClick={() => showScreen(screen.from ?? null)} className="flex h-11 items-center gap-0.5 pr-3 chrome-text-16 text-accent">
         <ChevronLeft size={24} />
         {back.text}
       </button>

@@ -316,10 +316,10 @@ export function NewSessionScreen() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center px-4 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}>
-        <button type="button" onClick={() => showTab("sessions")} className="ui-text-15 text-accent-2">
+        <button type="button" onClick={() => showTab("sessions")} className="chrome-text-15 text-accent-2">
           Cancel
         </button>
-        <span className="flex-1 text-center ui-text-16 font-semibold">New session</span>
+        <span className="flex-1 text-center chrome-text-16 font-semibold">New session</span>
         <span className="w-[52px]" />
       </div>
       <div className="scroll flex min-h-0 flex-1 flex-col gap-4 px-4 pt-2 pb-4">

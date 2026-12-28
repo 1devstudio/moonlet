@@ -62,7 +62,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
   return (
     <Sheet label="Pinned" onClose={onClose}>
       <div className="flex flex-none items-center px-4 pb-2">
-        <h2 className="m-0 flex-1 ui-text-17 font-semibold">Pinned</h2>
+        <h2 className="m-0 flex-1 chrome-text-17 font-semibold">Pinned</h2>
         <button type="button" aria-label="Close" onClick={onClose} className="-mr-2 flex h-11 w-11 items-center justify-center text-muted">
           <X size={18} />
         </button>
@@ -195,8 +195,8 @@ export function ChannelTaskScreen({ host, id, task }: { host: string; id: string
           <ChevronLeft size={24} />
         </button>
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="font-mono ui-text-14 font-semibold">{t?.key}</span>
-          {c && <span className="truncate ui-text-12 text-faint">{[`#${c.slug}`, ...c.projects.flatMap((p) => projects?.find((x) => x.id === p)?.name ?? [])].join(" · ")}</span>}
+          <span className="font-mono chrome-text-14 font-semibold">{t?.key}</span>
+          {c && <span className="truncate chrome-text-12 text-faint">{[`#${c.slug}`, ...c.projects.flatMap((p) => projects?.find((x) => x.id === p)?.name ?? [])].join(" · ")}</span>}
         </div>
       </header>
       <main className="scroll flex min-h-0 flex-1 flex-col gap-6 px-4 pt-1 pb-8">

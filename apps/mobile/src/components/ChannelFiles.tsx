@@ -99,8 +99,8 @@ function FileSheet({ host, channel, f, onClose }: { host: string; channel: strin
   return (
     <Sheet label={f.name} onClose={onClose}>
       <div className="flex flex-none items-center gap-2 px-4 pb-2">
-        <h2 className="m-0 min-w-0 flex-1 truncate ui-text-16 font-semibold">{f.name}</h2>
-        <span className="ui-text-13 text-muted">{fileSize(f.size)}</span>
+        <h2 className="m-0 min-w-0 flex-1 truncate chrome-text-16 font-semibold">{f.name}</h2>
+        <span className="chrome-text-13 text-muted">{fileSize(f.size)}</span>
         <button type="button" aria-label="Close" onClick={onClose} className="-mr-2 flex h-11 w-11 flex-none items-center justify-center text-muted">
           <X size={18} />
         </button>

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { cx } from "./cx";
 
 // Text follows iOS Dynamic Type (1DE-69) only through `ui-text-N` and
 // `chrome-text-N`, so no other fixed size may creep back in.
@@ -32,5 +33,19 @@ describe("the phone's text sizes", () => {
 
   it("has no literal fontSize", () => {
     expect(found(/fontSize:\s*["'`]?[\d.]+/g)).toEqual([]);
+  });
+});
+
+// A caller's size overrides a component's own, across all three kinds.
+describe("the phone's cx", () => {
+  it("lets the later text size win", () => {
+    expect(cx("ui-text-14.5", "ui-text-13.5")).toBe("ui-text-13.5");
+    expect(cx("chrome-text-14.5", "text-[12.5px]")).toBe("text-[12.5px]");
+    expect(cx("text-[14.5px]", "chrome-text-15")).toBe("chrome-text-15");
+  });
+
+  it("drops an earlier line height for a later size, keeping colours", () => {
+    expect(cx("leading-snug text-muted", "ui-text-13")).toBe("text-muted ui-text-13");
+    expect(cx("chrome-text-13 leading-snug", "text-fg")).toBe("chrome-text-13 leading-snug text-fg");
   });
 });

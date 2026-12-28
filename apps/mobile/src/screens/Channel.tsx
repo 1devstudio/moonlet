@@ -166,8 +166,8 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       <header className="flex flex-none items-center gap-1 px-2 pb-1" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
         {back}
         <div className="flex min-w-0 flex-1 flex-col">
-          <h1 className="m-0 truncate ui-text-16 font-semibold">#{c.slug}</h1>
-          <span className="truncate ui-text-12 text-faint">{[c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []).join(", "), c.task && taskChip(c.task, tasks).text].filter(Boolean).join(" · ")}</span>
+          <h1 className="m-0 truncate chrome-text-16 font-semibold">#{c.slug}</h1>
+          <span className="truncate chrome-text-12 text-faint">{[c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []).join(", "), c.task && taskChip(c.task, tasks).text].filter(Boolean).join(" · ")}</span>
         </div>
         <button type="button" disabled={archived} aria-label={`Teammates: ${members.map((m) => m.name).join(", ") || "none"}`} onClick={() => setSheet("teammates")} className={cx("flex h-11 flex-none items-center -space-x-1.5", archived && "pr-2")}>
           {members.length === 0 && !archived && <Users size={19} className="text-muted" />}

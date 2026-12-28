@@ -19,9 +19,9 @@ export function AgentScreen({ host, terminal }: { host: string; terminal: number
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-w-0 items-center gap-2">
             {t && <StateGlyph state={t.agent_state} />}
-            <span className="truncate ui-text-16 font-semibold">{t ? agentPlace(t, undefined).label : "Agent"}</span>
+            <span className="truncate chrome-text-16 font-semibold">{t ? agentPlace(t, undefined).label : "Agent"}</span>
           </div>
-          <span className="truncate ui-text-12 text-muted">{hostLabel}</span>
+          <span className="truncate chrome-text-12 text-muted">{hostLabel}</span>
         </div>
       </header>
       <div className="min-h-0 flex-1">

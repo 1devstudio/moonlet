@@ -120,14 +120,14 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
           <ChevronLeft size={24} />
         </button>
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate ui-text-15.5 font-semibold">{name}</span>
-          <span className="flex items-center gap-2 ui-text-12 text-muted">
+          <span className="truncate chrome-text-15.5 font-semibold">{name}</span>
+          <span className="flex items-center gap-2 chrome-text-12 text-muted">
             <span className="truncate font-mono">{dir || "."}</span>
             {file && <DiffStat add={file.additions} del={file.deletions} />}
           </span>
         </div>
         {index >= 0 && (
-          <span className="px-1 ui-text-12.5 text-muted">
+          <span className="px-1 chrome-text-12.5 text-muted">
             {index + 1} / {order.length}
           </span>
         )}
