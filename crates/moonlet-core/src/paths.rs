@@ -203,6 +203,10 @@ pub fn write_flushed(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()
         #[cfg(test)]
         PAUSE.with(|p| p.borrow_mut().as_mut().map(|p| p()));
         f.write_all(bytes)?;
+        #[cfg(test)]
+        if UNFLUSHED.get() {
+            return std::fs::rename(&tmp, path);
+        }
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, path)
@@ -218,6 +222,9 @@ std::thread_local! {
     /// For tests: run by a write on this thread once its temp file is made,
     /// before anything is written into it.
     static PAUSE: std::cell::RefCell<Option<Box<dyn FnMut()>>> = std::cell::RefCell::new(None);
+    /// For tests: set, this thread's writes are not flushed to the disk, as
+    /// for one of many thousand writes into a folder that goes with it.
+    pub(crate) static UNFLUSHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// How old a temp file of a save is before it counts as one a save cut
@@ -276,6 +283,8 @@ fn clear_left_temps_once(path: &Path, name: &str) {
 /// Flushes the folder `path` is in, so a rename into it is on the disk.
 pub fn sync_dir(path: &Path) -> std::io::Result<()> {
     match path.parent() {
+        #[cfg(test)]
+        Some(_) if UNFLUSHED.get() => Ok(()),
         Some(dir) => std::fs::File::open(dir)?.sync_all(),
         None => Ok(()),
     }

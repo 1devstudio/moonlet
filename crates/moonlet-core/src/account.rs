@@ -69,6 +69,37 @@ pub enum RecordKind {
     /// empty path for the whole folder): `through`, the latest stamp it
     /// removes. Only the central host writes it, and never deletes it.
     FolderPurge,
+    /// The account-wide Git settings every member's change counts for
+    /// (X55), under the one id `git`: `branch_prefix`.
+    GitDefaults,
+    /// The account-wide Git settings that act as permissions (X55), under
+    /// the one id `git`: `archive_worktree`, `archive_branch`,
+    /// `delete_remote_branch`, `warn_unpushed`, `archive_on_merge` and
+    /// `archive_on_close`. Only the central host's changes count.
+    GitArchive,
+    /// A teammate (X127), by its id: the fields every member's change
+    /// counts for: `workspace` (fixed at the hire), `name`, `role`,
+    /// `instructions`, `color`, `model`, `effort`, `reports_to`,
+    /// `hired_at` and `paused_at`. A delete lets it go, on every member.
+    Teammate,
+    /// What a teammate may reach and spend (X127), by its id: `home`,
+    /// `mode`, `chat_mode`, `projects`, `all_projects`, `connectors`,
+    /// `board_changes`, `approves_sessions`, `edits_team`, `max_sessions`,
+    /// `spend_per_day` and `resumed_at`. A change counts only from the
+    /// teammate's home and the central host.
+    TeammateAccess,
+    /// A teammate's routine (X132), by its id: `teammate` (fixed when it
+    /// is made), `name`, `on`, `when`, `text`, `working_days` and `since`.
+    Routine,
+    /// Whether a workspace's team is the same on every host (X127, Step
+    /// 2), by workspace id: `enabled`. Only the central host's changes
+    /// count. It is not the wiki's switch ([`RecordKind::TeamFiles`]).
+    TeamSync,
+    /// The host that runs a teammate (X127, Step 2), by teammate id:
+    /// `host`, a member's worker id, and `epoch`, its number, which only
+    /// goes up. Only the central host writes it: it confirms the first
+    /// home a host claims (epoch 1), and moves it at the user's choice.
+    TeammateHome,
 }
 
 impl RecordKind {
@@ -90,6 +121,13 @@ impl RecordKind {
             RecordKind::SetupApproval => "setup_approval",
             RecordKind::Setup => "setup",
             RecordKind::ClaudeDefaults => "claude_defaults",
+            RecordKind::GitDefaults => "git_defaults",
+            RecordKind::GitArchive => "git_archive",
+            RecordKind::Teammate => "teammate",
+            RecordKind::TeammateAccess => "teammate_access",
+            RecordKind::Routine => "routine",
+            RecordKind::TeamSync => "team_sync",
+            RecordKind::TeammateHome => "teammate_home",
         }
     }
 }
@@ -207,6 +245,9 @@ pub struct Log {
     /// is worked out from a log can be kept while it stays the same
     /// ([`Self::rev`]).
     rev: u64,
+    /// The kinds this host does not go by: held and passed on, and read as
+    /// if no change of them were here ([`Self::hide`]). Not saved.
+    hidden: &'static [RecordKind],
 }
 
 /// The last [`Log::rev`] given out.
@@ -232,7 +273,15 @@ impl Log {
             former_centrals: Vec::new(),
             asks: Vec::new(),
             rev: next_rev(),
+            hidden: &[],
         }
+    }
+
+    /// Reads the log from now on as if it held no change of `kinds`, and of
+    /// every other kind as it is. They stay in it and go to other members.
+    pub fn hide(&mut self, kinds: &'static [RecordKind]) {
+        self.hidden = kinds;
+        self.rev = next_rev();
     }
 
     /// Puts change `c` under `key`: every change but [`Self::apply`]'s goes
@@ -651,7 +700,9 @@ impl Log {
     /// bytes of JSON, and whether more are missing: a log too large for one
     /// message goes a part at a time. Each member's changes come oldest
     /// first, so the member asks for the next part from past them
-    /// ([`seen_through`]). A part holds at least one change, however large.
+    /// ([`seen_through`]). A part holds at least one change, however large,
+    /// and does not end inside what one member wrote at one time, such as a
+    /// teammate's home (X127), unless that alone does not fit one.
     pub fn missing_page(&self, version: &Version, budget: usize) -> (Vec<Change>, bool) {
         let missing = self
             .changes
@@ -661,9 +712,18 @@ impl Log {
         let mut page = Vec::new();
         // The brackets of the list, then each change and its comma.
         let mut used = 2;
+        // Where the last changes of one member and one time start.
+        let mut group = 0;
         for c in missing {
             let size = json_len(c) + 1;
+            let goes_on = page.last().is_some_and(|p: &Change| (&p.stamp.member, p.stamp.ms) == (&c.stamp.member, c.stamp.ms));
+            if !goes_on {
+                group = page.len();
+            }
             if !page.is_empty() && used + size > budget {
+                if group > 0 {
+                    page.truncate(group);
+                }
                 return (page, true);
             }
             used += size;
@@ -725,17 +785,14 @@ impl Log {
 
     /// The earliest change to record `id` of `kind`: the one that made it.
     pub fn first_change(&self, kind: RecordKind, id: &str) -> Option<&Change> {
-        self.changes
-            .values()
-            .filter(|c| c.kind == kind.as_str() && c.id == id)
+        self.changes_of(kind)
+            .filter(|c| c.id == id)
             .min_by(|a, b| a.stamp.cmp(&b.stamp))
     }
 
     /// Whether record `id` of `kind` was deleted: it never comes back.
     pub fn is_deleted(&self, kind: RecordKind, id: &str) -> bool {
-        self.changes
-            .values()
-            .any(|c| c.kind == kind.as_str() && c.id == id && c.op == ChangeOp::Delete)
+        self.changes_of(kind).any(|c| c.id == id && c.op == ChangeOp::Delete)
     }
 
     /// The records of `kind` by id, counting only the changes of the
@@ -743,9 +800,7 @@ impl Log {
     /// change to it is left out, as if it never came.
     pub fn records_by_maker(&self, kind: RecordKind) -> BTreeMap<String, Record> {
         let maker: BTreeMap<&str, Option<&str>> = self
-            .changes
-            .values()
-            .filter(|c| c.kind == kind.as_str())
+            .changes_of(kind)
             .fold(BTreeMap::new(), |mut first: BTreeMap<&str, &Change>, c| {
                 let slot = first.entry(c.id.as_str()).or_insert(c);
                 if c.stamp < slot.stamp {
@@ -768,12 +823,13 @@ impl Log {
 
     /// The changes to records of `kind`, from every member.
     pub fn changes_of(&self, kind: RecordKind) -> impl Iterator<Item = &Change> {
-        self.changes.values().filter(move |c| c.kind == kind.as_str())
+        self.changes_of_kind(kind.as_str())
     }
 
     /// [`Self::changes_of`], for a kind by its name.
     pub fn changes_of_kind<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Change> + 'a {
-        self.changes.values().filter(move |c| c.kind == kind)
+        let shown = !self.hidden.iter().any(|k| k.as_str() == kind);
+        self.changes.values().filter(move |c| shown && c.kind == kind)
     }
 
     /// The records of `kind` by id, each field at its latest change.
@@ -1328,6 +1384,32 @@ mod tests {
         // With room for all, one page.
         let (page, more) = mini.missing_page(&Version::new(), 1 << 20);
         assert_eq!((page.len(), more), (3, false));
+    }
+
+    /// X127: what one member wrote at one time goes in one page. Written
+    /// larger than a page, it starts one, and goes on in the next.
+    #[test]
+    fn a_page_never_ends_inside_what_one_member_wrote_at_one_time() {
+        let mut mini = Log::new("mini.a1b2c3");
+        // Each is 154 bytes of JSON or a few more: three fit 500 bytes.
+        let at = |seq: u64, ms: u64| Change {
+            stamp: Stamp { ms: 1_794_823_200_000 + ms, n: seq as u32, member: "book.k3x9q2".into() },
+            seq,
+            kind: "session".into(),
+            id: "fix-cart".into(),
+            op: ChangeOp::Set { field: "branch".into(), value: json!("moonlet/fix-cart") },
+        };
+        mini.apply([at(1, 0), at(2, 1), at(3, 2), at(4, 2), at(5, 3), at(6, 4), at(7, 4), at(8, 4), at(9, 4)]);
+        let (mut asked, mut pages) = (Version::new(), Vec::new());
+        loop {
+            let (page, more) = mini.missing_page(&asked, 500);
+            pages.push(page.iter().map(|c| c.seq).collect::<Vec<_>>());
+            seen_through(&mut asked, &page);
+            if !more {
+                break;
+            }
+        }
+        assert_eq!(pages, [vec![1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![9]]);
     }
 
     /// A change as the MacBook's log would send it, `value` its branch.

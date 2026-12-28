@@ -17,7 +17,7 @@ import { errorText, useBusy } from "../lib/busy";
 import { useChannelData } from "../lib/channelData";
 import { useNow } from "../lib/now";
 import { answerBoardAsk, asksOf, boardAsksOf, cancelQueued, letGo, memoryFile, memoryOf, restoreMemory, saveMemory, searchMemory, startChat, takeOver, teamOf, updateTeammate, useTeamData } from "../lib/teamData";
-import { TEAMMATE_TABS, type TeammateTab, teammateLine, waited } from "../lib/teamView";
+import { TEAMMATE_TABS, type TeammateTab, chatWaitLine, teammateLine, waited } from "../lib/teamView";
 import { Sheet } from "../components/Sheet";
 import { Btn, Switch, cx } from "../components/ui";
 import { ChatView } from "./Chat";
@@ -121,7 +121,7 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
         {terminal && t.chat != null ? (
           <ChatView host={host} terminal={t.chat} cwd={terminal.cwd} from={{ kind: "teammate", host, id: t.id, tab: "chat" }} />
         ) : (
-          <p className="p-6 text-[14px] text-muted">{t.paused ? `${t.name} is paused. Resume to chat.` : `Starting ${t.name}'s chat…`}</p>
+          <p className="p-6 text-[14px] text-muted">{chatWaitLine(t)}</p>
         )}
       </div>
       {notice && (

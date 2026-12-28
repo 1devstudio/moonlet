@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use moonlet_core::paths::now_ms;
 use moonlet_proto::{Message, RpcError};
 use moonlet_proto::methods::{self as m, WorkerInfo, WorkerRegister};
+use moonlet_proto::types::Away;
 
 use crate::server::Conn;
 
@@ -102,6 +103,9 @@ pub struct Workers {
     /// Whether a worker id is this host's own (X142 6c-register): no
     /// connection speaks for one, whatever it registered.
     own: Mutex<Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>>,
+    /// Told each time a worker links, goes away, or its sleep mark is set
+    /// or ended (X127).
+    on_changed: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Which worker ids a device may register (X142 6c-register).
@@ -140,6 +144,7 @@ impl Workers {
             emit: Box::new(emit),
             on_gone: Mutex::default(),
             own: Mutex::default(),
+            on_changed: Mutex::default(),
         }
     }
 
@@ -147,6 +152,12 @@ impl Workers {
     /// never names one.
     pub fn set_own(&self, own: impl Fn(&str) -> bool + Send + Sync + 'static) {
         *self.own.lock().unwrap() = Some(Arc::new(own));
+    }
+
+    /// Calls `f` each time a worker links, goes away, or its sleep mark is
+    /// set or ended, from now on (X127).
+    pub fn on_changed(&self, f: impl Fn() + Send + Sync + 'static) {
+        self.on_changed.lock().unwrap().push(Arc::new(f));
     }
 
     /// Calls `f` with each worker id that goes away from now on (X89).
@@ -183,8 +194,36 @@ impl Workers {
         out
     }
 
+    /// Tells the clients the list, the members which members are away
+    /// (X127), and those who asked to hear of a change.
     fn changed(&self) {
         (self.emit)(Message::event(m::EV_WORKERS_CHANGED, self.list()));
+        self.send_to_members(Message::event(m::EV_MEMBERS_AWAY, m::MembersAway { away: self.away_members() }), None);
+        let hooks: Vec<_> = self.on_changed.lock().unwrap().clone();
+        for f in &hooks {
+            f();
+        }
+    }
+
+    /// Whether worker `id` is away as this host knows it (X73, X127): not
+    /// linked now, since it went away; or it said it is going to sleep,
+    /// since then, though its link may stay up, silent, for 30 s. None
+    /// while it is linked and awake.
+    pub fn away_of(&self, id: &str) -> Option<Away> {
+        let asleep_at = self.said_asleep_at(id);
+        let since = asleep_at.or_else(|| self.unreachable_since(id))?;
+        Some(Away { since, asleep: asleep_at.is_some() })
+    }
+
+    /// Each worker id a device holds that is [`Self::away_of`] now, this
+    /// host's own ids aside: what the central host tells its members.
+    pub fn away_members(&self) -> std::collections::BTreeMap<String, Away> {
+        let ids: Vec<String> = self.owners.lock().unwrap().keys().cloned().collect();
+        let own = self.own.lock().unwrap().clone();
+        ids.into_iter()
+            .filter(|id| !own.as_ref().is_some_and(|own| own(id)))
+            .filter_map(|id| Some((id.clone(), self.away_of(&id)?)))
+            .collect()
     }
 
     /// Releases the worker ids a paired device held, once it is removed: the

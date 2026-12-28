@@ -111,6 +111,22 @@ struct Inner {
     /// The Claude profile folder the agent runs in, from its environment
     /// (`None` for the default one): whose models it lists (X105).
     profile: Option<String>,
+    /// Its teammate waits for a home (X127, [`ChatManager::wait`]).
+    waits: bool,
+}
+
+/// [`super::undeliver`] of a chat whose agent is gone, but for the messages
+/// it holds (X73), all of them while its teammate waits for a home (X127):
+/// those wait on.
+fn undeliver(inner: &mut Inner) -> Vec<Out> {
+    if inner.waits {
+        inner.held = inner.state.queued.iter().map(|q| q.id.clone()).collect();
+    }
+    let (waiting, gone) = std::mem::take(&mut inner.state.queued).into_iter().partition(|q| inner.held.contains(&q.id));
+    inner.state.queued = gone;
+    let outs = super::undeliver(&mut inner.state);
+    inner.state.queued = waiting;
+    outs
 }
 
 /// An answer [`ChatManager::answer_when_asked`] keeps for an ask to come.
@@ -175,6 +191,7 @@ fn rest_after() -> u64 {
 /// A chat's status while it waits for its user's login (X113).
 pub const WAITING_FOR_LOGIN: &str = "waiting_for_login";
 const WAITS_FOR_LOGIN: &str = "Claude starts once you log in on this Mac";
+const WAITS_FOR_HOME: &str = "Claude starts once you choose where the teammate runs";
 
 /// Marks a chat as waiting for login (X113), unless kept asks wait for
 /// their answer: it stays blocked, and the answer, after login, sends what
@@ -367,11 +384,27 @@ impl ChatManager {
         self.chats.lock().unwrap().contains_key(&id)
     }
 
+    /// The chats started for a teammate (X127), each with the secret it was
+    /// given: whose it is, as its id may have been another's before.
+    pub fn teammates_chats(&self) -> BTreeMap<TerminalId, String> {
+        let chats: Vec<Arc<Chat>> = self.chats.lock().unwrap().values().cloned().collect();
+        chats.into_iter().filter_map(|c| Some((c.id, c.inner.lock().unwrap().env.get(crate::team::TOKEN_ENV)?.clone()))).collect()
+    }
+
     /// The chat whose agent is one of `pids`: the chat a process was
     /// started from, given the process and its parents.
     pub fn chat_of_process(&self, pids: &[u32]) -> Option<TerminalId> {
         let chats: Vec<(TerminalId, Arc<Chat>)> = self.chats.lock().unwrap().iter().map(|(id, c)| (*id, c.clone())).collect();
         chats.into_iter().find(|(_, c)| c.inner.lock().unwrap().pid.is_some_and(|p| pids.contains(&p))).map(|(id, _)| id)
+    }
+
+    /// Whether process `pid` is one this daemon is ending, or descends from
+    /// one: an agent told to stop, what it had started, and what the daemon
+    /// before left to end. Each runs on until it is gone, a few seconds at
+    /// most, while its chat no longer names it.
+    pub fn being_ended(&self, pid: u32) -> bool {
+        let ending = self.dying.lock().unwrap().processes.clone();
+        !ending.is_empty() && crate::process::descends_from(pid, &ending)
     }
 
     /// The process of the agent `id` runs now, when it runs one.
@@ -502,6 +535,7 @@ impl ChatManager {
                 started_at: 0,
                 frozen: false,
                 profile: None,
+                waits: false,
             }),
         });
         self.chats.lock().unwrap().insert(info.id, chat.clone());
@@ -560,7 +594,7 @@ impl ChatManager {
     pub fn send(&self, id: TerminalId, text: &str, images: &[ChatImage]) -> Result<()> {
         let chat = self.get(id)?;
         let mut inner = chat.inner.lock().unwrap();
-        if self.waiting_for_login() {
+        if self.waiting_for_login() || inner.waits {
             return self.hold_until_login(&chat, &mut inner, text, images);
         }
         self.deliver(&chat, &mut inner, text, images)
@@ -576,12 +610,33 @@ impl ChatManager {
         self.until_login.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Refuses what would start the agent before login (X113), before
-    /// anything changes, so an answer or a Send now is never lost to a
-    /// start that cannot work.
-    fn refuse_before_login(&self) -> Result<()> {
+    /// The teammate whose chat `id` is `waits` for a home (X127), or no more:
+    /// the turn it is in ends, then its agent stops, and what is sent to it
+    /// stays in its queue until it waits no more.
+    pub fn wait(&self, id: TerminalId, waits: bool) {
+        let Ok(chat) = self.get(id) else { return };
+        let mut inner = chat.inner.lock().unwrap();
+        if std::mem::replace(&mut inner.waits, waits) == waits {
+            return;
+        }
+        if waits {
+            self.apply(&chat, &mut inner, vec![Out::State]);
+        } else if let Err(e) = self.send_held(&chat, &mut inner) {
+            tracing::warn!(chat = %id, "a chat that waited for a home cannot go on: {e:#}");
+        }
+    }
+
+    /// Refuses what would start the agent of chat `id` before login (X113), or
+    /// before its teammate has a home (X127), before anything changes, so an
+    /// answer or a Send now is never lost to a start that cannot work.
+    fn refuse_before_login(&self, id: TerminalId) -> Result<()> {
         if self.waiting_for_login() {
             bail!("{WAITS_FOR_LOGIN}");
+        }
+        let chat = self.get(id)?;
+        let inner = chat.inner.lock().unwrap();
+        if inner.waits && inner.stdin.is_none() {
+            bail!("{WAITS_FOR_HOME}");
         }
         Ok(())
     }
@@ -591,12 +646,14 @@ impl ChatManager {
     /// sends it (X113).
     fn hold_until_login(&self, chat: &Arc<Chat>, inner: &mut Inner, text: &str, images: &[ChatImage]) -> Result<()> {
         if !images.is_empty() {
-            bail!("{WAITS_FOR_LOGIN}: send the images once it does");
+            bail!("{}: send the images once it does", if inner.waits { WAITS_FOR_HOME } else { WAITS_FOR_LOGIN });
         }
         let id = uuid::Uuid::new_v4().to_string();
         inner.state.queued.push(moonlet_proto::types::QueuedMessage { id: id.clone(), text: text.to_string(), sending: false });
         inner.held.push(id);
-        mark_waiting(inner);
+        if self.waiting_for_login() {
+            mark_waiting(inner);
+        }
         self.apply(chat, inner, vec![Out::State]);
         Ok(())
     }
@@ -814,7 +871,7 @@ impl ChatManager {
     /// `mode` switches the agent's permission mode with an approval; only a
     /// plan approved into `auto` or `acceptEdits` uses it (X20, X24).
     pub fn permission(&self, id: TerminalId, ask: &str, decision: &str, message: Option<&str>, answers: Option<&BTreeMap<String, String>>, mode: Option<&str>) -> Result<()> {
-        self.refuse_before_login()?;
+        self.refuse_before_login(id)?;
         if let Some(m) = mode {
             if decision != "allow" {
                 bail!("a mode needs decision allow");
@@ -852,7 +909,7 @@ impl ChatManager {
     /// another ask comes first or the turn ends; an error when no turn
     /// runs.
     pub fn answer_when_asked(&self, id: TerminalId, asked: &PermissionAsk, decision: &str, message: Option<&str>) -> Result<()> {
-        self.refuse_before_login()?;
+        self.refuse_before_login(id)?;
         let chat = self.get(id)?;
         let mut inner = chat.inner.lock().unwrap();
         if !(inner.state.status == "working" || inner.state.pending.iter().any(|p| same_ask(p, asked))) {
@@ -914,7 +971,7 @@ impl ChatManager {
     /// Asks the agent to read a queued message now, or every queued one
     /// without `message` (X49).
     pub fn send_now(&self, id: TerminalId, message: Option<&str>) -> Result<()> {
-        self.refuse_before_login()?;
+        self.refuse_before_login(id)?;
         {
             // Messages a moved chat holds go to its agent here now, in
             // place of a kept ask's answer (X73): all of them, as the ones
@@ -1124,13 +1181,16 @@ impl ChatManager {
     pub async fn stop_until_gone(&self, id: TerminalId) {
         let Ok(chat) = self.get(id) else { return };
         let table = crate::process::table();
-        let stopping = Self::detach_agent(&mut chat.inner.lock().unwrap(), &table);
-        self.chats.lock().unwrap().remove(&id);
-        let _ = std::fs::remove_file(self.file(id));
-        if let Some(stopping) = stopping {
+        let ended = {
+            let mut inner = chat.inner.lock().unwrap();
             // Ended as every stop is, so a shutdown waits for it too and a
             // caller that goes away mid-wait does not cut it short.
-            let _ = self.end_later(stopping).await;
+            Self::detach_agent(&mut inner, &table).map(|stopping| self.end_later(stopping))
+        };
+        self.chats.lock().unwrap().remove(&id);
+        let _ = std::fs::remove_file(self.file(id));
+        if let Some(ended) = ended {
+            let _ = ended.await;
         }
     }
 
@@ -1254,6 +1314,7 @@ impl ChatManager {
                 started_at: 0,
                 frozen: false,
                 profile: None,
+                waits: false,
             }),
         });
         self.chats.lock().unwrap().insert(chat.id, chat.clone());
@@ -1262,13 +1323,7 @@ impl ChatManager {
             let id = super::local_id("system");
             upsert(&mut inner.state, item(id, "system", "Interrupted by a daemon restart"));
         }
-        // Only the messages a moved chat holds wait on (X73): the others
-        // never reached the agent that stopped.
-        let held = inner.held.clone();
-        let (waiting, gone) = std::mem::take(&mut inner.state.queued).into_iter().partition(|q| held.contains(&q.id));
-        inner.state.queued = gone;
-        super::undeliver(&mut inner.state);
-        inner.state.queued = waiting;
+        undeliver(&mut inner);
         // In a daemon started at system start, it waits for login (X113).
         if self.waiting_for_login() {
             mark_waiting(&mut inner);
@@ -1618,7 +1673,7 @@ impl ChatManager {
             outs.push(Out::Item(Box::new(it.clone())));
         }
         outs.push(upsert(&mut inner.state, item(super::local_id("system"), "system", note)));
-        outs.extend(super::undeliver(&mut inner.state));
+        outs.extend(undeliver(inner));
         outs.push(Out::State);
         self.apply(chat, inner, outs);
     }
@@ -1865,6 +1920,9 @@ impl ChatManager {
         if self.waiting_for_login() {
             bail!("{WAITS_FOR_LOGIN}");
         }
+        if inner.waits {
+            bail!("{WAITS_FOR_HOME}");
+        }
         // A teammate's chat runs by its teammate's rules as they are now,
         // never by those saved with it; when they cannot be built, not at all.
         match self.policy.get().and_then(|p| p(chat.id)) {
@@ -2061,7 +2119,7 @@ impl ChatManager {
                 let msg = if tail.is_empty() { format!("The agent exited{code}.") } else { format!("The agent exited{code}:\n{tail}") };
                 mgr.fail(&c, &mut inner, &msg);
             }
-            let mut outs = super::undeliver(&mut inner.state);
+            let mut outs = undeliver(&mut inner);
             if !outs.is_empty() {
                 outs.push(Out::State);
                 mgr.apply(&c, &mut inner, outs);
@@ -2261,6 +2319,12 @@ impl ChatManager {
             if self.terms.get(chat.id).is_some_and(|t| t.info().subagents != running) {
                 self.terms.update_info(chat.id, |i| i.subagents = running);
             }
+        }
+        // Its turn over, the agent of one that waits for a home stops (X127).
+        if state_changed && inner.waits && inner.stdin.is_some() && !super::busy(&inner.state) && !inner.state.subagents.iter().any(|a| a.status == "running") {
+            self.end_agent_only(inner, &crate::process::table());
+            undeliver(inner);
+            self.terms.update_info(chat.id, |i| i.pid = None);
         }
         if inner.dirty && (state_changed || inner.saved_at.elapsed() > Duration::from_secs(2)) {
             self.save(chat, inner);
@@ -4545,6 +4609,40 @@ done
         left.wait().unwrap();
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert!(!recorded(&path).contains(&(left.id() as i32)), "an ended process stays recorded");
+    }
+
+    /// X79, X127: what the daemon before was ending is being ended here
+    /// too, with what descends from it, until it is gone; nothing else is.
+    #[tokio::test]
+    async fn what_the_daemon_before_was_ending_is_being_ended_with_its_descendants() {
+        let (dir, _terms, chats) = setup().await;
+        let child_file = dir.path().join("child.pid");
+        let mut left = std::process::Command::new("/bin/sh").args(["-c", "sleep 30 & echo $! > \"$1\"; wait", "sh"]).arg(&child_file).spawn().unwrap();
+        let mut other = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let child = loop {
+            if let Some(pid) = std::fs::read_to_string(&child_file).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < end, "the child never started");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(!chats.being_ended(left.id()));
+
+        let start = crate::pty::process_start(left.id()).unwrap();
+        // A pid taken again since names another process.
+        let gone = crate::process::Started { pid: other.id(), start: 1 };
+        let inherited = crate::leftovers::Leftovers { processes: vec![crate::process::Started { pid: left.id(), start }, gone], ..Default::default() };
+        chats.record_leftovers(dir.path().join("d.leftovers.json"), inherited);
+        assert!(chats.being_ended(left.id()));
+        assert!(chats.being_ended(child), "its child is not");
+        assert!(!chats.being_ended(other.id()));
+        assert!(!chats.being_ended(std::process::id()));
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(child as i32), nix::sys::signal::Signal::SIGKILL);
+        for p in [&mut left, &mut other] {
+            let _ = p.kill();
+            p.wait().unwrap();
+        }
     }
 
     #[tokio::test]

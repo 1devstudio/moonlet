@@ -3,10 +3,10 @@
 
 import { create } from "zustand";
 import { onDaemonEvent, rpc } from "./daemon";
-import { EV, M, type BoardAsk, type SettingsAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamEvent, type TeamHire, type Teammate } from "./protocol";
+import { EV, M, type LinkInfo, type TeamMoved, type BoardAsk, type SettingsAsk, type MemoryHit, type MemoryOverview, type Session, type TeamAsk, type TeamEvent, type TeamHire, type Teammate } from "./protocol";
 import type { FileRead } from "./teamMemory";
 import { errorToast, toast, useStore } from "./store";
-import { type TeamPatch, patched, stopTargets } from "./team";
+import { type HomeCard, type TeamPatch, moveFailed, patched, stopTargets } from "./team";
 
 interface TeamState {
   /** Teammates per host, in the order hired. */
@@ -158,6 +158,47 @@ export function stopAll(host: string, t: Teammate) {
   const st = useStore.getState();
   const terminals = st.terminals[host] ?? {};
   for (const id of stopTargets(t, st.sessions[host] ?? [], (id) => !!terminals[id]?.chat)) void rpc(host, M.chatInterrupt, { id }).catch(() => {});
+}
+
+/** The user confirms, in this Mac's app, what teammate `t` may reach on
+ *  its new home here, at the number and with the access of `card` (X127). */
+export async function confirmHome(host: string, t: Pick<Teammate, "id">, card: Pick<HomeCard, "epoch" | "access">) {
+  try {
+    await rpc(host, M.teamConfirmHome, { id: t.id, epoch: card.epoch, access: card.access });
+  } catch (e) {
+    errorToast(e);
+  }
+  await loadTeam(host);
+}
+
+/** Run here (X127): `central` gives `t` its home on `host`'s Mac, which
+ *  then confirms it. When only the first works, the confirm card stays. */
+export async function runHere(host: string, central: string, t: Pick<Teammate, "id" | "name">, card: Pick<HomeCard, "access">, wait = 500) {
+  try {
+    const link = await rpc<LinkInfo>(host, M.linkGet);
+    const { teammate } = await rpc<TeamMoved>(central, M.teamMoveHome, { teammate: t.id, to: link.worker.id, epoch: 0 });
+    const heard = () => teamOf(useTeam.getState(), host).find((m) => m.id === t.id)?.home_epoch === teammate.home_epoch;
+    for (let i = 0; i < 40 && !heard(); i++) await new Promise((r) => setTimeout(r, wait)).then(() => loadTeam(host));
+    if (heard()) return await confirmHome(host, t, { epoch: teammate.home_epoch ?? 0, access: card.access });
+  } catch (e) {
+    toast(moveFailed(e, t.name), "error");
+  }
+  await Promise.all([...new Set([host, central])].map(loadTeam));
+}
+
+/** Moves teammate `t`, as `host` lists it, to `host`'s Mac (X127): asked
+ *  of the central host `central` with the home number the app saw. Says
+ *  the answer's note (the old home offline) as given; a home that changed
+ *  meanwhile is read again and said so. */
+export async function moveTeammateHere(host: string, central: string, t: Pick<Teammate, "id" | "name" | "home_epoch">) {
+  try {
+    const link = await rpc<LinkInfo>(host, M.linkGet);
+    const moved = await rpc<TeamMoved>(central, M.teamMoveHome, { teammate: t.id, to: link.worker.id, epoch: t.home_epoch ?? 0 });
+    if (moved.note) toast(moved.note);
+  } catch (e) {
+    toast(moveFailed(e, t.name), "error");
+  }
+  await Promise.all([...new Set([host, central])].map(loadTeam));
 }
 
 /** Starts the teammate's chat when it has none, and returns its terminal. */

@@ -425,6 +425,8 @@ pub struct WorkerLink {
     state: Mutex<LinkState>,
     /// Since when the link has been down, while it is (X73).
     down_since: Mutex<Option<u64>>,
+    /// The members the central host said last it does not reach (X127).
+    members_away: Mutex<std::collections::BTreeMap<String, moonlet_proto::types::Away>>,
     host: Mutex<Option<Arc<Host>>>,
     /// Which host is current: a stopped host's late news carries an older
     /// number and is ignored.
@@ -491,6 +493,7 @@ impl WorkerLink {
             store: Mutex::new(store),
             state: Mutex::new(LinkState::Off),
             down_since: Mutex::new(None),
+            members_away: Mutex::default(),
             host: Mutex::new(None),
             generation: AtomicU64::new(0),
             told_asleep: Mutex::new(None),
@@ -626,6 +629,28 @@ impl WorkerLink {
             *s = state;
         }
         self.changed();
+        self.tell_away();
+    }
+
+    /// Whether member `id` is away as the central host said last (X127):
+    /// since when, and whether it said it is going to sleep.
+    pub fn member_away(&self, id: &str) -> Option<moonlet_proto::types::Away> {
+        self.members_away.lock().unwrap().get(id).copied()
+    }
+
+    /// Tells this host's team which members are away (X127): those the
+    /// central host said last, and the central host itself while this
+    /// Mac's link to it is down. None without a central host.
+    fn tell_away(&self) {
+        let info = self.info();
+        let mut away = std::collections::BTreeMap::new();
+        if info.central.is_some() {
+            away = self.members_away.lock().unwrap().clone();
+            if let (Some(since), Some(central)) = (info.unreachable_since, self.sessions.central_account()) {
+                away.insert(central, moonlet_proto::types::Away { since, asleep: false });
+            }
+        }
+        self.sessions.set_members_away(away);
     }
 
     /// `link.set`: stores the settings, then opens, moves or closes the link.
@@ -648,7 +673,8 @@ impl WorkerLink {
         });
         self.store.lock().unwrap().set_at(req, own, revision)?;
         // Only the central host writes, or referees, the permissions that
-        // count from it alone (X89).
+        // count from it alone (X89), and is its account's central host
+        // (X127): a host linked to one that has not named it yet is none.
         self.sessions.set_central_here(self.info().central.is_none());
         // The account keeps every member's worker settings, so any app
         // shows and changes them (X89). Without an account, link.json
@@ -1686,6 +1712,14 @@ impl Events for LinkEvents {
             }
             return;
         }
+        // Which members the central host does not reach now (X127).
+        if name == m::EV_MEMBERS_AWAY {
+            if self.1 == link.generation.load(Ordering::SeqCst) && let Ok(a) = serde_json::from_value::<m::MembersAway>(data) {
+                *link.members_away.lock().unwrap() = a.away;
+                link.tell_away();
+            }
+            return;
+        }
         // The member that ran one of this member's commands went away
         // (X89): the command runs again here.
         if name == m::EV_EXEC_LOST {
@@ -1965,6 +1999,11 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
         if changes.iter().any(|c| c.kind == RecordKind::ClaudeDefaults.as_str()) {
             d.terminals.emit(Message::event(m::EV_CLAUDE_DEFAULTS_CHANGED, d.sessions.claude_defaults()));
         }
+        // Another member changed the account's Git settings, or the
+        // central host made one asked of it its own (X55).
+        if changes.iter().any(|c| [RecordKind::GitDefaults.as_str(), RecordKind::GitArchive.as_str()].contains(&c.kind.as_str())) {
+            d.terminals.emit(Message::event(m::EV_GIT_SETTINGS_CHANGED, d.git_settings()));
+        }
         // A setup approved, or answered, in an app on another member (X60).
         d.sync.setups_news(changes);
         let worker = RecordKind::Worker.as_str();
@@ -1987,9 +2026,20 @@ pub fn attach_account(daemon: &Arc<crate::daemon::Daemon>) {
     });
     // A host with no central host of its own is its account's central
     // host: it referees the records that act as permissions (X89, X74).
-    if daemon.link.info().central.is_none() {
+    let central = daemon.link.info().central.is_none();
+    if central {
         daemon.sessions.referee_permissions(None);
     }
+    // Account-wide Git settings kept in git.toml before X55 made them the
+    // account's: the central host brings its own, a member only its
+    // branch prefix, each only where the account holds none yet.
+    let own = moonlet_core::git_settings::load(&moonlet_core::git_settings::path());
+    if let Err(e) = daemon.sessions.seed_git_settings(&own, central) {
+        tracing::warn!("cannot bring this host's Git settings into the account: {e:#}");
+    }
+    // A host that was away, or not yet of this version, when team sync
+    // went on writes its own teammates now, and lists the account's (X127).
+    daemon.sessions.sync_team();
 }
 
 /// A routing call from member `from`, passed on by the central host (X89):

@@ -8,10 +8,10 @@ use std::sync::Mutex;
 use crate::design::agent::Launch;
 use anyhow::{Result, bail};
 use moonlet_proto::methods::{TeamHire, TeamUpdate};
-use moonlet_proto::types::{TeamAsk, Teammate, WorkspaceColor};
+use moonlet_proto::types::{Change, ChangeOp, HomeWait, TeamAsk, Teammate, WorkspaceColor};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
     teammates: Vec<Teammate>,
@@ -55,6 +55,31 @@ struct Saved {
     /// What each channel cost (X145), by its id.
     #[serde(default)]
     channel_spend: std::collections::BTreeMap<String, ChannelSpend>,
+    /// The workspaces whose teammates are the account log's (X127): team
+    /// sync is on for them, and their rows here are the log's, with what
+    /// stays on this host.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    synced: std::collections::BTreeSet<String>,
+    /// The home numbers the user confirmed on this Mac, by teammate id
+    /// (X127): a home the central host moved here runs only once the user
+    /// confirmed what the teammate may reach here. Never on the log.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    confirmed: std::collections::BTreeMap<String, u64>,
+    /// Each teammate this host is the home of as it last took it from the
+    /// log (X127), by id: once team sync is off or without a word, what was
+    /// changed here since is what differs from it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    kept: std::collections::BTreeMap<String, Kept>,
+    /// The teammates that moved away while team sync was off, as they were
+    /// here with changes the log does not have, until those are written there
+    /// as it is on again (X127).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsent: Vec<(Teammate, Kept)>,
+    /// The teammates that were to leave this host by a team from the log
+    /// that could not be saved (X127): none starts here until one is.
+    /// `None` when the last one was saved. In memory only.
+    #[serde(skip)]
+    unsaved: Option<Vec<String>>,
 }
 
 /// What a channel cost on the last day it was read, and on the one before
@@ -91,12 +116,18 @@ pub struct ChannelChat {
 }
 
 /// The most sessions at once a limit may name.
-const MAX_SESSIONS_CAP: u32 = 50;
+pub(crate) const MAX_SESSIONS_CAP: u32 = 50;
 
 /// The day it is on this host, as `2026-12-04`.
 pub fn today() -> String {
     let now = crate::paths::now_ms();
     crate::routines::day(now, local_offset_s(now))
+}
+
+/// `HH:MM` of `ms` on this host's clock, as the app says a time today.
+pub fn clock(ms: u64) -> String {
+    let minute = ((ms / 1000) as i64 + local_offset_s(ms)).rem_euclid(86_400) / 60;
+    format!("{:02}:{:02}", minute / 60, minute % 60)
 }
 
 /// How many seconds east of UTC this host's time is at `now_ms`.
@@ -167,6 +198,30 @@ impl std::fmt::Display for Queued {
 }
 
 impl std::error::Error for Queued {}
+
+/// A move of a teammate's home from a number that is no longer its home's
+/// (X127): it moved meanwhile, so the user's choice was of an older one.
+#[derive(Debug)]
+pub struct StaleHome(pub String);
+
+/// The stamp of the change each value of a teammate came from (X127), by
+/// its field on the log, a routine's as `<routine id>/<field>`.
+pub type Stamps = std::collections::BTreeMap<String, moonlet_proto::types::Stamp>;
+
+/// A teammate as its home last took it from the account log (X127).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub row: Teammate,
+    pub stamps: Stamps,
+}
+
+impl std::fmt::Display for StaleHome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}'s home moved meanwhile", self.0)
+    }
+}
+
+impl std::error::Error for StaleHome {}
 /// The most characters of a line of the activity.
 const ACTIVITY_LINE: usize = 160;
 const ASKS_AN_HOUR: usize = 30;
@@ -182,6 +237,14 @@ pub const GREET: &str = "Say hello in one line, then wait for the first request.
 pub struct Team {
     file: PathBuf,
     saved: Mutex<Saved>,
+    /// The members the central host does not reach now (X127), by worker
+    /// id: a teammate whose home is one runs nowhere until it is back. In
+    /// memory only, never in `team.json`.
+    away: Mutex<std::collections::BTreeMap<String, moonlet_proto::types::Away>>,
+    /// The routines [`Self::renumber_routines`] gave a new id, by their
+    /// teammate's id and the old one, which an app may still show. In memory
+    /// only.
+    renumbered: Mutex<std::collections::BTreeMap<(String, String), String>>,
 }
 
 impl Team {
@@ -194,6 +257,8 @@ impl Team {
         Team {
             file,
             saved: Mutex::new(saved),
+            away: Mutex::default(),
+            renumbered: Mutex::default(),
         }
     }
 
@@ -202,18 +267,32 @@ impl Team {
         self.list_on(&today())
     }
 
-    /// [`Team::list`] for the day `today`.
+    /// [`Team::list`] for the day `today`. A synced teammate whose home is
+    /// another member that is away now says so (X127).
     pub fn list_on(&self, today: &str) -> Vec<Teammate> {
         let saved = self.saved.lock().unwrap();
+        let away = self.away.lock().unwrap();
         saved
             .teammates
             .iter()
             .map(|t| {
                 let mut t = with_spend(t.clone(), saved.spend.get(&t.id), today);
                 t.queue = saved.queue.iter().filter(|w| w.teammate == t.id).map(|w| w.shown.clone()).collect();
+                if let Some(a) = t.home.as_ref().and_then(|h| away.get(h)).filter(|_| !t.runs_here && t.home_wait.is_none()) {
+                    t.home_wait = Some(moonlet_proto::types::HomeWait::Away { since: a.since, asleep: a.asleep });
+                }
                 t
             })
             .collect()
+    }
+
+    /// Takes the members the central host does not reach now (X127).
+    /// Returns whether that changed.
+    pub fn set_away(&self, away: std::collections::BTreeMap<String, moonlet_proto::types::Away>) -> bool {
+        let mut was = self.away.lock().unwrap();
+        let changed = *was != away;
+        *was = away;
+        changed
     }
 
     /// Puts a session teammate `id` asked for at its limit in its queue
@@ -415,139 +494,42 @@ impl Team {
     /// and the projects exist.
     pub fn hire(&self, req: TeamHire, id: String, now: u64) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
-        let name = free_name(&saved.teammates, &req.workspace, &req.name, None)?;
-        let role = req.role.trim();
-        if role.is_empty() {
-            bail!("the role is empty");
-        }
-        let teammate = Teammate {
-            id,
-            workspace: req.workspace,
-            name,
-            role: role.to_string(),
-            instructions: req.instructions.trim().to_string(),
-            color: req.color.unwrap_or(WorkspaceColor::Clay),
-            model: req.model,
-            effort: req.effort,
-            mode: req.mode,
-            all_projects: req.all_projects.unwrap_or(req.project_ids.is_empty()),
-            project_ids: req.project_ids,
-            paused: false,
-            board_changes: false,
-            approves_sessions: false,
-            edits_team: false,
-            chat_mode: None,
-            write_dirs: Vec::new(),
-            connectors: Vec::new(),
-            reports_to: None,
-            routines: Vec::new(),
-            max_sessions: Some(HIRED_MAX_SESSIONS),
-            spend_per_day: Some(HIRED_SPEND_PER_DAY),
-            spent_today: 0.0,
-            limit_today: None,
-            at_limit: false,
-            skipped_today: Vec::new(),
-            queue: Vec::new(),
-            chat: None,
-            hired_at: now,
-        };
+        let teammate = hired(&saved.teammates, req, id, now)?;
         saved.teammates.push(teammate.clone());
         self.save(&saved)?;
         Ok(with_spend(teammate, None, &today()))
+    }
+
+    /// The teammate [`Self::hire`] would hire, as it checks it, without
+    /// hiring it: for a hire made on the account log (X127).
+    pub fn would_hire(&self, req: TeamHire, id: String, now: u64) -> Result<Teammate> {
+        hired(&self.saved.lock().unwrap().teammates, req, id, now)
+    }
+
+    /// Teammate `req.id` as [`Self::update`] would change it, as it checks
+    /// the change, without changing it or its routines: for a change made
+    /// on the account log (X127).
+    pub fn would_update(&self, mut req: TeamUpdate) -> Result<Teammate> {
+        let saved = self.saved.lock().unwrap();
+        let t = saved.teammates[position(&saved.teammates, &req.id)?].clone();
+        (req.routines, req.routine, req.delete_routine) = (None, None, None);
+        if let Some(usd) = req.raise_today.take() {
+            if dollars(usd)? == 0.0 {
+                bail!("a limit is a number of dollars");
+            }
+        }
+        changed(&saved.teammates, t, req, &mut saved.routines_made.clone())
     }
 
     /// Changes what `req` gives.
     pub fn update(&self, req: TeamUpdate) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
         let at = position(&saved.teammates, &req.id)?;
-        let mut t = saved.teammates[at].clone();
-        if let Some(name) = &req.name {
-            t.name = free_name(&saved.teammates, &t.workspace, name, Some(&t.id))?;
-        }
-        if let Some(role) = &req.role {
-            if role.trim().is_empty() {
-                bail!("the role is empty");
-            }
-            t.role = role.trim().to_string();
-        }
-        if let Some(text) = &req.instructions {
-            t.instructions = text.trim().to_string();
-        }
-        if let Some(color) = req.color {
-            t.color = color;
-        }
-        if req.model.is_some() {
-            t.model = req.model;
-        }
-        if req.effort.is_some() {
-            t.effort = req.effort;
-        }
-        if req.mode.is_some() {
-            t.mode = req.mode;
-        }
-        if let Some(ids) = req.project_ids {
-            t.project_ids = ids;
-        }
-        if let Some(all) = req.all_projects {
-            t.all_projects = all;
-        }
-        if let Some(paused) = req.paused {
-            t.paused = paused;
-        }
-        if let Some(on) = req.board_changes {
-            t.board_changes = on;
-        }
-        if let Some(on) = req.approves_sessions {
-            t.approves_sessions = on;
-        }
-        if let Some(on) = req.edits_team {
-            t.edits_team = on;
-        }
-        if req.chat_mode.is_some() {
-            t.chat_mode = req.chat_mode;
-        }
-        if let Some(dirs) = req.write_dirs {
-            t.write_dirs = dirs;
-        }
-        if let Some(names) = req.connectors {
-            t.connectors = connectors(names)?;
-        }
-        if let Some(boss) = req.reports_to {
-            t.reports_to = if boss.is_empty() { None } else { Some(boss) };
-            reports_without_a_circle(&saved.teammates, &t)?;
-        }
-        let routines = match (req.routines, req.routine, req.delete_routine) {
-            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => bail!("routines are changed one at a time or as a whole list, not both"),
-            (Some(all), None, None) => Some(all),
-            (None, None, None) => None,
-            (None, set, delete) => Some(crate::routines::edited(&t.routines, set, delete.as_deref())?),
-        };
-        if let Some(given) = routines {
-            let now = crate::paths::now_ms();
-            let mut made = saved.routines_made;
-            t.routines = crate::routines::clean(given, &t.routines, now, || {
-                made += 1;
-                format!("r{made}")
-            })?;
-            saved.routines_made = made;
-        }
-        if let Some(n) = req.max_sessions {
-            if n > MAX_SESSIONS_CAP {
-                bail!("{MAX_SESSIONS_CAP} sessions at once at most");
-            }
-            t.max_sessions = (n > 0).then_some(n);
-        }
-        let dollars = |usd: f64| -> Result<f64> {
-            if !usd.is_finite() || usd < 0.0 {
-                bail!("a limit is a number of dollars");
-            }
-            Ok(usd)
-        };
-        if let Some(usd) = req.spend_per_day {
-            t.spend_per_day = Some(dollars(usd)?).filter(|usd| *usd > 0.0);
-        }
+        let raise = req.raise_today;
+        let Saved { teammates, routines_made, .. } = &mut *saved;
+        let t = changed(teammates, teammates[at].clone(), req, routines_made)?;
         let today = today();
-        if let Some(usd) = req.raise_today {
+        if let Some(usd) = raise {
             if dollars(usd)? == 0.0 {
                 bail!("a limit is a number of dollars");
             }
@@ -557,7 +539,8 @@ impl Team {
         }
         saved.teammates[at] = t.clone();
         self.save(&saved)?;
-        Ok(with_spend(t, saved.spend.get(&req.id), &today))
+        let spend = saved.spend.get(&t.id).cloned();
+        Ok(with_spend(t, spend.as_ref(), &today))
     }
 
     /// The teammate's secret, made the first time it is asked for.
@@ -583,10 +566,11 @@ impl Team {
         !token.is_empty() && saved.tokens.get(id).is_some_and(|t| t == token)
     }
 
-    /// Records the teammate's chat, or that it has none any more.
+    /// Records the teammate's chat, or that it has none any more. A chat of
+    /// one that does not run here is refused.
     pub fn set_chat(&self, id: &str, chat: Option<u32>) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
-        let at = position(&saved.teammates, id)?;
+        let at = if chat.is_some() { runs_on_this_host(&saved, id)? } else { position(&saved.teammates, id)? };
         saved.teammates[at].chat = chat;
         let t = saved.teammates[at].clone();
         self.save(&saved)?;
@@ -599,19 +583,22 @@ impl Team {
     }
 
     /// Records teammate `teammate`'s chat for channel `channel`, in place
-    /// of the one it had.
+    /// of the one it had. Refused when the teammate does not run here.
     pub fn set_channel_chat(&self, teammate: &str, channel: &str, chat: u32) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
-        position(&saved.teammates, teammate)?;
+        runs_on_this_host(&saved, teammate)?;
         saved.channel_chats.retain(|c| !(c.teammate == teammate && c.channel == channel));
         saved.channel_chats.push(ChannelChat { teammate: teammate.to_string(), channel: channel.to_string(), chat });
         self.save(&saved)
     }
 
     /// Keeps `message` for teammate `teammate` in channel `channel` until it
-    /// may work again.
+    /// may work again. Refused when the teammate does not run here.
     pub fn wake_waits(&self, teammate: &str, channel: &str, message: &str) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
+        if saved.teammates.iter().any(|t| t.id == teammate) {
+            runs_on_this_host(&saved, teammate)?;
+        }
         let at = saved.waiting_wakes.iter().position(|w| w.teammate == teammate && w.channel == channel).unwrap_or_else(|| {
             saved.waiting_wakes.push(WaitingWakes { teammate: teammate.into(), channel: channel.into(), messages: vec![] });
             saved.waiting_wakes.len() - 1
@@ -777,6 +764,7 @@ impl Team {
     pub fn let_go(&self, id: &str) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
         let at = position(&saved.teammates, id)?;
+        let before = saved.clone();
         let t = saved.teammates.remove(at);
         saved.tokens.remove(id);
         // Those that reported to it report to the user.
@@ -787,7 +775,7 @@ impl Team {
         saved.spend.remove(id);
         saved.queue.retain(|w| w.teammate != id);
         saved.channel_chats.retain(|c| c.teammate != id);
-        self.save(&saved)?;
+        self.save_or(&mut saved, before)?;
         Ok(t)
     }
 
@@ -795,6 +783,7 @@ impl Team {
     /// them.
     pub fn keep_workspaces(&self, live: &[String]) -> Result<Vec<Teammate>> {
         let mut saved = self.saved.lock().unwrap();
+        let before = saved.clone();
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut saved.teammates)
             .into_iter()
             .partition(|t| live.contains(&t.workspace));
@@ -805,9 +794,244 @@ impl Team {
             saved.channel_chats.retain(|c| c.teammate != t.id);
         }
         if !gone.is_empty() {
-            self.save(&saved)?;
+            self.save_or(&mut saved, before)?;
         }
         Ok(gone)
+    }
+
+    /// The workspaces whose teammates are the account log's (X127).
+    pub fn synced(&self) -> std::collections::BTreeSet<String> {
+        self.saved.lock().unwrap().synced.clone()
+    }
+
+    /// Whether workspace `workspace`'s teammates are the account log's.
+    pub fn is_synced(&self, workspace: &str) -> bool {
+        self.saved.lock().unwrap().synced.contains(workspace)
+    }
+
+    /// Gives the routines of `workspaces`' teammates kept before Step 2,
+    /// with ids `r<n>` counted on this host alone, ids from `new_id` that
+    /// no other host makes (X127). When each last ran stays.
+    pub fn renumber_routines(&self, workspaces: &std::collections::BTreeSet<String>, mut new_id: impl FnMut() -> String) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let before = saved.clone();
+        let mut given = Vec::new();
+        let Saved { teammates, unsent, .. } = &mut *saved;
+        for t in teammates.iter_mut().chain(unsent.iter_mut().map(|(t, _)| t)).filter(|t| workspaces.contains(&t.workspace)) {
+            for r in t.routines.iter_mut().filter(|r| counted_here(&r.id)) {
+                let id = new_id();
+                given.push(((t.id.clone(), std::mem::replace(&mut r.id, id.clone())), id));
+            }
+        }
+        if !given.is_empty() {
+            self.save_or(&mut saved, before)?;
+            self.renumbered.lock().unwrap().extend(given);
+        }
+        Ok(())
+    }
+
+    /// Puts the id a routine has now where `req` names it by the one it had
+    /// before [`Self::renumber_routines`].
+    pub fn by_ids_now(&self, req: &mut TeamUpdate) {
+        let renumbered = self.renumbered.lock().unwrap();
+        let edited = req.routine.iter_mut().chain(req.routines.iter_mut().flatten()).map(|r| &mut r.id);
+        for id in edited.chain(&mut req.delete_routine) {
+            if let Some(now) = renumbered.get(&(req.id.clone(), id.clone())) {
+                id.clone_from(now);
+            }
+        }
+    }
+
+    /// Routine `r` of teammate `id`, as it was before
+    /// [`Self::renumber_routines`], with the id it has now.
+    pub fn with_id_now(&self, id: &str, mut r: moonlet_proto::types::Routine) -> moonlet_proto::types::Routine {
+        if let Some(now) = self.renumbered.lock().unwrap().get(&(id.to_string(), r.id.clone())) {
+            r.id.clone_from(now);
+        }
+        r
+    }
+
+    /// Teammate `id` as this host, its home, last took it from the log.
+    pub fn kept(&self, id: &str) -> Option<Kept> {
+        self.saved.lock().unwrap().kept.get(id).cloned()
+    }
+
+    /// The teammates that moved away with changes not on the log yet (X127).
+    pub fn unsent(&self) -> Vec<(Teammate, Kept)> {
+        self.saved.lock().unwrap().unsent.clone()
+    }
+
+    /// This host's own teammates the log holds, in `homes`, count as taken
+    /// from it as they are (X127): those of `synced`, just brought there by
+    /// `wrote`, and one that never was. Saved with the team's next save, so
+    /// before any later edit.
+    pub fn keep_own(&self, synced: &std::collections::BTreeSet<String>, homes: &Homes, wrote: &[Change]) {
+        let mut saved = self.saved.lock().unwrap();
+        let Saved { teammates, kept, synced: was, unsent, .. } = &mut *saved;
+        let on_log = |t: &Teammate| homes.get(&t.id).is_some_and(|h| *h != HomeAt::LetGo);
+        unsent.retain(|(t, _)| !synced.contains(&t.workspace) && on_log(t));
+        for t in teammates.iter().filter(|t| !was.contains(&t.workspace) && on_log(t)) {
+            if kept.contains_key(&t.id) && !synced.contains(&t.workspace) {
+                continue;
+            }
+            let k = kept.entry(t.id.clone()).or_insert_with(|| Kept { row: t.clone(), stamps: Stamps::new() });
+            k.row = t.clone();
+            for c in wrote {
+                let ChangeOp::Set { field, .. } = &c.op else { continue };
+                let field = if field == "resumed_at" { "paused_at" } else { field };
+                if c.id == t.id {
+                    k.stamps.insert(field.into(), c.stamp.clone());
+                } else if t.routines.iter().any(|r| r.id == c.id) {
+                    k.stamps.insert(format!("{}/{field}", c.id), c.stamp.clone());
+                }
+            }
+        }
+    }
+
+    /// Takes `from_log`, every teammate as the account log holds it, with its
+    /// `stamps`, and what it says of their `homes` (X127), for team sync on in
+    /// the workspaces of `synced`, `untaken` ones whose switch could not be
+    /// taken yet, and off or without a word in the others: this host (`me`)
+    /// lists those [`lists`] says, each with what stays on this host: its
+    /// write folders, its chat, and when each routine last ran. Where team
+    /// sync was off already it keeps its own as it has them, and takes what
+    /// was narrowed there. What each waits for, [`waits_for`] says. One that
+    /// leaves this host ([`Self::leaving`]) loses its channel chats, what
+    /// waited for it and its secret. Each at home here, or waiting for the
+    /// user's choice, is kept as it is then. Returns whether the team changed;
+    /// when it cannot be saved, it is as it was.
+    pub fn adopt(&self, synced: std::collections::BTreeSet<String>, untaken: &std::collections::BTreeSet<String>, from_log: Vec<Teammate>, mut stamps: std::collections::BTreeMap<String, Stamps>, homes: &Homes, me: &str) -> Result<bool> {
+        let mut saved = self.saved.lock().unwrap();
+        let before = saved.clone();
+        saved.unsaved = None;
+        let mut left = leaving(&saved, &synced, untaken, homes, me);
+        for id in &left {
+            saved.tokens.remove(id);
+            saved.channel_chats.retain(|c| &c.teammate != id);
+            saved.waiting_wakes.retain(|w| &w.teammate != id);
+        }
+        let old = saved.teammates.clone();
+        let was = std::mem::take(&mut saved.synced);
+        let listed = |t: &Teammate| lists(&before, &synced, untaken, homes, t, me);
+        let kept_here = |id: &String| matches!(homes.get(id), Some(HomeAt::Here(_) | HomeAt::Choose));
+        // One that waits or waited is the log's, unless changed here unsent.
+        let waits = |t: &Teammate| (homes.get(&t.id) == Some(&HomeAt::Choose) || matches!(t.home_wait, Some(HomeWait::Choose { .. }))) && before.kept.get(&t.id).is_some_and(|k| !crate::session::changed_here(t, &k.row));
+        let own = |t: &Teammate| !synced.contains(&t.workspace) && (!was.contains(&t.workspace) || !homes.contains_key(&t.id)) && !waits(t);
+        let mut rows: Vec<Teammate> = old.iter().filter(|t| own(t) && listed(t)).cloned().collect();
+        for t in &mut rows {
+            t.chat = t.chat.filter(|_| !left.contains(&t.id));
+            let Some(log) = from_log.iter().find(|l| l.id == t.id) else { continue };
+            if homes.get(&t.id) == Some(&HomeAt::Choose) {
+                (t.home, t.home_name, t.home_wait) = (None, log.home_name.clone(), log.home_wait.clone());
+            }
+            let (Some(stamps), Some(kept)) = (stamps.remove(&t.id), saved.kept.get_mut(&t.id)) else { continue };
+            if crate::session::take_narrowed(t, kept, log, &stamps)? {
+                tracing::info!("{} takes what was changed on the account while this Mac was away", t.name);
+                left.push(t.id.clone());
+            }
+        }
+        for mut t in from_log.into_iter().filter(|t| listed(t)) {
+            if rows.iter().any(|r| r.id == t.id) {
+                continue;
+            }
+            t.runs_here = homes.get(&t.id).is_some_and(|h| matches!(h, HomeAt::Here(_)));
+            if let Some(kept) = old.iter().find(|o| o.id == t.id) {
+                t.write_dirs = kept.write_dirs.clone();
+                t.chat = kept.chat.filter(|_| !left.contains(&t.id));
+                for r in &mut t.routines {
+                    r.last_ran = kept.routines.iter().find(|k| k.id == r.id).and_then(|k| k.last_ran);
+                }
+            }
+            if !synced.contains(&t.workspace) {
+                t.same_name = None;
+            }
+            rows.push(t);
+        }
+        for t in &mut rows {
+            match waits_for(&saved.confirmed, homes, t) {
+                Some((wait, number)) => {
+                    if wait == HomeWait::Confirm {
+                        // With no write folders: a grant starts empty.
+                        (t.home, t.home_epoch, t.write_dirs) = (Some(me.to_string()), number, Vec::new());
+                    }
+                    (t.home_wait, t.runs_here) = (Some(wait), false);
+                }
+                None if !synced.contains(&t.workspace) => own_again(t),
+                None => {}
+            }
+        }
+        // One that waits runs nowhere, also when that cannot be saved.
+        left.extend(rows.iter().filter(|t| t.home_wait.is_some()).map(|t| t.id.clone()));
+        rows.sort_by_key(|t| t.hired_at);
+        without_circles(&mut rows);
+        // One let go on any host leaves what it had here, as a let-go does.
+        for gone in old.iter().filter(|o| !rows.iter().any(|r| r.id == o.id)) {
+            saved.asks.retain(|a| a.from != gone.id && a.to != gone.id);
+            saved.spend.remove(&gone.id);
+            saved.queue.retain(|w| w.teammate != gone.id);
+            saved.confirmed.remove(&gone.id);
+            // What was changed here and is not on the log yet.
+            if own(gone) && homes.get(&gone.id) == Some(&HomeAt::Elsewhere) && let Some(k) = saved.kept.get(&gone.id).filter(|k| crate::session::changed_here(gone, &k.row)).cloned() {
+                saved.unsent.push((gone.clone(), k));
+            }
+        }
+        saved.kept.retain(|id, _| rows.iter().any(|r| &r.id == id && (kept_here(id) || !synced.contains(&r.workspace))));
+        saved.kept.extend(rows.iter().filter(|r| kept_here(&r.id)).filter_map(|r| Some((r.id.clone(), Kept { row: r.clone(), stamps: stamps.remove(&r.id)? }))));
+        saved.synced = synced;
+        let changed = rows != old;
+        saved.teammates = rows;
+        if changed || saved.synced != was || saved.kept != before.kept {
+            self.save_or(&mut saved, before).inspect_err(|_| saved.unsaved = Some(left))?;
+        }
+        Ok(changed)
+    }
+
+    /// Whether the last team from the log could not be saved.
+    pub fn is_unsaved(&self) -> bool {
+        self.saved.lock().unwrap().unsaved.is_some()
+    }
+
+    /// The team of a workspace could not be taken from the log: it is again
+    /// later ([`Self::is_unsaved`]), and until then `left` run here no more.
+    pub fn take_again(&self, left: Vec<String>) {
+        self.saved.lock().unwrap().unsaved.get_or_insert_default().extend(left);
+    }
+
+    /// Whether teammate `id` was to leave this host by a team that could
+    /// not be saved.
+    pub fn left_unsaved(&self, id: &str) -> bool {
+        left_unsaved(&self.saved.lock().unwrap(), id)
+    }
+
+    /// The ids of the teammates whose chats here end before this host takes
+    /// the team from the log ([`Self::adopt`]).
+    pub fn leaving(&self, synced: &std::collections::BTreeSet<String>, untaken: &std::collections::BTreeSet<String>, homes: &Homes, me: &str) -> Vec<String> {
+        leaving(&self.saved.lock().unwrap(), synced, untaken, homes, me)
+    }
+
+    /// Keeps on this Mac that the user confirmed teammate `id`'s home here
+    /// at number `epoch`, with the `access` its card showed (X127). The caller
+    /// checks that it is its home; refused as [`StaleHome`] when either is
+    /// another by now. When it cannot be saved, the teammate waits as before.
+    pub fn confirm_home(&self, id: &str, epoch: u64, access: &moonlet_proto::methods::HomeAccess) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let t = &saved.teammates[position(&saved.teammates, id)?];
+        if t.home_epoch != epoch || t.home_access() != *access {
+            return Err(StaleHome(t.name.clone()).into());
+        }
+        let before = saved.clone();
+        saved.confirmed.insert(id.to_string(), epoch);
+        let synced = saved.synced.clone();
+        // With team sync off no log lists it again.
+        if let Some(t) = saved.teammates.iter_mut().find(|t| t.id == id && !synced.contains(&t.workspace)) {
+            own_again(t);
+        }
+        self.save_or(&mut saved, before)
+    }
+
+    /// Saves `saved`; when that fails, it is `before` again.
+    fn save_or(&self, saved: &mut Saved, before: Saved) -> Result<()> {
+        self.save(saved).inspect_err(|_| *saved = before)
     }
 
     fn save(&self, saved: &Saved) -> Result<()> {
@@ -817,6 +1041,374 @@ impl Team {
         crate::paths::write_whole(&self.file, &serde_json::to_vec_pretty(saved)?, 0o600)?;
         Ok(())
     }
+}
+
+/// What the log says of a teammate's home (X127): on this host, with its
+/// number; on another; none yet, `true` when this host claims it; none until
+/// the user chooses one; or it was let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomeAt {
+    Here(u64),
+    Elsewhere,
+    Open(bool),
+    Choose,
+    LetGo,
+}
+/// [`HomeAt`] of each teammate the log says anything of, by id.
+pub type Homes = std::collections::BTreeMap<String, HomeAt>;
+
+/// Whether this host, `me`, lists teammate `t` (X127), one rule for team sync
+/// on, off and without a word: on, the log's team; else its own, those at
+/// home here, and those that wait for the user's choice of a home.
+fn lists(saved: &Saved, synced: &std::collections::BTreeSet<String>, untaken: &std::collections::BTreeSet<String>, homes: &Homes, t: &Teammate, me: &str) -> bool {
+    let (was, own) = (saved.synced.contains(&t.workspace), saved.teammates.iter().any(|o| o.id == t.id));
+    match homes.get(&t.id) {
+        // Its edits are not on the log yet.
+        _ if untaken.contains(&t.workspace) => own,
+        Some(HomeAt::LetGo) => false,
+        at if synced.contains(&t.workspace) => at.is_some(),
+        Some(HomeAt::Here(_) | HomeAt::Choose) => true,
+        Some(HomeAt::Elsewhere) => false,
+        Some(HomeAt::Open(claimed)) => own && (*claimed || !was),
+        // The log does not hold it any more, as when this host left.
+        None => own && (!was || t.home.as_deref() == Some(me)),
+    }
+}
+
+/// What teammate `t` waits for before it runs here (X127), whichever way this
+/// host came by it, with its home's number: the user's choice of a home, or
+/// the user's confirmation on this Mac, in `confirmed`, of a number above 1.
+fn waits_for(confirmed: &std::collections::BTreeMap<String, u64>, homes: &Homes, t: &Teammate) -> Option<(HomeWait, u64)> {
+    let number = match homes.get(&t.id) {
+        Some(HomeAt::Choose) => return t.home_wait.clone().map(|w| (w, 0)),
+        Some(HomeAt::Here(n)) => *n,
+        None if t.home_wait == Some(HomeWait::Confirm) => t.home_epoch,
+        _ => return None,
+    };
+    (number > 1 && confirmed.get(&t.id) != Some(&number)).then_some((HomeWait::Confirm, number))
+}
+
+/// Makes teammate `t` this host's own, as with team sync off (X127).
+fn own_again(t: &mut Teammate) {
+    (t.home, t.home_name, t.home_epoch, t.home_wait, t.runs_here) = (None, None, 0, None, true);
+}
+
+/// Where teammate `id` is in `saved`, unless it runs on another host, or
+/// waits for a word (X127): looked at in the same lock
+/// as what is written of it.
+fn runs_on_this_host(saved: &Saved, id: &str) -> Result<usize> {
+    let at = position(&saved.teammates, id)?;
+    let t = &saved.teammates[at];
+    if !t.runs_here || left_unsaved(saved, id) {
+        bail!("{} does not run on this host", t.name);
+    }
+    Ok(at)
+}
+
+/// [`Team::left_unsaved`], of the team as `saved`.
+fn left_unsaved(saved: &Saved, id: &str) -> bool {
+    saved.unsaved.as_ref().is_some_and(|left| left.iter().any(|l| l == id))
+}
+
+/// [`Team::leaving`], of the team as `saved`: those not listed, not at home
+/// here, or that wait, unless a chat here waits with its teammate for a home.
+fn leaving(saved: &Saved, synced: &std::collections::BTreeSet<String>, untaken: &std::collections::BTreeSet<String>, homes: &Homes, me: &str) -> Vec<String> {
+    let stays = |t: &Teammate| match homes.get(&t.id) {
+        Some(HomeAt::LetGo | HomeAt::Elsewhere) => false,
+        Some(HomeAt::Choose) => true,
+        Some(HomeAt::Open(_)) if synced.contains(&t.workspace) => false,
+        _ => waits_for(&saved.confirmed, homes, t).is_none() || matches!(t.home_wait, Some(HomeWait::Choose { .. } | HomeWait::Confirm)),
+    };
+    saved.teammates.iter().filter(|t| !(lists(saved, synced, untaken, homes, t, me) && stays(t))).map(|t| t.id.clone()).collect()
+}
+
+/// Whether routine id `id` is one counted on this host alone, `r<n>`, as
+/// routines were numbered before Step 2.
+fn counted_here(id: &str) -> bool {
+    id.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The rule of [`reports_without_a_circle`] on a team whose reports came
+/// from two hosts (X127): in hire order, a teammate whose managers lead
+/// back to it reports to the user, so a circle is broken at its oldest
+/// teammate on every host alike. So does one whose manager is not on its
+/// team.
+fn without_circles(rows: &mut [Teammate]) {
+    for i in 0..rows.len() {
+        let listed = |id: &String| rows.iter().any(|o| &o.id == id && o.workspace == rows[i].workspace);
+        if rows[i].reports_to.as_ref().is_some_and(|id| !listed(id)) {
+            rows[i].reports_to = None;
+        }
+        let mut at = rows[i].reports_to.clone();
+        for _ in 0..rows.len() {
+            let Some(id) = at else { break };
+            if id == rows[i].id {
+                rows[i].reports_to = None;
+                break;
+            }
+            at = rows.iter().find(|o| o.id == id).and_then(|o| o.reports_to.clone());
+        }
+    }
+}
+
+/// Teammate `t` as the account log holds it (X127), as this host lists it:
+/// its projects named by identity key become this host's projects with
+/// that key in `projects` (a key it has none for is dropped, and counted
+/// in `projects_elsewhere`), its home's
+/// name from `names`, and the teammate it shares its name with,
+/// `same_name`. What stays on each host is left empty.
+pub fn from_log(t: &crate::session::TeammateOnLog, projects: &std::collections::BTreeMap<String, Vec<String>>, names: &std::collections::BTreeMap<String, String>, same_name: Option<String>) -> Teammate {
+    let a = &t.access;
+    Teammate {
+        id: t.id.clone(),
+        workspace: t.workspace.clone(),
+        name: t.name.clone(),
+        role: t.role.clone(),
+        instructions: t.instructions.clone(),
+        color: t.color,
+        model: t.model.clone(),
+        effort: t.effort.clone(),
+        mode: a.mode.clone(),
+        project_ids: a.projects.iter().flat_map(|k| projects.get(k).cloned().unwrap_or_default()).collect(),
+        all_projects: a.all_projects,
+        paused: t.paused,
+        board_changes: a.board_changes,
+        approves_sessions: a.approves_sessions,
+        edits_team: a.edits_team,
+        chat_mode: a.chat_mode.clone(),
+        write_dirs: Vec::new(),
+        connectors: a.connectors.clone(),
+        reports_to: t.reports_to.clone(),
+        routines: t
+            .routines
+            .iter()
+            .map(|r| moonlet_proto::types::Routine { id: r.id.clone(), name: r.name.clone(), on: r.on, when: r.when.clone(), text: r.text.clone(), working_days: r.working_days, since: r.since, last_ran: None })
+            .collect(),
+        max_sessions: a.max_sessions,
+        spend_per_day: a.spend_per_day,
+        spent_today: 0.0,
+        limit_today: None,
+        at_limit: false,
+        skipped_today: Vec::new(),
+        queue: Vec::new(),
+        chat: None,
+        hired_at: t.hired_at,
+        home_name: t.home.as_ref().or(t.waits.as_ref().map(|(h, _)| h)).and_then(|h| names.get(h).cloned()),
+        home: t.home.clone(),
+        same_name,
+        runs_here: false,
+        home_epoch: t.home_epoch,
+        projects_elsewhere: a.projects.iter().filter(|k| !projects.contains_key(*k)).count() as u32,
+        memory_set_aside: false,
+        home_wait: match () {
+            _ if t.home.is_some() => None,
+            _ if t.waits.is_some() => t.waits.as_ref().map(|(_, wait)| wait.clone()),
+            _ if t.claims.len() > 1 => Some(moonlet_proto::types::HomeWait::Claims),
+            _ => Some(moonlet_proto::types::HomeWait::Central),
+        },
+    }
+}
+
+/// The teammate `req` hires as `id` at `now` among `teammates`, checked:
+/// a free name and a role.
+fn hired(teammates: &[Teammate], req: TeamHire, id: String, now: u64) -> Result<Teammate> {
+    let name = free_name(teammates, &req.workspace, &req.name, None)?;
+    let role = checked_role(&req.role)?;
+    Ok(Teammate {
+        id,
+        workspace: req.workspace,
+        name,
+        role: role.to_string(),
+        instructions: req.instructions.trim().to_string(),
+        color: req.color.unwrap_or(WorkspaceColor::Clay),
+        model: req.model,
+        effort: req.effort,
+        mode: req.mode,
+        all_projects: req.all_projects.unwrap_or(req.project_ids.is_empty()),
+        project_ids: req.project_ids,
+        paused: false,
+        board_changes: false,
+        approves_sessions: false,
+        edits_team: false,
+        chat_mode: None,
+        write_dirs: Vec::new(),
+        connectors: Vec::new(),
+        reports_to: None,
+        routines: Vec::new(),
+        max_sessions: Some(HIRED_MAX_SESSIONS),
+        spend_per_day: Some(HIRED_SPEND_PER_DAY),
+        spent_today: 0.0,
+        limit_today: None,
+        at_limit: false,
+        skipped_today: Vec::new(),
+        queue: Vec::new(),
+        chat: None,
+        hired_at: now,
+        home: None,
+        home_name: None,
+        same_name: None,
+        runs_here: true,
+        home_epoch: 0,
+        home_wait: None,
+        projects_elsewhere: 0,
+        memory_set_aside: false,
+    })
+}
+
+/// Teammate `t` of `teammates` with what `req` changes, checked; a new
+/// routine is numbered after `made_before`. Today's limit is not its.
+fn changed(teammates: &[Teammate], mut t: Teammate, req: TeamUpdate, made_before: &mut u64) -> Result<Teammate> {
+    if let Some(name) = &req.name {
+        t.name = free_name(teammates, &t.workspace, name, Some(&t.id))?;
+    }
+    if let Some(role) = &req.role {
+        t.role = checked_role(role)?.to_string();
+    }
+    if let Some(text) = &req.instructions {
+        t.instructions = text.trim().to_string();
+    }
+    if let Some(color) = req.color {
+        t.color = color;
+    }
+    if req.model.is_some() {
+        t.model = req.model;
+    }
+    if req.effort.is_some() {
+        t.effort = req.effort;
+    }
+    if req.mode.is_some() {
+        t.mode = req.mode;
+    }
+    if let Some(ids) = req.project_ids {
+        t.project_ids = ids;
+    }
+    if let Some(all) = req.all_projects {
+        t.all_projects = all;
+    }
+    if let Some(paused) = req.paused {
+        t.paused = paused;
+    }
+    if let Some(on) = req.board_changes {
+        t.board_changes = on;
+    }
+    if let Some(on) = req.approves_sessions {
+        t.approves_sessions = on;
+    }
+    if let Some(on) = req.edits_team {
+        t.edits_team = on;
+    }
+    if req.chat_mode.is_some() {
+        t.chat_mode = req.chat_mode;
+    }
+    if let Some(dirs) = req.write_dirs {
+        t.write_dirs = dirs;
+    }
+    if let Some(names) = req.connectors {
+        t.connectors = connectors(names)?;
+    }
+    if let Some(boss) = req.reports_to {
+        t.reports_to = if boss.is_empty() { None } else { Some(boss) };
+        reports_without_a_circle(teammates, &t)?;
+    }
+    let routines = match (req.routines, req.routine, req.delete_routine) {
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) => bail!("routines are changed one at a time or as a whole list, not both"),
+        (Some(all), None, None) => Some(all),
+        (None, None, None) => None,
+        (None, set, delete) => Some(crate::routines::edited(&t.routines, set, delete.as_deref())?),
+    };
+    if let Some(given) = routines {
+        let now = crate::paths::now_ms();
+        let mut made = *made_before;
+        t.routines = crate::routines::clean(given, &t.routines, now, || {
+            made += 1;
+            format!("r{made}")
+        })?;
+        *made_before = made;
+    }
+    if let Some(n) = req.max_sessions {
+        if n > MAX_SESSIONS_CAP {
+            bail!("{MAX_SESSIONS_CAP} sessions at once at most");
+        }
+        t.max_sessions = (n > 0).then_some(n);
+    }
+    if let Some(usd) = req.spend_per_day {
+        t.spend_per_day = Some(dollars(usd)?).filter(|usd| *usd > 0.0);
+    }
+    Ok(t)
+}
+
+/// What a teammate's running chat on this host does when the team read
+/// from the account log changes it (X127).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Follow {
+    /// Its chat ends here: it was let go, or this host is no longer its
+    /// home.
+    pub end: bool,
+    /// Its turn stops and the messages waiting behind it are dropped, as a
+    /// pause made here does.
+    pub pause: bool,
+    /// Its chat takes its new settings.
+    pub relaunch: Option<Relaunch>,
+}
+
+/// When a running chat takes new settings (X127).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relaunch {
+    /// Its agent starts again with them at its next message, as after a
+    /// change made here.
+    NextMessage,
+    /// Its agent ends now, so it does nothing more by the old ones, and
+    /// starts with them at its next message.
+    Now,
+}
+
+/// What the running chat on host `me` of teammate `was` does when the team
+/// read from the log makes it `now` (X127), none when it was let go:
+/// - let go, or its home no longer `me`: its chat ends;
+/// - newly paused: its turn stops and its waiting messages go;
+/// - what it may reach narrowed (a lower `chat_mode`, a connector, team
+///   edits or a project taken, or its sessions' `mode` changed): its agent
+///   ends now and starts again by the new settings, so nothing more runs
+///   by the old ones;
+/// - widened: its agent starts again by them at its next message.
+///
+/// Its name, role, instructions, model and effort are taken by its next
+/// chat; its limits are read at each use.
+pub fn follow(was: &Teammate, now: Option<&Teammate>, me: &str) -> Follow {
+    let Some(now) = now.filter(|n| n.home.as_deref() == Some(me) && n.runs_here) else {
+        return Follow { end: true, ..Default::default() };
+    };
+    let rank = |m: &Option<String>| CHAT_MODES.iter().position(|c| Some(*c) == m.as_deref()).unwrap_or(0);
+    let lost = |was: &[String], now: &[String]| was.iter().any(|w| !now.contains(w));
+    let narrowed = rank(&now.chat_mode) < rank(&was.chat_mode)
+        || lost(&was.connectors, &now.connectors)
+        || (was.edits_team && !now.edits_team)
+        || (was.all_projects && !now.all_projects)
+        || (!now.all_projects && lost(&was.project_ids, &now.project_ids))
+        || was.mode != now.mode;
+    let changed = now.chat_mode != was.chat_mode || now.connectors != was.connectors || now.edits_team != was.edits_team || now.all_projects != was.all_projects || now.project_ids != was.project_ids;
+    Follow {
+        end: false,
+        pause: now.paused && !was.paused,
+        relaunch: match () {
+            _ if narrowed => Some(Relaunch::Now),
+            _ if changed => Some(Relaunch::NextMessage),
+            _ => None,
+        },
+    }
+}
+
+/// This host's projects by identity key, `<origin>|<root>` (X127): the
+/// name a teammate's project has on every host. A project without a root
+/// commit has none, and is this host's alone.
+pub fn project_keys(projects: &[moonlet_proto::types::Project]) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for p in projects {
+        if let Some(key) = crate::account::identity_key(&p.identity) {
+            out.entry(key).or_default().push(p.id.clone());
+        }
+    }
+    out
 }
 
 /// Refuses `t` reporting to itself, to one of another workspace or of no
@@ -937,6 +1529,32 @@ fn position(teammates: &[Teammate], id: &str) -> Result<usize> {
     }
 }
 
+/// `name` trimmed, as a teammate's name: not empty.
+pub(crate) fn checked_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("the name is empty");
+    }
+    Ok(name)
+}
+
+/// `role` trimmed, as a teammate's role: not empty.
+pub(crate) fn checked_role(role: &str) -> Result<&str> {
+    let role = role.trim();
+    if role.is_empty() {
+        bail!("the role is empty");
+    }
+    Ok(role)
+}
+
+/// `usd` as a daily spend limit: a number of dollars, none below zero.
+pub(crate) fn dollars(usd: f64) -> Result<f64> {
+    if !usd.is_finite() || usd < 0.0 {
+        bail!("a limit is a number of dollars");
+    }
+    Ok(usd)
+}
+
 /// `name` trimmed, when no other teammate of the workspace has it.
 fn free_name(
     teammates: &[Teammate],
@@ -944,10 +1562,7 @@ fn free_name(
     name: &str,
     own: Option<&str>,
 ) -> Result<String> {
-    let name = name.trim();
-    if name.is_empty() {
-        bail!("the name is empty");
-    }
+    let name = checked_name(name)?;
     let taken = teammates.iter().any(|t| {
         t.workspace == workspace
             && Some(t.id.as_str()) != own
@@ -1353,14 +1968,17 @@ pub struct SettingsAsks {
 }
 
 impl SettingsAsks {
-    /// A new ask in workspace `workspace`, by `by`, for `change`.
-    pub fn ask(&self, workspace: &str, by: &str, change: ProfileChange, lines: Vec<String>, title: &str, now: u64) -> moonlet_proto::types::SettingsAsk {
+    /// A new ask in workspace `workspace`, by `by`, for `change`, of a
+    /// teammate whose home is the host called `home_name` when that is
+    /// another Mac (X127).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ask(&self, workspace: &str, by: &str, change: ProfileChange, lines: Vec<String>, title: &str, home_name: Option<String>, now: u64) -> moonlet_proto::types::SettingsAsk {
         let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let teammate = match &change {
             ProfileChange::Update(u) | ProfileChange::OfRoutine(u, _) => u.id.clone(),
             ProfileChange::Hire(_) => String::new(),
         };
-        let ask = moonlet_proto::types::SettingsAsk { id: format!("s{n}"), teammate, workspace: workspace.to_string(), title: title.to_string(), by: by.to_string(), lines, at: now };
+        let ask = moonlet_proto::types::SettingsAsk { id: format!("s{n}"), teammate, workspace: workspace.to_string(), title: title.to_string(), by: by.to_string(), lines, at: now, home_name };
         self.waiting.lock().unwrap().push((ask.clone(), change));
         ask
     }
@@ -1396,7 +2014,7 @@ pub const CHAT_MODES: [&str; 3] = ["manual", "acceptEdits", "auto"];
 
 /// The connectors a teammate was given, as they are kept: trimmed, each
 /// once. A name is the MCP server's, as the chat lists it.
-fn connectors(names: Vec<String>) -> Result<Vec<String>> {
+pub(crate) fn connectors(names: Vec<String>) -> Result<Vec<String>> {
     let mut kept: Vec<String> = Vec::new();
     for name in names {
         let name = name.trim().to_string();
@@ -1427,6 +2045,15 @@ fn connector_rule(name: &str) -> String {
 
 /// Claude loads `CLAUDE.md` from its added folders when this is set (X142).
 pub const ADDED_DIRS_CLAUDE_MD: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
+
+/// Whether `id` may be a teammate's or a routine's id: `[a-z0-9][a-z0-9-]{0,63}`
+/// (X127). A teammate's id names its folder `team/<id>/` on every host,
+/// and ids come from every member of the account, so one that could name
+/// another folder (`..`, `.shared`, one with a `/`) is never taken.
+pub fn is_team_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (1..=64).contains(&b.len()) && b[0] != b'-' && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
 
 /// The files Claude reads its settings, memory and MCP servers from.
 pub(crate) const AGENT_FILES: [&str; 4] = [".claude/**", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json"];
@@ -1965,10 +2592,10 @@ mod tests {
     #[test]
     fn a_profile_change_is_answered_once() {
         let asks = SettingsAsks::default();
-        let a = asks.ask("w1", "Billing export", ProfileChange::Update(TeamUpdate { id: "t1".into(), board_changes: Some(true), ..Default::default() }), vec!["Board changes: off → on".into()], "Billing export asks to change Mira's profile", 5);
+        let a = asks.ask("w1", "Billing export", ProfileChange::Update(TeamUpdate { id: "t1".into(), board_changes: Some(true), ..Default::default() }), vec!["Board changes: off → on".into()], "Billing export asks to change Mira's profile", None, 5);
         assert_eq!((a.id.as_str(), a.teammate.as_str(), a.by.as_str(), a.at), ("s1", "t1", "Billing export", 5));
-        let b = asks.ask("w1", "Mira", ProfileChange::Update(TeamUpdate { id: "t2".into(), ..Default::default() }), vec![], "Mira asks to change Quinn's profile", 6);
-        let hire = asks.ask("w1", "Mira", ProfileChange::Hire(TeamHire { workspace: "w1".into(), name: "Rhea".into(), role: "QA".into(), ..Default::default() }), vec![], "Mira asks to hire Rhea", 7);
+        let b = asks.ask("w1", "Mira", ProfileChange::Update(TeamUpdate { id: "t2".into(), ..Default::default() }), vec![], "Mira asks to change Quinn's profile", None, 6);
+        let hire = asks.ask("w1", "Mira", ProfileChange::Hire(TeamHire { workspace: "w1".into(), name: "Rhea".into(), role: "QA".into(), ..Default::default() }), vec![], "Mira asks to hire Rhea", None, 7);
         assert_eq!(hire.teammate, "");
         assert_eq!(asks.list(), [a.clone(), b.clone(), hire.clone()]);
         assert!(matches!(asks.take("s1"), Some((ask, ProfileChange::Update(u))) if ask == a && u.board_changes == Some(true)));
@@ -2422,6 +3049,26 @@ mod tests {
         assert_eq!((t.name.as_str(), t.chat), ("Mira", Some(7)));
     }
 
+    /// X127, ADR 0017: a synced teammate whose home is another host gets no
+    /// chat here, and nothing waits for it.
+    #[test]
+    fn a_teammate_whose_home_is_another_host_gets_no_chat_here() {
+        let (_dir, team) = team();
+        let mira = team.hire(mira(), "t1".into(), 1).unwrap();
+        let synced = || std::collections::BTreeSet::from([mira.workspace.clone()]);
+        let at = |home: &str| vec![Teammate { home: Some(home.into()), home_epoch: 1, ..mira.clone() }];
+        let homes = |at: HomeAt| Homes::from([("t1".to_string(), at)]);
+        team.adopt(synced(), &Default::default(), at("air"), Default::default(), &homes(HomeAt::Elsewhere), "book").unwrap();
+        assert_eq!(refusal(team.set_chat("t1", Some(7))), "Mira does not run on this host");
+        assert_eq!(refusal(team.set_channel_chat("t1", "c1", 8)), "Mira does not run on this host");
+        assert_eq!(refusal(team.wake_waits("t1", "c1", "hi")), "Mira does not run on this host");
+        assert_eq!((team.get("t1").unwrap().chat, team.channel_chats()), (None, vec![]));
+        team.adopt(synced(), &Default::default(), at("book"), Default::default(), &homes(HomeAt::Here(1)), "book").unwrap();
+        team.set_chat("t1", Some(7)).unwrap();
+        team.set_channel_chat("t1", "c1", 8).unwrap();
+        assert_eq!((team.get("t1").unwrap().chat, team.channel_chats().len()), (Some(7), 1));
+    }
+
     #[test]
     fn a_workspace_that_is_gone_takes_its_teammates() {
         let (_dir, team) = team();
@@ -2816,5 +3463,55 @@ mod tests {
             refusal(may_ask_task(&team.update(paused).unwrap(), "comments")),
             "Mira is paused"
         );
+    }
+
+    /// X127: what a teammate's running chat on its home does when the team
+    /// read from the log changes it: each field, one at a time, from a
+    /// teammate in `acceptEdits` with two connectors, two projects, team
+    /// edits and sessions in `auto`.
+    #[test]
+    fn a_running_chat_follows_each_kind_of_change_to_its_teammate() {
+        let (_dir, team) = team();
+        let mut was = team.hire(TeamHire { project_ids: vec!["p1".into(), "p2".into()], mode: Some("auto".into()), ..mira() }, "t1".into(), 1_000).unwrap();
+        (was.chat_mode, was.connectors, was.edits_team, was.home) = (Some("acceptEdits".into()), vec!["linear".into(), "github".into()], true, Some("book".into()));
+        let changed = |f: &dyn Fn(&mut Teammate)| {
+            let mut now = was.clone();
+            f(&mut now);
+            follow(&was, Some(&now), "book")
+        };
+        let (none, next, at_once) = (Follow::default(), Follow { relaunch: Some(Relaunch::NextMessage), ..Default::default() }, Follow { relaunch: Some(Relaunch::Now), ..Default::default() });
+
+        assert_eq!(follow(&was, None, "book"), Follow { end: true, ..Default::default() }, "let go");
+        assert_eq!(changed(&|t| t.home = Some("air".into())), Follow { end: true, ..Default::default() }, "its home moved");
+        assert_eq!(changed(&|t| t.home = None), Follow { end: true, ..Default::default() }, "it has no home");
+        assert_eq!(changed(&|t| t.paused = true), Follow { pause: true, ..Default::default() }, "paused");
+        assert_eq!(changed(&|t| (t.paused, t.connectors) = (true, vec![])), Follow { pause: true, relaunch: Some(Relaunch::Now), ..Default::default() }, "paused, and a connector taken");
+
+        // Narrowed: before it does anything more.
+        assert_eq!(changed(&|t| t.chat_mode = Some("manual".into())), at_once, "chat_mode down");
+        assert_eq!(changed(&|t| t.chat_mode = None), at_once, "chat_mode back to manual");
+        assert_eq!(changed(&|t| t.connectors = vec!["linear".into()]), at_once, "a connector taken");
+        assert_eq!(changed(&|t| t.edits_team = false), at_once, "team edits taken");
+        assert_eq!(changed(&|t| t.project_ids = vec!["p1".into()]), at_once, "a project taken");
+        assert_eq!(changed(&|t| t.mode = Some("plan".into())), at_once, "its sessions' mode changed");
+        // Widened: at its next message.
+        assert_eq!(changed(&|t| t.chat_mode = Some("auto".into())), next, "chat_mode up");
+        assert_eq!(changed(&|t| t.connectors.push("slack".into())), next, "a connector given");
+        assert_eq!(changed(&|t| t.project_ids.push("p3".into())), next, "a project given");
+        assert_eq!(changed(&|t| t.all_projects = true), next, "every project given");
+        // What the next start takes.
+        for (what, f) in [
+            ("name", &(|t: &mut Teammate| t.name = "Noa".into()) as &dyn Fn(&mut Teammate)),
+            ("role", &|t: &mut Teammate| t.role = "Lead".into()),
+            ("instructions", &|t: &mut Teammate| t.instructions = "Review every PR.".into()),
+            ("model", &|t: &mut Teammate| t.model = Some("opus".into())),
+            ("effort", &|t: &mut Teammate| t.effort = Some("high".into())),
+            ("a limit", &|t: &mut Teammate| t.spend_per_day = Some(5.0)),
+        ] {
+            assert_eq!(changed(f), none, "{what}");
+        }
+        let mut every = was.clone();
+        every.all_projects = true;
+        assert_eq!(follow(&every, Some(&Teammate { all_projects: false, ..every.clone() }), "book"), at_once, "every project taken");
     }
 }

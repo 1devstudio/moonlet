@@ -1117,6 +1117,14 @@ async fn a_phone_runs_the_team_but_does_not_widen_a_teammates_chat() {
     assert!(kept("write_dirs").as_array().map_or(true, |a| a.is_empty()), "{listed}");
     assert!(kept("connectors").as_array().map_or(true, |a| a.is_empty()), "{listed}");
 
+    // X127: the phone adds and deletes one routine by its id, as the Mac's app does.
+    let standup = json!({ "id": "", "name": "Stand-up", "on": true, "when": { "kind": "schedule", "at": "9:00" }, "text": "Post the board.", "working_days": false });
+    let Message::Response { result: Some(with), .. } = call_with(&mut phone, 12, "team.update", json!({ "id": id, "routine": standup })).await else { panic!("a phone added no routine") };
+    assert_eq!(with["routines"].as_array().unwrap().iter().map(|r| r["name"].clone()).collect::<Vec<_>>(), [json!("Stand-up")]);
+    let routine = with["routines"][0]["id"].clone();
+    let Message::Response { result: Some(without), .. } = call_with(&mut phone, 13, "team.update", json!({ "id": id, "delete_routine": routine })).await else { panic!("a phone deleted no routine") };
+    assert_eq!(without["routines"].as_array().map_or(0, Vec::len), 0);
+
     let Message::Response { result: Some(memory), .. } = call_with(&mut phone, 3, "team.memory", json!({ "id": id })).await else { panic!("a phone read no memory") };
     assert_eq!(memory["files"][0], json!({ "path": "MEMORY.md", "chars": 0, "limit": 2500 }));
     // A change made on the Mac reaches the phone.

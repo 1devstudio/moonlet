@@ -2,8 +2,9 @@
 // `~/.moonlet/git.toml`. Pure helpers for the page and the dialogs that
 // follow them.
 
-import type { GitSettings, HostInfo, PullRequest, UnpushedWork } from "./protocol";
+import type { AccountInfo, GitSettings, HostInfo, PullRequest, UnpushedWork, WorkerSettingsEntry } from "./protocol";
 import { tildePath } from "./profiles";
+import { withoutBidi } from "./teamWiki";
 
 export const DEFAULT_GIT_SETTINGS: GitSettings = {
   branch_prefix: "moonlet/",
@@ -32,6 +33,38 @@ export function gitHosts(hosts: Record<string, HostInfo>): { id: string; label: 
   const remote = Object.values(hosts).filter((h) => h.remote && h.status === "connected");
   return [{ id: "local", label: "This Mac" }, ...remote.map((h) => ({ id: h.id, label: h.label || h.id }))];
 }
+
+/** Whether a host's account has other Macs (X68): it has a central host, or
+ *  is one with members. `members` is its `worker.settings`, itself first;
+ *  null until read. Every host is in an account, also one alone. */
+export const hasOtherMacs = (account: Pick<AccountInfo, "account" | "central"> | undefined, members: WorkerSettingsEntry[] | null) => !!account && (account.central !== null || (members?.length ?? 0) > 1);
+
+/** The page's heading (X55): with other Macs in the account, a change to the
+ *  branch prefix or the archive settings counts on all of them. */
+export const gitHeading = (otherMacs: boolean) =>
+  otherMacs
+    ? "Branches, worktrees and archiving. A change to the branch prefix or the archive settings counts on all your Macs. The rest each Mac keeps its own, so sessions an agent opens follow them too."
+    : "Branches, worktrees and archiving. Each host keeps its own, so sessions an agent opens follow them too.";
+
+/** What the page shows of `g` on a member (X127): an archive field asked of
+ *  the central host shows the value asked, and waits until the central
+ *  host takes it over. `central` is its name, null when not known. */
+export function gitShown(g: GitSettings, central: string | null): { values: GitSettings; waiting: (field: keyof GitSettings) => string | null } {
+  const asked = g.asked ?? {};
+  return {
+    values: { ...g, ...(asked as Partial<GitSettings>) },
+    waiting: (field) => (field in asked ? `Waiting for ${(central && withoutBidi(central).trim()) || "the central host"} to take this change.` : null),
+  };
+}
+
+/** Where to change the branch prefix and the archive settings of `h`, when
+ *  its daemon refuses them from this app (X55): another Mac over the
+ *  tailnet. Null for this Mac and an SSH host, which take them. */
+export const setThereText = (h: HostInfo | undefined) => (h?.kind === "tailnet" ? `Change these in moonlet on ${withoutBidi(h.label).trim() || h.id}.` : null);
+
+/** The line above the archive settings of `host` (X55): where to change them
+ *  (`setThere`), or on this Mac that a change counts on its other Macs. */
+export const archiveHint = (host: string, setThere: string | null, otherMacs: boolean) => setThere ?? (host === "local" && otherMacs ? "A change here counts on all your Macs." : null);
 
 export const tooOldText = (host: string) => `${host}'s moonletd is too old for Git settings. Reinstall the helper from Hosts.`;
 

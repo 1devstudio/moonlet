@@ -31,6 +31,7 @@ const wikiRow = '//nav//button[@data-team-wiki]';
 const row = (page: string) => `${list}//button[@data-page="${page}"]`;
 
 const syncRow = '//*[@data-setting="ws-wiki-sync"]';
+const teamSyncRow = '//*[@data-setting="ws-team-sync"]';
 const syncSwitch = `${syncRow}//button[@role="switch"]`;
 const wikiMenu = `${header}//button[@title="More for the wiki"]`;
 
@@ -98,6 +99,10 @@ describe("team wiki between hosts", () => {
 
     await expect($(syncRow)).toHaveText(expect.stringContaining("Off. Each host keeps its own wiki."));
     await expect($(syncSwitch)).toHaveAttribute("aria-checked", "false");
+    // The team's own switch under it cannot be used yet (X127).
+    await expect($(teamSyncRow)).toHaveText(expect.stringContaining("Not available yet."));
+    await expect($(`${teamSyncRow}//button[@role="switch"]`)).toBeDisabled();
+    await expect($(`${teamSyncRow}//button[@role="switch"]`)).toHaveAttribute("aria-checked", "false");
     await $(syncSwitch).click();
     const ask = dialog("Sync the wiki of Personal?");
     await expect($(`${ask}//button[normalize-space()="Cancel"]`)).toBeFocused();

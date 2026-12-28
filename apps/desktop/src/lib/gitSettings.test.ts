@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchPreview, defaultStartLabel, fetchLabel, fetchOptions, gitHosts, gitSettingsOf, prefixError, tooOldText, unpushedParams, worktreesFolder, worktreesText } from "./gitSettings";
+import { archiveHint, branchPreview, defaultStartLabel, fetchLabel, fetchOptions, gitHeading, gitHosts, gitSettingsOf, gitShown, hasOtherMacs, prefixError, setThereText, tooOldText, unpushedParams, worktreesFolder, worktreesText } from "./gitSettings";
 import type { HostInfo } from "./protocol";
 
 const host = (id: string, label: string, remote: boolean, status: HostInfo["status"] = "connected"): HostInfo => ({
@@ -108,5 +108,53 @@ describe("unpushedParams", () => {
     const pr = { number: 328, url: "https://github.com/1devstudio/moonlet/pull/328", state: "merged", title: "feat: check for updates", checks: [], review_decision: null, head_oid: "cd463af7f84581530cb97eafa5ccbc70c9be2646" };
     expect(unpushedParams(ws, pr)).toEqual({ path: "/Users/ana/.moonlet/worktrees/shop/search", branch: "moonlet/search", merged_head: "cd463af7f84581530cb97eafa5ccbc70c9be2646" });
     expect(unpushedParams(ws, { ...pr, state: "open" })).toEqual({ path: "/Users/ana/.moonlet/worktrees/shop/search", branch: "moonlet/search" });
+  });
+});
+
+describe("the account's Git settings (X55, X127)", () => {
+  it("says that a change to the account's fields counts on all Macs, where there are others", () => {
+    expect(gitHeading(true)).toBe("Branches, worktrees and archiving. A change to the branch prefix or the archive settings counts on all your Macs. The rest each Mac keeps its own, so sessions an agent opens follow them too.");
+    expect(gitHeading(false)).toBe("Branches, worktrees and archiving. Each host keeps its own, so sessions an agent opens follow them too.");
+  });
+
+  it("knows other Macs by a central host, or on the central host by its members", () => {
+    const row = (worker: string, name: string) => ({ worker, name, heavy: false, slots: 4 });
+    const alone = [row("w-mini", "studio-mini")];
+    const two = [...alone, row("w-book", "Alex's MacBook Pro")];
+    expect(hasOtherMacs({ account: "w-mini", central: "studio-mini" }, null)).toBe(true);
+    expect(hasOtherMacs({ account: "w-mini", central: null }, two)).toBe(true);
+    // Its own account, with no other Mac in it.
+    expect(hasOtherMacs({ account: "w-mini", central: null }, alone)).toBe(false);
+    // Not read yet, or a daemon from before accounts.
+    expect(hasOtherMacs({ account: "w-mini", central: null }, null)).toBe(false);
+    expect(hasOtherMacs(undefined, two)).toBe(false);
+  });
+
+  it("says above the archive settings what a change does, or where to make it", () => {
+    expect(archiveHint("local", null, true)).toBe("A change here counts on all your Macs.");
+    expect(archiveHint("local", null, false)).toBeNull();
+    expect(archiveHint("studio", "Change these in moonlet on Studio Mini.", true)).toBe("Change these in moonlet on Studio Mini.");
+    expect(archiveHint("build-box", null, true)).toBeNull();
+  });
+
+  it("shows an archive field asked of the central host as asked, waiting until it is taken over", () => {
+    const g = { ...gitSettingsOf({}, "local"), asked: { delete_remote_branch: true, archive_branch: "always" } };
+    const shown = gitShown(g, "studio-mini");
+    expect([shown.values.delete_remote_branch, shown.values.archive_branch, shown.values.warn_unpushed]).toEqual([true, "always", true]);
+    expect(shown.waiting("delete_remote_branch")).toBe("Waiting for studio-mini to take this change.");
+    expect(shown.waiting("warn_unpushed")).toBeNull();
+    expect(gitShown(g, null).waiting("archive_branch")).toBe("Waiting for the central host to take this change.");
+    expect(gitShown(gitSettingsOf({}, "local"), "studio-mini").waiting("archive_branch")).toBeNull();
+  });
+
+  it("names the Mac to change the account's fields on, for another Mac reached over the tailnet", () => {
+    const host = (kind: HostInfo["kind"], label: string) => ({ id: "studio", label, remote: kind !== "local", kind, status: "connected" }) as HostInfo;
+    expect(setThereText(host("tailnet", "Studio Mini"))).toBe("Change these in moonlet on Studio Mini.");
+    expect(setThereText(host("tailnet", " Studio\u202e "))).toBe("Change these in moonlet on Studio.");
+    expect(setThereText(host("tailnet", " "))).toBe("Change these in moonlet on studio.");
+    // Its daemon takes them from this Mac's app: its own, and one over SSH.
+    expect(setThereText(host("local", "This Mac"))).toBeNull();
+    expect(setThereText(host("ssh", "build-box"))).toBeNull();
+    expect(setThereText(undefined)).toBeNull();
   });
 });

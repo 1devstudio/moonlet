@@ -113,20 +113,21 @@ export function radioProps(index: number, checked: number, count: number, pick: 
   };
 }
 
-export function Segmented<T extends string>({ value, options, onChange, labelledBy, label }: { value: T; options: readonly { id: T; label: string }[]; onChange: (v: T) => void; labelledBy?: string; /** Its name, where nothing on the page says it. */ label?: string }) {
+export function Segmented<T extends string>({ value, options, onChange, labelledBy, label, disabled }: { value: T; options: readonly { id: T; label: string }[]; onChange: (v: T) => void; labelledBy?: string; /** Its name, where nothing on the page says it. */ label?: string; disabled?: boolean }) {
   return (
     <div role="radiogroup" aria-labelledby={labelledBy} aria-label={label} className="flex shrink-0 gap-0.5 rounded-[7px] border border-border bg-panel-2 p-0.5">
       {options.map((o, i) => (
         <button
           key={o.id}
           type="button"
+          disabled={disabled}
           {...radioProps(
             i,
             options.findIndex((x) => x.id === value),
             options.length,
             (k) => onChange(options[k].id),
           )}
-          className={cx("h-6 rounded-[5px] px-2.5 ui-text-12.5", o.id === value ? "bg-raised text-fg shadow-[0_0_0_1px_var(--color-border-strong)]" : "text-muted hover:text-fg")}
+          className={cx("h-6 rounded-[5px] px-2.5 ui-text-12.5 disabled:pointer-events-none disabled:opacity-40", o.id === value ? "bg-raised text-fg shadow-[0_0_0_1px_var(--color-border-strong)]" : "text-muted hover:text-fg")}
         >
           {o.label}
         </button>

@@ -253,21 +253,19 @@ mod tests {
     #[test]
     fn ask_each_time_and_a_kept_folder_keep_the_branch() {
         use moonlet_proto::types::{BranchOnArchive, WorktreeOnArchive};
-        let ask = GitSettings {
-            archive_branch: BranchOnArchive::Ask,
-            delete_remote_branch: true,
-            ..on()
-        };
-        assert_eq!(
-            step(&ask, &session(), Some(&pr("merged")), None),
-            Step::Archive(Plan {
-                pr: 12,
-                merged: true,
-                remove_worktree: true,
-                delete_branch: false,
-                delete_remote: false
-            })
-        );
+        for branch in [BranchOnArchive::Ask, BranchOnArchive::Keep] {
+            let kept = GitSettings { archive_branch: branch, delete_remote_branch: true, ..on() };
+            assert_eq!(
+                step(&kept, &session(), Some(&pr("merged")), None),
+                Step::Archive(Plan {
+                    pr: 12,
+                    merged: true,
+                    remove_worktree: true,
+                    delete_branch: false,
+                    delete_remote: false
+                })
+            );
+        }
         let keep = GitSettings {
             archive_worktree: WorktreeOnArchive::Keep,
             archive_branch: BranchOnArchive::Always,
