@@ -10748,40 +10748,121 @@ done
     /// let go start no chat that outlives it.
     #[tokio::test]
     async fn no_chat_of_a_teammate_starts_while_it_is_let_go() {
-        let (repo, _home, mgr, _chats) = structured().await;
-        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
-        let (m, id, channel) = (mgr.clone(), bob.id.clone(), c.id.clone());
-        let came = comes_during(&bob.workspace, LocalWrite::LetGo, move || {
-            let _ = m.teammate_chat(&id, Path::new("/opt/moonlet"));
-            post(&m, &channel, "@Bob build it");
-        });
-        mgr.let_go_teammate(&bob.id).unwrap();
-        came.lock().unwrap().take().unwrap().join().unwrap();
-        assert_eq!(chat_titles(&mgr), Vec::<String>::new());
+        // Its page, a post that names it, and one that names nobody.
+        for comes in [None, Some("@Bob build it"), Some("Build it")] {
+            let (repo, _home, mgr, _chats) = structured().await;
+            let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+            let (m, id, channel) = (mgr.clone(), bob.id.clone(), c.id.clone());
+            let came = comes_during(&bob.workspace, LocalWrite::LetGo, move || match comes {
+                None => drop(m.teammate_chat(&id, Path::new("/opt/moonlet"))),
+                Some(text) => post(&m, &channel, text),
+            });
+            mgr.let_go_teammate(&bob.id).unwrap();
+            came.lock().unwrap().take().unwrap().join().unwrap();
+            assert_eq!(chat_titles(&mgr), Vec::<String>::new(), "{comes:?}");
+        }
     }
 
     /// X145, ADR 0017: a wake under way as its teammate leaves the channel,
     /// or as the channel is closed, starts no chat.
     #[tokio::test]
     async fn a_wake_that_comes_after_its_teammate_or_channel_is_gone_starts_no_chat() {
-        let (repo, _home, mgr, _chats) = structured().await;
-        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
-        let (m, id) = (mgr.clone(), c.id.clone());
-        let left = comes_during(&bob.workspace, LocalWrite::Wake, move || {
-            m.channel_update(methods::ChannelUpdate { id, name: None, goal: None, teammates: Some(vec![]) }).unwrap();
-        });
-        post(&mgr, &c.id, "@Bob build it");
-        left.lock().unwrap().take().unwrap().join().unwrap();
-        assert_eq!(chat_titles(&mgr), Vec::<String>::new());
+        // By name, and as the only teammate.
+        for text in ["@Bob build it", "Build it"] {
+            let (repo, _home, mgr, _chats) = structured().await;
+            let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+            let (m, id) = (mgr.clone(), c.id.clone());
+            let left = comes_during(&bob.workspace, LocalWrite::Wake, move || {
+                m.channel_update(methods::ChannelUpdate { id, name: None, goal: None, teammates: Some(vec![]) }).unwrap();
+            });
+            post(&mgr, &c.id, text);
+            left.lock().unwrap().take().unwrap().join().unwrap();
+            assert_eq!(chat_titles(&mgr), Vec::<String>::new());
 
-        mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone()]) }).unwrap();
-        let (m, id) = (mgr.clone(), c.id.clone());
-        let closed = comes_during(&bob.workspace, LocalWrite::Wake, move || {
-            m.channel_close(methods::ChannelClose { id, summary: "Done.".into() }).unwrap();
-        });
+            mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone()]) }).unwrap();
+            let (m, id) = (mgr.clone(), c.id.clone());
+            let closed = comes_during(&bob.workspace, LocalWrite::Wake, move || {
+                m.channel_close(methods::ChannelClose { id, summary: "Done.".into() }).unwrap();
+            });
+            post(&mgr, &c.id, text);
+            closed.lock().unwrap().take().unwrap().join().unwrap();
+            assert_eq!(chat_titles(&mgr), Vec::<String>::new());
+        }
+    }
+
+    /// X145: a message that names nobody and waited for a paused teammate is
+    /// dropped once the teammate was let go, left the channel, or the channel
+    /// was closed. A teammate let go is not talked with any more, and shows
+    /// as working nowhere.
+    #[tokio::test]
+    async fn what_waited_naming_nobody_is_dropped_once_its_teammate_or_channel_is_gone() {
+        let bin = Path::new("/opt/moonlet");
+        for gone in ["let go", "left", "closed"] {
+            let (repo, _home, mgr, _chats) = structured().await;
+            let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+            let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: bob.workspace.clone(), name: name.into(), role: "QA".into(), ..Default::default() }).unwrap().id;
+            let (noa, dieter) = (hire("Noa"), hire("Dieter"));
+            let members = |ids: &[&String]| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) }).unwrap();
+            let row = || mgr.channel_list(None).into_iter().find(|r| r.channel.id == c.id).unwrap();
+            members(&[&bob.id, &noa, &dieter]);
+            // The fake agent answers "queue this" with nothing: its turn goes on.
+            post(&mgr, &c.id, "@Bob queue this");
+            wait_until("Bob never worked", || row().chats.iter().any(|k| k.teammate == bob.id && k.state == "working")).await;
+            mgr.update_teammate(TeamUpdate { id: bob.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
+            post(&mgr, &c.id, "And test it");
+            match gone {
+                "let go" => mgr.let_go_teammate(&bob.id).unwrap(),
+                "left" => drop(members(&[&noa, &dieter])),
+                _ => drop(mgr.channel_close(methods::ChannelClose { id: c.id.clone(), summary: "Done.".into() }).unwrap()),
+            }
+            if gone != "let go" {
+                mgr.update_teammate(TeamUpdate { id: bob.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap();
+            }
+            mgr.catch_up(bin);
+            assert_eq!(chat_titles(&mgr), Vec::<String>::new(), "{gone}");
+            assert!(row().chats.is_empty(), "{gone}");
+            if gone != "closed" {
+                assert_eq!(row().follow_up, Vec::<String>::new(), "{gone}");
+                post(&mgr, &c.id, "Is it up?");
+                assert_eq!(chat_titles(&mgr), Vec::<String>::new(), "{gone}");
+            }
+        }
+    }
+
+    /// X127, X145: a chat that is not the teammate's own does not show it as
+    /// working in the channel, though its record names that chat.
+    #[tokio::test]
+    async fn a_chat_that_is_not_the_teammates_own_does_not_show_it_as_working() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
+        let noa = mgr.hire_teammate(TeamHire { workspace: bob.workspace.clone(), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap();
+        let noas = mgr.teammate_chat(&noa.id, Path::new("/opt/moonlet")).unwrap();
+        wait_until("the greeting never ended", || chats.state(noas).is_ok_and(|st| st.status == "done")).await;
+        chats.send(noas, "queue this", &[]).unwrap();
+        wait_until("Noa never worked", || chats.state(noas).is_ok_and(|st| st.status == "working")).await;
+        mgr.team.set_channel_chat(&bob.id, &c.id, noas).unwrap();
+        mgr.check_chat_records();
+        assert!(mgr.channel_list(None).remove(0).chats.is_empty());
+        assert_eq!(chats.state(noas).unwrap().status, "working");
+    }
+
+    /// X127, X145: while the team cannot be read, a message that names nobody
+    /// reaches no chat, the one of the teammate last talked with neither.
+    #[tokio::test]
+    async fn a_message_naming_nobody_reaches_no_chat_while_the_team_cannot_be_read() {
+        let (repo, home, mgr, chats) = structured().await;
+        let (_bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
         post(&mgr, &c.id, "@Bob build it");
-        closed.lock().unwrap().take().unwrap().join().unwrap();
-        assert_eq!(chat_titles(&mgr), Vec::<String>::new());
+        let bobs = mgr.team.channel_chats()[0].chat;
+        wait_until("the first turn never ended", || chats.state(bobs).is_ok_and(|st| st.status == "done")).await;
+        std::fs::write(home.path().join("team.json"), "{").unwrap();
+        let (mgr, chats, restored) = started_again(home.path(), mgr, chats, false).await;
+        assert_eq!((restored, mgr.teammate_not_known(bobs)), (1, true));
+        post(&mgr, &c.id, "And test it");
+        let st = chats.state(bobs).unwrap();
+        assert!(!st.items.iter().any(|i| i.text.contains("And test it")) && st.queued.is_empty());
+        assert_eq!(chat_titles(&mgr), ["Bob · #board-search"]);
+        assert!(mgr.channel_list(None).remove(0).chats.is_empty());
     }
 
     /// X145, X127: with team sync off, a channel works by itself: its

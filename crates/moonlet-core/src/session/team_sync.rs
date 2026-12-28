@@ -4263,6 +4263,117 @@ mod tests {
         assert_eq!(notices(&h.book, &c.id).len(), before + 1);
     }
 
+    /// X127, X145: so does a message that names nobody, for whom the user
+    /// last talked with: it wakes none that runs elsewhere or waits for the
+    /// user's word, nor anyone else instead, and says so once.
+    #[tokio::test]
+    async fn a_message_naming_nobody_wakes_none_that_runs_elsewhere_and_says_so_once() {
+        let h = hosts().await;
+        let bin = Path::new("/opt/moonlet");
+        let (mira, noa, bob) = (hire(&h.book, "Mira"), hire(&h.book, "Noa"), hire(&h.book, "Bob"));
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        h.book.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![mira.id.clone(), noa.id.clone(), bob.id.clone()]) }).unwrap();
+        post(&h.book, &c.id, "@Mira @Noa build it");
+        assert_eq!(titles(&h.book), ["Mira · #board-search", "Noa · #board-search"]);
+        let before = notices(&h.book, &c.id).len();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.mini.move_home(&noa.id, "mini", 1).unwrap();
+        h.sync();
+
+        post(&h.book, &c.id, "Does it filter by owner?");
+        assert_eq!(notices(&h.book, &c.id)[before..], ["Mira was not woken: it runs on Air. Noa was not woken: it runs on Studio mini."]);
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+        assert!(h.book.channel_list(None).remove(0).chats.is_empty());
+
+        h.mini.move_home(&mira.id, "book", 2).unwrap();
+        h.sync();
+        post(&h.book, &c.id, "And by state?");
+        assert_eq!(notices(&h.book, &c.id)[before + 1..], ["Mira was not woken: it waits for your confirmation on this Mac. Noa was not woken: it runs on Studio mini."]);
+        confirm(&h.book, &mira.id, 3).unwrap();
+        h.book.catch_up(bin);
+        assert_eq!(titles(&h.book), Vec::<String>::new(), "something waited");
+        post(&h.book, &c.id, "Go on");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+        assert_eq!(notices(&h.book, &c.id)[before + 2..], ["Noa was not woken: it runs on Studio mini."]);
+    }
+
+    /// X127, X145: a message that names nobody wakes no teammate that has no
+    /// home yet, as team sync turns on.
+    #[tokio::test]
+    async fn a_message_naming_nobody_wakes_none_that_waits_for_a_home() {
+        let h = hosts().await;
+        let mira = hire(&h.book, "Mira");
+        let c = channel_of(&h.book, &mira).await;
+        post(&h.book, &c.id, "@Mira build it");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.book.apply_account(h.mini.account_changes_for(&h.book.account_version()));
+        post(&h.book, &c.id, "And test it");
+        assert_eq!(notices(&h.book, &c.id), ["Mira was not woken: it waits for the central host to confirm its home."]);
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+
+        h.sync();
+        h.book.catch_up(Path::new("/opt/moonlet"));
+        assert_eq!(titles(&h.book), Vec::<String>::new(), "something waited");
+        post(&h.book, &c.id, "Go on");
+        assert_eq!(titles(&h.book), ["Mira · #board-search"]);
+    }
+
+    /// X127, X145: a message that names nobody waits for a teammate paused
+    /// on another host, and says so as it comes. For one paused whose home is
+    /// elsewhere nothing waits.
+    #[tokio::test]
+    async fn a_message_naming_nobody_waits_for_a_paused_teammate_only_on_its_home() {
+        let (h, mira, chat, chats) = in_a_channel_on_book("").await;
+        let bin = Path::new("/opt/moonlet");
+        let c = h.book.channel_list(None).remove(0).channel;
+        let heard = |chat: TerminalId, text: &str| {
+            let st = chats.state(chat).unwrap();
+            st.items.iter().any(|i| i.kind == "user" && i.text.contains(text)) || st.queued.iter().any(|q| q.text.contains(text))
+        };
+        let resume = || h.book.update_teammate(TeamUpdate { id: mira.id.clone(), paused: Some(false), ..Default::default() }, bin).unwrap();
+        h.air.pause_on_log(&mira.id).unwrap();
+        h.sync();
+        post(&h.book, &c.id, "And test it");
+        assert!(!heard(chat, "And test it"));
+        resume();
+        assert!(heard(chat, "> And test it\n\nThis message names nobody."));
+        assert_eq!(notices(&h.book, &c.id), Vec::<String>::new());
+
+        h.sync();
+        h.air.pause_on_log(&mira.id).unwrap();
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        h.sync();
+        post(&h.book, &c.id, "Ship it");
+        assert_eq!(notices(&h.book, &c.id), ["Mira was not woken: it runs on Air."]);
+        h.mini.move_home(&mira.id, "book", 2).unwrap();
+        h.sync();
+        confirm(&h.book, &mira.id, 3).unwrap();
+        resume();
+        h.book.catch_up(bin);
+        assert_eq!(titles(&h.book), Vec::<String>::new(), "something waited");
+    }
+
+    /// X127, X145: a home that moves away as a message that names nobody is
+    /// on its way to the teammate: it starts no chat, and the channel says so.
+    #[tokio::test]
+    async fn a_message_naming_nobody_that_comes_as_the_home_moves_away_starts_no_chat() {
+        let h = hosts().await;
+        let mira = hire(&h.book, "Mira");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let c = channel_of(&h.book, &mira).await;
+        h.mini.move_home(&mira.id, "air", 1).unwrap();
+        let (book, mini) = (h.book.clone(), h.mini.clone());
+        crate::session::between_check_and_write_runs(crate::session::LocalWrite::Wake, &ws(&h.book), move || {
+            book.apply_account(mini.account_changes_for(&book.account_version()));
+        });
+        post(&h.book, &c.id, "Build it");
+        assert_eq!(notices(&h.book, &c.id), ["Mira was not woken: it runs on Air."]);
+        assert_eq!(titles(&h.book), Vec::<String>::new());
+    }
+
     /// X127, X145: an answer and a decision that would wake their teammate
     /// say the same.
     #[tokio::test]

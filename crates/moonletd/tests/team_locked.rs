@@ -368,6 +368,54 @@ async fn a_routine_an_agent_sets_up_says_nothing_of_the_team_on_the_account_log(
     }
 }
 
+/// X127 (the lock), X145: a message that names nobody goes to whom the user
+/// last talked with as without team sync, also with the switch on in the
+/// account's log: it wakes that teammate, waits while it is paused, and ends
+/// with it. The channel says nothing of a home, and the log gains nothing.
+#[tokio::test]
+async fn a_message_naming_nobody_goes_on_as_without_team_sync_while_it_is_locked() {
+    let (mut d, _) = host(Path::new(NEW), CENTRAL_ID, "studio-mini", &[]).await;
+    let ws: Vec<Value> = d.call("workspace.list", json!({})).await;
+    let ws = ws[0]["id"].as_str().unwrap().to_string();
+    write_into_own_log(&mut d, "team_sync", &ws, "enabled", json!(true)).await;
+    let at = d.home.path().to_path_buf();
+    let mira: Value = d.call("team.hire", json!({ "workspace": ws, "name": "Mira", "role": "Reviewer" })).await;
+    let noa: Value = d.call("team.hire", json!({ "workspace": ws, "name": "Noa", "role": "QA" })).await;
+    let c: Value = d.call("channel.create", json!({ "workspace": ws, "name": "Board search", "projects": [], "teammates": [mira["id"], noa["id"]] })).await;
+    let post = async |text: &str| d.call::<Value>("channel.post", json!({ "id": c["id"], "text": text })).await;
+    let chats = async || {
+        let all: Vec<Value> = d.call("terminal.list", json!({})).await;
+        all.into_iter().filter(|t| t["chat"] == json!(true)).map(|t| (t["title"].as_str().unwrap().to_string(), t["id"].clone())).collect::<Vec<_>>()
+    };
+
+    post("@Mira is it up?").await;
+    let miras = chats().await;
+    assert_eq!(miras.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(), ["Mira · #board-search"]);
+    let heard = async |text: &str| d.call::<Value>("chat.state", json!({ "id": miras[0].1 })).await.to_string().contains(text);
+    post("Does it filter by owner?").await;
+    assert!(heard("Does it filter by owner?").await);
+    let rows: Vec<Value> = d.call("channel.list", json!({})).await;
+    assert_eq!(rows[0]["follow_up"], json!([mira["id"]]));
+    for paused in [true, false] {
+        if !paused {
+            assert!(!heard("And by state?").await);
+        }
+        let _: Value = d.call("team.update", json!({ "id": mira["id"], "paused": paused })).await;
+        if paused {
+            post("And by state?").await;
+        }
+    }
+    assert!(heard("And by state?").await);
+    let _: Value = d.call("team.let_go", json!({ "id": mira["id"] })).await;
+    post("Anyone there?").await;
+
+    let posts: Vec<Value> = d.call("channel.read", json!({ "id": c["id"] })).await;
+    let says: Vec<&str> = posts.iter().filter(|p| p["kind"] == json!("system")).map(|p| p["text"].as_str().unwrap()).collect();
+    assert_eq!(says, ["Mira was let go and left the channel."]);
+    assert_eq!(chats().await.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(), ["Noa · #board-search"]);
+    assert_eq!(team_sync_in(&at), ["team_sync.enabled"]);
+}
+
 /// The folders of teammates in `d`'s home, by id.
 fn folders(d: &Daemon) -> Vec<String> {
     let all = std::fs::read_dir(d.home.path().join("team")).into_iter().flatten().flatten();
