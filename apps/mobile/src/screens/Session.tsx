@@ -278,8 +278,8 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         </header>
         {panes.tabs.length > 0 && tabNav(panes.tabs, shown, "mx-4 mb-2")}
         {centralLabel && readOnlyLine(session, centralLabel) && (
-          <div role="status" className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 ui-text-13 text-muted large-text:flex-col large-text:items-stretch large-text:gap-2">
-            <span className="min-w-0 flex-1 large-text:flex-none large-text:max-h-[20vh] large-text:overflow-y-auto">{readOnlyLine(session, centralLabel)}</span>
+          <div role="status" className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 ui-text-13 text-muted scaled-text:flex-col scaled-text:items-stretch scaled-text:gap-2">
+            <span className="min-w-0 flex-1 scaled-text:flex-none large-text:max-h-[20vh] large-text:overflow-y-auto">{readOnlyLine(session, centralLabel)}</span>
             {central && continueOffer(session, centralLabel) && (
               <Btn
                 disabled={continuing || wait > 0}
