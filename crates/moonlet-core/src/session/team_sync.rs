@@ -1019,6 +1019,50 @@ mod tests {
         assert_eq!(h.book.team_asks(), []);
     }
 
+    /// X133, X127: a central host off for days goes through its night at
+    /// its start, before the logs its members wrote meanwhile have come, and
+    /// adds their `TEAM:` lines the night after they came.
+    #[tokio::test]
+    async fn the_central_host_adds_team_lines_of_logs_that_came_after_its_night() {
+        let h = hosts().await;
+        let noa = hire(&h.book, "Noa");
+        let ws = ws(&h.mini);
+        h.mini.set_team_sync(&ws, true).unwrap();
+        h.sync();
+        let (three, _, yesterday) = night();
+        h.mini.run_nightly(three - 3 * 86_400_000, 0);
+        h.mini.run_nightly(three + 6 * 3_600_000, 0);
+        put(&h.mini, &format!("{}/memory/log/{yesterday}.md", noa.id), "TEAM: Staging is staging.acme.test\n");
+        h.mini.run_nightly(three + 86_400_000, 0);
+        assert_eq!(read(&h.mini, &format!(".shared/{ws}/TEAM.md")).as_deref(), Some("- Staging is staging.acme.test (from Noa)\n"));
+    }
+
+    /// X133, X127: a teammate asked for its notes at three on one Mac and
+    /// moved to another that day is not asked for them again there.
+    #[tokio::test]
+    async fn a_teammate_moved_after_its_night_is_not_asked_again_on_its_new_home() {
+        let h = hosts().await;
+        for m in h.all() {
+            m.set_cli(Path::new("/opt/moonlet"));
+        }
+        let noa = hire(&h.book, "Noa");
+        h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
+        h.sync();
+        let (three, today, yesterday) = night();
+        for m in [&h.book, &h.air] {
+            logged(m, &noa.id, &yesterday, "Shipped ACME-187.\n");
+        }
+        assert_eq!((h.book.run_nightly(three, 0), h.air.run_nightly(three, 0)), (1, 0));
+        let epoch = h.mini.team.get(&noa.id).unwrap().home_epoch;
+        h.mini.move_teammate_home(&noa.id, "air", epoch).unwrap();
+        h.sync();
+        confirm(&h.air, &noa.id, epoch + 1).unwrap();
+        h.sync();
+        assert_eq!(h.air.run_nightly(three + 6 * 3_600_000, 0), 0, "asked at three on the MacBook");
+        logged(&h.air, &noa.id, &today, "Shipped ACME-188.\n");
+        assert_eq!(h.air.run_nightly(three + 86_400_000, 0), 1, "the next night is its new home's");
+    }
+
     /// A change host `m` writes into its own log by itself, not through a
     /// setter, as a member that breaks the rules would.
     fn written_by_itself(m: &SessionManager, kind: &str, id: &str, field: &str, value: serde_json::Value) {

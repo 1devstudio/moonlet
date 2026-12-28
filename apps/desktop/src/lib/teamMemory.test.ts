@@ -79,7 +79,7 @@ describe("files", () => {
   });
 
   it("says who writes each file", () => {
-    expect(fileNote("MEMORY.md", "Mira")).toBe("Mira updates this file every night at 3:00, from the day's log. Your edits are kept.");
+    expect(fileNote("MEMORY.md", "Mira")).toBe("Mira updates this file every night at 3:00, or when the Mac is next awake, from the day's log. Your edits are kept.");
     expect(fileNote("TEAM.md", "Mira")).toContain("Teammates do not write this file directly.");
     expect(fileNote("log/2026-12-04.md", "Mira")).toBe("");
   });

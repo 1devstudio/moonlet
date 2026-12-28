@@ -2507,9 +2507,11 @@ impl SessionManager {
     }
 
     /// Goes through the teammates' memory at night (X133), once a night a
-    /// workspace: each `MEMORY.md` is kept as the night's, what the logs of
-    /// the day before note for the team goes into `TEAM.md`, and each
-    /// teammate that wrote a log is asked to update its notes from it.
+    /// workspace, at the first check from three on: each `MEMORY.md` is kept
+    /// as the night's, what the logs of the days since the last night note
+    /// for the team goes into `TEAM.md`, and each teammate that wrote one is
+    /// asked to update its notes from them. What fails is left for the next
+    /// night.
     /// With team sync on (X127) the copies and `TEAM.md` are the central
     /// host's, for every teammate of the workspace from its synced logs,
     /// and the asking is each teammate's home's. Returns how many were
@@ -2519,10 +2521,17 @@ impl SessionManager {
         let all = self.team.list();
         // The teammates this host runs; another's night is its home's.
         let runs: BTreeSet<String> = all.iter().filter(|t| self.runs_here(t).is_ok()).map(|t| t.id.clone()).collect();
-        let workspaces: BTreeSet<&str> = all.iter().filter(|t| runs.contains(&t.id) || (self.team.is_synced(&t.workspace) && self.keeps_history(&t.workspace))).map(|t| t.workspace.as_str()).collect();
+        // One with nothing to do here has its night noted too: a teammate
+        // that moves here later that day was asked where it ran.
+        let workspaces: BTreeSet<&str> = all.iter().map(|t| t.workspace.as_str()).collect();
         for ws in workspaces {
-            let Some(today) = crate::team_memory::night_due(now, offset_s, self.team.night_done(ws).as_deref()) else { continue };
-            let yesterday = crate::routines::day(now.saturating_sub(86_400_000), offset_s);
+            let done = self.team.night_done(ws);
+            let Some(today) = crate::team_memory::night_due(now, offset_s, done.as_deref()) else { continue };
+            let was = self.team.night_left(ws);
+            let was = |t: &Teammate| was.get(&t.id).cloned().unwrap_or_default();
+            let days = |left: &BTreeSet<String>| -> Vec<String> { crate::team_memory::night_logs(now, offset_s, done.as_deref(), left) };
+            // What this night leaves for the next.
+            let mut left = crate::team::NightLeft::new();
             let keeps = self.keeps_history(ws);
             let synced = self.team.is_synced(ws);
             let mates: Vec<(&Teammate, PathBuf, PathBuf)> = all.iter().filter(|t| t.workspace == ws && (keeps || runs.contains(&t.id))).filter_map(|t| self.teammate_dirs(t).ok().map(|(d, s)| (t, d, s))).collect();
@@ -2537,41 +2546,83 @@ impl SessionManager {
                     tracing::warn!("memory of {}: {e:#}; no copy was kept, so it is not asked to update its notes tonight", t.name);
                     unkept.insert(t.id.clone());
                 }
-                facts.extend(crate::team_memory::team_facts(&crate::team_memory::log_of(dir, &yesterday)).into_iter().map(|f| (t.name.clone(), f)));
+                for day in days(&was(t).team) {
+                    match crate::team_memory::log_of(dir, &day) {
+                        Ok(Some(log)) => facts.extend(crate::team_memory::team_facts(&log).into_iter().map(|f| (day.clone(), *t, f))),
+                        Ok(None) if home => {}
+                        read => {
+                            // The log of one homed elsewhere may still come.
+                            if let Err(e) = read {
+                                tracing::warn!("memory of {}: {e:#}; its TEAM: lines are looked for again the next night", t.name);
+                            }
+                            left.entry(t.id.clone()).or_default().team.insert(day);
+                        }
+                    }
+                }
             }
+            facts.sort_by(|(a, ..), (b, ..)| a.cmp(b));
             if let Some((_, _, shared)) = mates.first().filter(|_| keeps) {
                 // With team sync on, the night's copy is kept each night,
                 // not only before an edit.
                 if synced && let Err(e) = crate::team_memory::keep_team_night(shared, &today) {
                     tracing::warn!("the team's file of {ws} has no copy tonight: {e:#}");
                 }
-                match crate::team_memory::team_text(shared) {
-                    Ok(before) => {
-                        let rebuilt = crate::team_memory::rebuild_team(&before, &facts);
-                        if rebuilt != before {
-                            if let Err(e) = crate::team_memory::write_team(shared, &rebuilt, &today) {
-                                tracing::warn!("the team's file of {ws}: {e:#}");
-                            }
-                            self.share_team_file(ws);
-                        }
+                let noted: Vec<(String, String)> = facts.iter().map(|(_, t, f)| (t.name.clone(), f.clone())).collect();
+                let added = crate::team_memory::team_text(shared).and_then(|before| {
+                    let rebuilt = crate::team_memory::rebuild_team(&before, &noted);
+                    if rebuilt != before {
+                        crate::team_memory::write_team(shared, &rebuilt, &today)?;
+                        self.share_team_file(ws);
                     }
-                    Err(e) => tracing::warn!("the team's file of {ws} is left out of tonight: {e:#}; the TEAM: lines of {yesterday} are still in the teammates' logs of that day, and are not added later"),
+                    Ok(())
+                });
+                if let Err(e) = added {
+                    tracing::warn!("the team's file of {ws} is left out of tonight: {e:#}; the TEAM: lines of the logs are added the next night");
+                    for (day, t, _) in facts {
+                        left.entry(t.id.clone()).or_default().team.insert(day);
+                    }
                 }
             }
-            let _ = self.team.set_night(ws, &today);
-            let (Some(bin), Some(chats)) = (self.cli.get(), self.chats.get()) else { continue };
-            for (t, dir, _) in mates.iter().filter(|(t, _, _)| runs.contains(&t.id)) {
-                if t.paused || t.at_limit || unkept.contains(&t.id) || !crate::team_memory::logged(dir, &yesterday) {
-                    continue;
+            let mut asks = Vec::new();
+            for (t, dir, _) in mates.iter().filter(|(t, _, _)| runs.contains(&t.id) && !t.paused && !t.at_limit) {
+                let mut logged = Vec::new();
+                for day in days(&was(t).notes) {
+                    match crate::team_memory::log_of(dir, &day) {
+                        Ok(log) => logged.extend(log.map(|_| day)),
+                        Err(e) => {
+                            tracing::warn!("nightly notes of {}: {e:#}; it is asked to go through that log once it can be read", t.name);
+                            left.entry(t.id.clone()).or_default().notes.insert(day);
+                        }
+                    }
                 }
-                let sent = self.teammate_chat(&t.id, bin).and_then(|chat| chats.send(chat, &crate::team_memory::night_message(&yesterday), &[]));
+                if unkept.contains(&t.id) {
+                    left.entry(t.id.clone()).or_default().notes.extend(logged);
+                } else if !logged.is_empty() {
+                    asks.push((t, logged));
+                }
+            }
+            // Noted before anyone is asked, so a daemon that ends meanwhile
+            // asks nobody twice.
+            let _ = self.team.set_night(ws, &today, left.clone());
+            let mut unsent = false;
+            for (t, logged) in asks {
+                let ready = self.cli.get().zip(self.chats.get()).context("no chat can start yet");
+                let sent = ready.and_then(|(bin, chats)| chats.send(self.teammate_chat(&t.id, bin)?, &crate::team_memory::night_message(&logged), &[]));
                 match sent {
                     Ok(_) => {
                         asked += 1;
-                        self.note_team_at(&t.id, "went through yesterday's log for its notes", now);
+                        let yesterday = logged == [crate::routines::day(now.saturating_sub(86_400_000), offset_s)];
+                        self.note_team_at(&t.id, if yesterday { "went through yesterday's log for its notes" } else { "went through its logs of the days missed for its notes" }, now);
                     }
-                    Err(e) => tracing::warn!("nightly notes of {}: {e:#}", t.name),
+                    Err(e) => {
+                        tracing::warn!("nightly notes of {}: {e:#}; it is asked the next night", t.name);
+                        left.entry(t.id.clone()).or_default().notes.extend(logged);
+                        unsent = true;
+                    }
                 }
+            }
+            if unsent {
+                let _ = self.team.set_night(ws, &today, left);
             }
         }
         asked
@@ -11626,7 +11677,7 @@ done
         assert_eq!(mgr.run_nightly(three, 0), 1, "only Mira wrote a log");
         assert_eq!(mgr.run_nightly(three + 60_000, 0), 0, "once a night");
         let chat = mgr.team.get(&mira.id).unwrap().chat.expect("the night starts Mira's chat");
-        let asked = crate::team_memory::night_message(&yesterday);
+        let asked = crate::team_memory::night_message(std::slice::from_ref(&yesterday));
         let st = chats.state(chat).unwrap();
         assert!(st.items.iter().any(|i| i.text == asked) || st.queued.iter().any(|q| q.text == asked));
         assert_eq!(mgr.team.get(&quinn.id).unwrap().chat, None, "Quinn wrote no log");
@@ -11673,6 +11724,216 @@ done
         assert_eq!(std::fs::read(&mira_own).unwrap(), bad);
         assert!(!team_dir.join(&mira.id).join("memory/history").join(&today).join("MEMORY.md").exists());
         assert_eq!(std::fs::read_to_string(team_dir.join(&quinn.id).join("memory/history").join(&today).join("MEMORY.md")).unwrap(), "Quinn's notes.\n", "the others' night goes on");
+    }
+
+    /// 2026-12-05 03:00 UTC, and an hour and a day of it.
+    const THREE: u64 = 1_796_439_600_000;
+    const HOUR: u64 = 3_600_000;
+    const DAY: u64 = 86_400_000;
+
+    /// A workspace with Mira and Quinn, whose nights the tests below run.
+    struct Nights {
+        _repo: tempfile::TempDir,
+        home: tempfile::TempDir,
+        mgr: Arc<SessionManager>,
+        chats: Arc<crate::chat::runtime::ChatManager>,
+        ws: String,
+        mira: String,
+        quinn: String,
+    }
+
+    impl Nights {
+        async fn new() -> Self {
+            let (repo, home, mgr, chats) = structured().await;
+            let ws = mgr.list_workspaces()[0].id.clone();
+            let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "CTO".into(), ..Default::default() }).unwrap().id;
+            let (mira, quinn) = (hire("Mira"), hire("Quinn"));
+            for id in [&mira, &quinn] {
+                mgr.team_memory(id).unwrap();
+            }
+            Self { _repo: repo, home, mgr, chats, ws, mira, quinn }
+        }
+
+        fn memory(&self, id: &str, path: &str) -> PathBuf {
+            self.home.path().join("team").join(id).join("memory").join(path)
+        }
+
+        fn log(&self, id: &str, day: &str, text: &str) {
+            std::fs::write(self.memory(id, &format!("log/{day}.md")), text).unwrap();
+        }
+
+        fn team_md(&self) -> String {
+            self.mgr.team_memory_read(&self.mira, "TEAM.md").unwrap()
+        }
+
+        /// The logs each "Nightly notes" teammate `id` got names, in turn.
+        fn asked(&self, id: &str) -> Vec<String> {
+            let Some(chat) = self.mgr.team.get(id).unwrap().chat else { return vec![] };
+            let st = self.chats.state(chat).unwrap();
+            let sent = st.items.iter().filter(|i| i.kind == "user").map(|i| &i.text).chain(st.queued.iter().map(|q| &q.text));
+            sent.filter_map(|t| t.strip_prefix("Nightly notes\n\nGo through ")?.split_once(" and update").map(|(logs, _)| logs.to_string())).collect()
+        }
+    }
+
+    /// X133: a Mac asleep at three goes through its night at the first
+    /// check after, once that day, a restart in between or not.
+    #[tokio::test]
+    async fn a_night_slept_through_is_gone_through_at_the_first_check_after() {
+        let n = Nights::new().await;
+        n.mgr.set_cli(Path::new("/opt/moonlet"));
+        n.mgr.team_memory_write(&n.mira, "MEMORY.md", "Before the night.\n", None).unwrap();
+        n.log(&n.mira, "2026-12-04", "TEAM: Staging is staging.acme.test\n");
+        assert_eq!(n.mgr.run_nightly(THREE + 6 * HOUR, 0), 1);
+        assert_eq!(n.team_md(), "- Staging is staging.acme.test (from Mira)\n");
+        assert_eq!(std::fs::read_to_string(n.memory(&n.mira, "history/2026-12-05/MEMORY.md")).unwrap(), "Before the night.\n");
+        assert_eq!(n.asked(&n.mira), ["`memory/log/2026-12-04.md`"]);
+
+        // Done at three the next day, and started again at nine.
+        n.log(&n.mira, "2026-12-05", "Shipped ACME-187.\n");
+        assert_eq!(n.mgr.run_nightly(THREE + DAY, 0), 1);
+        let terminals = TerminalManager::new(n.home.path().join("s2.sock"), crate::chat::runtime::tests::fake_claude_env(n.home.path()));
+        let again = SessionManager::load(n.home.path().join("state.json"), n.home.path().join("worktrees"), terminals);
+        again.set_chats(n.chats.clone());
+        again.set_cli(Path::new("/opt/moonlet"));
+        assert_eq!(again.run_nightly(THREE + DAY + 6 * HOUR, 0), 0, "done at three already");
+        assert_eq!(n.asked(&n.mira), ["`memory/log/2026-12-04.md`", "`memory/log/2026-12-05.md`"]);
+    }
+
+    /// X133: after three days off, the `TEAM:` lines of every day missed go
+    /// into `TEAM.md`, oldest first, one noted on two days once, and each
+    /// teammate is asked once, for the days it wrote a log on.
+    #[tokio::test]
+    async fn the_days_missed_are_made_good_in_one_night() {
+        let n = Nights::new().await;
+        n.mgr.set_cli(Path::new("/opt/moonlet"));
+        assert_eq!(n.mgr.run_nightly(THREE - 3 * DAY, 0), 0, "2026-12-02, no log yet");
+        n.log(&n.mira, "2026-12-01", "TEAM: Noted before the last night\n");
+        n.log(&n.mira, "2026-12-02", "TEAM: Deploys go out on Tuesdays\n");
+        n.log(&n.quinn, "2026-12-02", "TEAM: Tests run with pnpm check\n");
+        n.log(&n.mira, "2026-12-03", "Shipped ACME-187.\n");
+        n.log(&n.mira, "2026-12-04", "TEAM: Staging is staging.acme.test\nTEAM: Deploys go out on Tuesdays\n");
+        n.log(&n.mira, "2026-12-05", "TEAM: Today is not over\n");
+        assert_eq!(n.mgr.run_nightly(THREE + 6 * HOUR, 0), 2);
+        assert_eq!(n.team_md(), "- Deploys go out on Tuesdays (from Mira)\n- Tests run with pnpm check (from Quinn)\n- Staging is staging.acme.test (from Mira)\n");
+        assert_eq!(n.asked(&n.mira), ["`memory/log/2026-12-02.md`, `memory/log/2026-12-03.md`, `memory/log/2026-12-04.md`, oldest first,"]);
+        assert_eq!(n.asked(&n.quinn), ["`memory/log/2026-12-02.md`"]);
+        assert_eq!(n.mgr.team_activity()[0].text, "went through its logs of the days missed for its notes");
+    }
+
+    /// X133: a night looks seven days back at most.
+    #[tokio::test]
+    async fn a_night_makes_good_seven_days_at_most() {
+        let n = Nights::new().await;
+        n.mgr.set_cli(Path::new("/opt/moonlet"));
+        n.mgr.run_nightly(THREE - 20 * DAY, 0);
+        n.log(&n.mira, "2026-11-27", "TEAM: Eight days ago\n");
+        n.log(&n.mira, "2026-11-28", "TEAM: Seven days ago\n");
+        assert_eq!(n.mgr.run_nightly(THREE + 6 * HOUR, 0), 1);
+        assert_eq!(n.team_md(), "- Seven days ago (from Mira)\n");
+        assert_eq!(n.asked(&n.mira), ["`memory/log/2026-11-28.md`"]);
+    }
+
+    /// X133: with no night noted, the first one reads the day before only,
+    /// as it does when the last one noted is of a clock set years ahead.
+    #[tokio::test]
+    async fn the_first_night_reads_the_day_before_only() {
+        for ahead in [false, true] {
+            let n = Nights::new().await;
+            n.mgr.set_cli(Path::new("/opt/moonlet"));
+            if ahead {
+                n.mgr.run_nightly(THREE + 900 * DAY, 0);
+            }
+            n.log(&n.mira, "2026-12-03", "TEAM: Two days ago\n");
+            n.log(&n.mira, "2026-12-04", "TEAM: The day before\n");
+            assert_eq!(n.mgr.run_nightly(THREE + 6 * HOUR, 0), 1, "clock ahead: {ahead}");
+            assert_eq!(n.team_md(), "- The day before (from Mira)\n");
+            assert_eq!(n.asked(&n.mira), ["`memory/log/2026-12-04.md`"]);
+        }
+    }
+
+    /// X133: a Mac taken to another time zone asks for no day twice, west
+    /// where it is the day before again, or east where it is the next day.
+    #[tokio::test]
+    async fn a_mac_in_another_time_zone_asks_for_no_day_twice() {
+        let n = Nights::new().await;
+        n.mgr.set_cli(Path::new("/opt/moonlet"));
+        for day in ["2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"] {
+            n.log(&n.mira, day, "Worked.\n");
+        }
+        let (tokyo, california) = (9 * 3_600, -8 * 3_600);
+        // 2026-12-05 03:00 in Tokyo is 2026-12-04 10:00 in California.
+        let three_in_tokyo = THREE - 9 * HOUR;
+        assert_eq!(n.mgr.run_nightly(three_in_tokyo, tokyo), 1);
+        assert_eq!(n.mgr.run_nightly(three_in_tokyo + HOUR, california), 0, "2026-12-04 again");
+        assert_eq!(n.mgr.run_nightly(THREE + 8 * HOUR, california), 0, "2026-12-05 03:00, done in Tokyo");
+        assert_eq!(n.mgr.run_nightly(THREE + 8 * HOUR + DAY, california), 1, "2026-12-06 03:00");
+        // Back in Tokyo it is 2026-12-07 03:00 seven hours on.
+        assert_eq!(n.mgr.run_nightly(THREE + 15 * HOUR + DAY, tokyo), 1);
+        assert_eq!(n.asked(&n.mira), ["`memory/log/2026-12-04.md`", "`memory/log/2026-12-05.md`", "`memory/log/2026-12-06.md`"]);
+    }
+
+    /// X133: `TEAM:` lines a night could not write are added the next
+    /// night, and nobody is asked again for their day.
+    #[tokio::test]
+    async fn a_night_that_cannot_write_the_teams_file_adds_its_lines_the_next_night() {
+        let n = Nights::new().await;
+        n.mgr.set_cli(Path::new("/opt/moonlet"));
+        n.mgr.team_memory_write(&n.quinn, "TEAM.md", "# Team\n", None).unwrap();
+        n.log(&n.mira, "2026-12-04", "TEAM: Staging is staging.acme.test\n");
+        // A file where the day's folder belongs.
+        let history = n.home.path().join("team/.shared").join(&n.ws).join("history");
+        std::fs::create_dir_all(&history).unwrap();
+        std::fs::write(history.join("2026-12-05"), "in the way\n").unwrap();
+        assert_eq!(n.mgr.run_nightly(THREE + 6 * HOUR, 0), 1);
+        assert_eq!(n.team_md(), "# Team\n");
+        assert_eq!(n.mgr.run_nightly(THREE + 7 * HOUR, 0), 0, "once a day");
+
+        n.log(&n.quinn, "2026-12-05", "TEAM: Tests run with pnpm check\n");
+        assert_eq!(n.mgr.run_nightly(THREE + DAY, 0), 1);
+        assert_eq!(n.team_md(), "# Team\n- Staging is staging.acme.test (from Mira)\n- Tests run with pnpm check (from Quinn)\n");
+        assert_eq!((n.asked(&n.mira), n.asked(&n.quinn)), (vec!["`memory/log/2026-12-04.md`".to_string()], vec!["`memory/log/2026-12-05.md`".to_string()]));
+
+        // Added once: a line the user takes out stays out.
+        n.mgr.team_memory_write(&n.mira, "TEAM.md", "# Team\n", None).unwrap();
+        n.mgr.run_nightly(THREE + 2 * DAY, 0);
+        assert_eq!(n.team_md(), "# Team\n");
+    }
+
+    /// X133: a teammate that could not be asked, its notes unreadable or
+    /// its chat not started, is asked for that day too the next night.
+    #[tokio::test]
+    async fn a_teammate_a_night_could_not_ask_is_asked_for_that_day_the_next_night() {
+        let n = Nights::new().await;
+        std::fs::write(n.memory(&n.mira, "MEMORY.md"), b"\xff\xfe").unwrap();
+        for id in [&n.mira, &n.quinn] {
+            n.log(id, "2026-12-04", "Shipped ACME-187.\n");
+        }
+        // Where `moonlet` is is not known yet, so no chat starts.
+        assert_eq!(n.mgr.run_nightly(THREE + 6 * HOUR, 0), 0);
+        n.mgr.set_cli(Path::new("/opt/moonlet"));
+        std::fs::write(n.memory(&n.mira, "MEMORY.md"), "Mira's notes.\n").unwrap();
+        n.log(&n.mira, "2026-12-05", "Shipped ACME-188.\n");
+        assert_eq!(n.mgr.run_nightly(THREE + DAY, 0), 2);
+        assert_eq!(n.asked(&n.mira), ["`memory/log/2026-12-04.md`, `memory/log/2026-12-05.md`, oldest first,"]);
+        assert_eq!(n.asked(&n.quinn), ["`memory/log/2026-12-04.md`"]);
+        assert_eq!(n.mgr.run_nightly(THREE + 2 * DAY, 0), 0, "asked once");
+    }
+
+    /// X133: a log that cannot be read is gone through the next night it
+    /// can be, and holds up no other day.
+    #[tokio::test]
+    async fn a_log_that_cannot_be_read_is_gone_through_once_it_can_be() {
+        let n = Nights::new().await;
+        n.mgr.set_cli(Path::new("/opt/moonlet"));
+        n.mgr.run_nightly(THREE - 2 * DAY, 0);
+        std::fs::write(n.memory(&n.mira, "log/2026-12-03.md"), b"TEAM: \xff\xfe\n").unwrap();
+        n.log(&n.mira, "2026-12-04", "TEAM: Staging is staging.acme.test\n");
+        assert_eq!(n.mgr.run_nightly(THREE + 6 * HOUR, 0), 1);
+        assert_eq!(n.team_md(), "- Staging is staging.acme.test (from Mira)\n");
+        n.log(&n.mira, "2026-12-03", "TEAM: Deploys go out on Tuesdays\n");
+        assert_eq!(n.mgr.run_nightly(THREE + DAY, 0), 1);
+        assert_eq!(n.team_md(), "- Staging is staging.acme.test (from Mira)\n- Deploys go out on Tuesdays (from Mira)\n");
+        assert_eq!(n.asked(&n.mira), ["`memory/log/2026-12-04.md`", "`memory/log/2026-12-03.md`"]);
     }
 
     /// X142 phase 2: every workspace with a wiki gets a day's copy at the

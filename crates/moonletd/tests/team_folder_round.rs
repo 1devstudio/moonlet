@@ -207,11 +207,11 @@ async fn a_mac_asleep_through_changes_catches_up_on_wake_and_memory_md_changed_o
 /// written on their homes, the MacBook and the Air, and keeps the night's
 /// copy of Mira's `MEMORY.md`. Both reach both members. The night hour is
 /// moved by restarting the central host with a `TZ` that puts it just past
-/// three; until then every daemon's is the afternoon.
+/// three; until then every daemon's is one, before any night.
 #[tokio::test]
 async fn the_central_hosts_night_rebuilds_team_md_from_both_members_logs_and_it_reaches_both() {
-    let afternoon: &'static str = Box::leak(tz_at(15 * 3600).0.into_boxed_str());
-    let timers: Vec<(&'static str, &'static str)> = ROUNDS_EVERY_200_MS.iter().copied().chain([("TZ", afternoon)]).collect();
+    let before_three: &'static str = Box::leak(tz_at(3600).0.into_boxed_str());
+    let timers: Vec<(&'static str, &'static str)> = ROUNDS_EVERY_200_MS.iter().copied().chain([("TZ", before_three)]).collect();
     let (mut mini, book, air, mira) = account(&timers).await;
     let ws = mira.workspace.clone();
     let ava: Teammate = air.call("team.hire", json!({ "workspace": ws, "name": "Ava", "role": "Writer", "instructions": "" })).await;
@@ -419,12 +419,12 @@ async fn a_host_with_no_teammate_that_received_one_team_file_shows_the_kind_avai
 /// writes a note in Mira's folder, and the Air changes her `MEMORY.md` and
 /// her instructions. Once it is back, all of it meets on all three. Its
 /// night waits for it: it comes back in the hour of the night, every
-/// member's clock in the afternoon, and rebuilds `TEAM.md` from Mira's log
+/// member's clock at one, and rebuilds `TEAM.md` from Mira's log
 /// of the day before, which reaches both members.
 #[tokio::test]
 async fn the_central_host_away_and_back_meets_the_members_changes_and_its_night_waits_for_it() {
-    let afternoon: &'static str = Box::leak(tz_at(15 * 3600).0.into_boxed_str());
-    let timers: Vec<(&'static str, &'static str)> = ROUNDS_EVERY_200_MS.iter().copied().chain([("TZ", afternoon)]).collect();
+    let before_three: &'static str = Box::leak(tz_at(3600).0.into_boxed_str());
+    let timers: Vec<(&'static str, &'static str)> = ROUNDS_EVERY_200_MS.iter().copied().chain([("TZ", before_three)]).collect();
     let (mut mini, book, air, mira) = account(&timers).await;
     let ws = mira.workspace.clone();
     // On the central host's clock after its restart below, three o'clock

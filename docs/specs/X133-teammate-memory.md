@@ -13,7 +13,7 @@ A teammate (X127) remembers nothing between chats but what it writes down. Each 
 ## User journey
 
 1. Mira works through the day and adds lines to `memory/log/2026-12-03.md`. One starts with `TEAM:`.
-2. At 3:00 the daemon keeps Mira's `MEMORY.md` as that night's, adds the `TEAM:` line to the team's `TEAM.md`, and sends Mira's chat "Nightly notes". Mira updates `MEMORY.md`.
+2. At 3:00, or when the Mac is next awake that day, the daemon keeps Mira's `MEMORY.md` as that night's, adds the `TEAM:` line to the team's `TEAM.md`, and sends Mira's chat "Nightly notes". Mira updates `MEMORY.md`.
 3. In the morning the user opens Mira's page and the **Memory** tab. **Last night** lists the lines that came and went. The user presses **Undo** and the file is as it was.
 4. The user opens `TEAM.md`, corrects a line and presses **Save**. Every teammate of the workspace has the new text in its next chat.
 
@@ -29,9 +29,11 @@ The folder
 
 The night
 
-- [ ] At 3:00 in the host's time, once a night a workspace, each teammate's `MEMORY.md` is kept as `history/<day>/MEMORY.md`. Thirty nights are kept.
-- [ ] A line of yesterday's log that starts with `TEAM:` is added to the team's `TEAM.md` as "- <fact> (from <name>)", once. Past 2,500 characters the oldest added lines go first; the file before the change is kept.
-- [ ] A teammate that wrote a log yesterday gets "Nightly notes" in its chat, asking it to update `MEMORY.md` from that log. A paused teammate and one at its daily limit (X132) are not asked.
+- [ ] At the first check from 3:00 until midnight in the host's time, once a day a workspace, each teammate's `MEMORY.md` is kept as `history/<day>/MEMORY.md`: a Mac asleep or off at three does it once it is back, and a restart later that day does not do it again. Thirty nights are kept. (`the_night_is_due_once_a_day_from_three_until_midnight` in `team_memory.rs`, `a_night_slept_through_is_gone_through_at_the_first_check_after` in `session.rs`)
+- [ ] A night goes through the logs of every day since the last night done, oldest first, seven days back at most. With no night noted, or one noted for a day more than one ahead (a clock that was set wrong), it reads the day before only. A Mac taken to another time zone asks for no day twice. (`the_days_missed_are_made_good_in_one_night`, `a_night_makes_good_seven_days_at_most`, `the_first_night_reads_the_day_before_only`, `a_mac_in_another_time_zone_asks_for_no_day_twice` in `session.rs`)
+- [ ] A line of those logs that starts with `TEAM:` is added to the team's `TEAM.md` as "- <fact> (from <name>)", once. Past 2,500 characters the oldest added lines go first; the file before the change is kept.
+- [ ] A teammate that wrote a log on one of those days gets "Nightly notes" in its chat, one message that names each such log, asking it to update `MEMORY.md` from them. A paused teammate and one at its daily limit (X132) are not asked, that night or later for its days.
+- [ ] What a night cannot do is left for the next night, up to seven days back, and is not tried again that day: `TEAM:` lines when `TEAM.md` cannot be read or written, a log that cannot be read, and the asking of a teammate whose `MEMORY.md` could not be kept or whose chat could not be sent the message. What was done is not done again: nobody is asked twice for a day, and a line the user took out of `TEAM.md` stays out. (`a_night_that_cannot_write_the_teams_file_adds_its_lines_the_next_night`, `a_teammate_a_night_could_not_ask_is_asked_for_that_day_the_next_night`, `a_log_that_cannot_be_read_is_gone_through_once_it_can_be` in `session.rs`)
 
 The app
 
@@ -72,7 +74,7 @@ The design's Memory tab and file dialog. The diff of the last night is the lines
 
 ## Data and config
 
-`<home>/team/<id>/memory` holds a teammate's files and `<home>/team/.shared/<workspace>/TEAM.md` the team's. `team.json` keeps the last night done per workspace.
+`<home>/team/<id>/memory` holds a teammate's files and `<home>/team/.shared/<workspace>/TEAM.md` the team's. `team.json` keeps the last night done per workspace (`nights`) and, by teammate, the days that night left for the next (`nights_left`).
 
 ## Security considerations
 
