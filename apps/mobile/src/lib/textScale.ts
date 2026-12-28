@@ -20,20 +20,31 @@ export function phoneScale(bodyPx: number): number {
   return Math.min(3.12, Math.max(0.82, Math.round((bodyPx / 17) * 100) / 100));
 }
 
-function bodySize(doc: Document): number {
+const IOS_PROBE = "data-text-probe";
+
+/** The platform Tauri built for: an iPad's web view may call itself a Mac. */
+const onIos = () => import.meta.env.TAURI_ENV_PLATFORM === "ios";
+
+/** The hidden element in the system's body font, made once and kept: it has
+ *  text, so a new Text Size changes its box. */
+function probeOf(doc: Document): HTMLElement {
+  const old = doc.querySelector<HTMLElement>(`[${IOS_PROBE}]`);
+  if (old) return old;
   const probe = doc.createElement("span");
+  probe.setAttribute(IOS_PROBE, "");
+  probe.setAttribute("aria-hidden", "true");
   // Through CSSOM: the app's CSP drops `style` attributes.
   Object.assign(probe.style, { font: "-apple-system-body", position: "absolute", top: "0", left: "0", visibility: "hidden", pointerEvents: "none" });
+  probe.textContent = "M";
   doc.body.append(probe);
-  const px = parseFloat(doc.defaultView!.getComputedStyle(probe).fontSize);
-  probe.remove();
-  return px;
+  return probe;
 }
+
+const bodySize = (doc: Document) => parseFloat(doc.defaultView!.getComputedStyle(probeOf(doc)).fontSize);
 
 /** Sets both scales and the large-text mark on the root; 1 anywhere but iOS. */
 export function applyTextScale(doc: Document = document): void {
-  // The platform Tauri built for: an iPad's web view may call itself a Mac.
-  const scale = import.meta.env.TAURI_ENV_PLATFORM === "ios" ? phoneScale(bodySize(doc)) : 1;
+  const scale = onIos() ? phoneScale(bodySize(doc)) : 1;
   doc.documentElement.style.setProperty("--ui-scale", String(scale));
   doc.documentElement.style.setProperty("--ui-scale-chrome", String(Math.min(scale, CHROME_CAP)));
   doc.documentElement.toggleAttribute("data-text-scaled", scale > 1);
@@ -41,15 +52,19 @@ export function applyTextScale(doc: Document = document): void {
   doc.documentElement.toggleAttribute("data-text-bars", scale > CHROME_CAP);
 }
 
-/** Applies the scale now, and again when it may have changed: the app comes
+/** Applies the scale now, and again when it may have changed: the probe is laid
+ *  out in a new size (Control Center, the app staying on screen), the app comes
  *  back from Settings, or the window resizes. Returns a stop. */
 export function watchTextScale(): () => void {
   const apply = () => applyTextScale();
   const onVisible = () => document.visibilityState === "visible" && apply();
   apply();
+  const probe = onIos() && typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
+  probe?.observe(probeOf(document));
   document.addEventListener("visibilitychange", onVisible);
   window.addEventListener("resize", apply);
   return () => {
+    probe?.disconnect();
     document.removeEventListener("visibilitychange", onVisible);
     window.removeEventListener("resize", apply);
   };

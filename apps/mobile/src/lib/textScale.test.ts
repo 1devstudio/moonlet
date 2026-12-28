@@ -33,6 +33,8 @@ const scales = () => ["--ui-scale", "--ui-scale-chrome"].map((v) => document.doc
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  document.body.innerHTML = "";
   document.documentElement.removeAttribute("style");
   document.documentElement.removeAttribute("data-text-large");
   document.documentElement.removeAttribute("data-text-scaled");
@@ -68,11 +70,13 @@ describe("phoneScale", () => {
 });
 
 describe("applyTextScale", () => {
-  it("follows the Text Size setting on iOS, leaving no probe behind", () => {
+  it("follows the Text Size setting on iOS, with one hidden probe however often it reads", () => {
     onIos("23px");
     applyTextScale();
+    applyTextScale();
     expect(scales()).toEqual(["1.35", "1.35"]);
-    expect(document.body.children).toHaveLength(0);
+    expect(document.body.children).toHaveLength(1);
+    expect(document.body.children[0].getAttribute("aria-hidden")).toBe("true");
   });
 
   // A guard beside the behaviour above: the app's CSP drops `style` attributes,
@@ -132,6 +136,7 @@ describe("applyTextScale", () => {
     vi.stubEnv("TAURI_ENV_PLATFORM", "darwin");
     applyTextScale();
     expect(scales()).toEqual(["1", "1"]);
+    expect(document.body.children).toHaveLength(0);
   });
 });
 
@@ -150,6 +155,39 @@ describe("watchTextScale", () => {
     body = "14px";
     window.dispatchEvent(new Event("resize"));
     document.dispatchEvent(new Event("visibilitychange"));
+    expect(scales()[0]).toBe("1.65");
+  });
+});
+
+describe("watchTextScale, the setting changed with the app on screen", () => {
+  // WebKit lays the probe out again in the new size; jsdom has no ResizeObserver.
+  function layout() {
+    const watched = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private changed: () => void) {}
+        observe(el: Element) {
+          watched.set(el, this.changed);
+        }
+        disconnect() {
+          watched.clear();
+        }
+      },
+    );
+    return () => watched.forEach((changed) => changed());
+  }
+
+  it("follows it when the probe's size changes, until stopped", () => {
+    const relayout = layout();
+    onIos("17px");
+    const stop = watchTextScale();
+    body = "28px";
+    relayout();
+    expect(scales()[0]).toBe("1.65");
+    stop();
+    body = "14px";
+    relayout();
     expect(scales()[0]).toBe("1.65");
   });
 });
