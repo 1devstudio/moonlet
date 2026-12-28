@@ -1,0 +1,91 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyTextScale, CHROME_CAP, phoneScale, watchTextScale } from "./textScale";
+
+/** WebKit's computed size for `-apple-system-body`, which jsdom doesn't know. */
+let body = "17px";
+const realStyle = window.getComputedStyle.bind(window);
+function onIos(size: string) {
+  body = size;
+  vi.stubEnv("TAURI_ENV_PLATFORM", "ios");
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) =>
+    el.getAttribute("style")?.includes("-apple-system-body") ? ({ fontSize: body } as CSSStyleDeclaration) : realStyle(el, pseudo),
+  );
+}
+
+const scales = () => ["--ui-scale", "--ui-scale-chrome"].map((v) => document.documentElement.style.getPropertyValue(v));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  document.documentElement.removeAttribute("style");
+});
+
+describe("phoneScale", () => {
+  it.each([
+    ["xS", 14, 0.82],
+    ["S", 15, 0.88],
+    ["M", 16, 0.94],
+    ["L", 17, 1],
+    ["xL", 19, 1.12],
+    ["xxL", 21, 1.24],
+    ["xxxL", 23, 1.35],
+    ["AX1", 28, 1.65],
+    ["AX2", 33, 1.94],
+    ["AX3", 40, 2.35],
+    ["AX4", 47, 2.76],
+    ["AX5", 53, 3.12],
+  ])("%s, body %i px, is %f", (_, px, scale) => {
+    expect(phoneScale(px)).toBe(scale);
+  });
+
+  it("stays within the iOS range", () => {
+    expect(phoneScale(9)).toBe(0.82);
+    expect(phoneScale(90)).toBe(3.12);
+  });
+
+  it("is 1 where there is no size to read", () => {
+    expect([NaN, Infinity, 0, -17].map(phoneScale)).toEqual([1, 1, 1, 1]);
+  });
+});
+
+describe("applyTextScale", () => {
+  it("follows the Text Size setting on iOS, leaving no probe behind", () => {
+    onIos("23px");
+    applyTextScale();
+    expect(scales()).toEqual(["1.35", "1.35"]);
+    expect(document.body.children).toHaveLength(0);
+  });
+
+  it("caps bars and other chrome", () => {
+    onIos("53px");
+    applyTextScale();
+    expect(CHROME_CAP).toBe(1.65);
+    expect(scales()).toEqual(["3.12", "1.65"]);
+  });
+
+  it("is 1 off iOS, whatever the probe reads", () => {
+    onIos("53px");
+    vi.stubEnv("TAURI_ENV_PLATFORM", "darwin");
+    applyTextScale();
+    expect(scales()).toEqual(["1", "1"]);
+  });
+});
+
+describe("watchTextScale", () => {
+  it("reads the setting again when the app comes back or the window resizes, until stopped", () => {
+    onIos("17px");
+    const stop = watchTextScale();
+    expect(scales()[0]).toBe("1");
+    body = "23px";
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(scales()[0]).toBe("1.35");
+    body = "28px";
+    window.dispatchEvent(new Event("resize"));
+    expect(scales()[0]).toBe("1.65");
+    stop();
+    body = "14px";
+    window.dispatchEvent(new Event("resize"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(scales()[0]).toBe("1.65");
+  });
+});
