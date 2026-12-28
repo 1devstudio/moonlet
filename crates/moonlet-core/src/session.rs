@@ -5001,7 +5001,7 @@ impl SessionManager {
             if req.delete_branch && !ws.archived && ws.branch != repo.base_branch {
                 git::delete_branch(Path::new(&repo.path), &ws.branch).await?;
                 if req.delete_remote
-                    && let Err(e) = git::delete_remote_branch(Path::new(&repo.path), &ws.branch).await
+                    && let Err(e) = git::delete_remote_branch(Path::new(&repo.path), &ws.branch, req.merged_head.as_deref()).await
                 {
                     done.remote_error = Some(format!("{e:#}"));
                 }
@@ -5032,6 +5032,11 @@ impl SessionManager {
                 w.archived_restore = ws.restore.clone();
                 w.terminals.clear();
                 w.restore.clear();
+                // Archive-on-merge recorded it before archiving (X116): why
+                // origin kept the branch is said in the same change.
+                if let Some(a) = w.auto_archive.as_mut().filter(|a| a.state == moonlet_proto::types::AutoArchiveState::Archived) {
+                    a.reason = done.remote_error.clone().unwrap_or_default();
+                }
             }
             Ok(())
         })?;
@@ -5366,6 +5371,15 @@ impl SessionManager {
         self.prs.set_session(&s.id, found.clone(), now_ms(), &self.live_ids());
         self.pr_changed(&s, saved.as_ref(), found.as_ref());
         Ok(found)
+    }
+
+    /// The head commit of session `id`'s merged PR, as last heard from
+    /// GitHub.
+    pub fn merged_head(&self, id: &str) -> Option<String> {
+        let s = self.session(id).ok()?;
+        let saved = s.pr.and_then(|n| self.prs.merged(&s.project_id, n));
+        let pr = saved.or_else(|| self.prs.session(id)?.pr)?;
+        pr.head_oid.filter(|_| pr.state == "merged")
     }
 
     /// Every live session's PR as last heard from GitHub (X108).
@@ -6136,7 +6150,7 @@ mod tests {
         let req = SessionCreate { name: Some("Built".into()), agent: Some("fake".into()), cols: 80, rows: 24, ..SessionCreate::new(&r.id) };
         let archiving = mgr.clone();
         let on_saved = move |s: Session| async move {
-            archiving.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+            archiving.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         };
         let made = mgr.create_session_prepared(req, |_| async { anyhow::Ok(()) }, on_saved).await;
         assert_eq!(made.map(|s| s.name).map_err(|e| e.to_string()), Err("the session was archived before its terminals started".to_string()));
@@ -6172,7 +6186,7 @@ mod tests {
         let seen = started.clone();
         let on_saved = move |s: Session| async move {
             tokio::spawn(async move {
-                archiving.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+                archiving.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
             });
             while !seen.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -6203,7 +6217,7 @@ mod tests {
         let req = SessionCreate { name: Some("Built".into()), agent: Some("fake".into()), cols: 80, rows: 24, ..SessionCreate::new(&r.id) };
         let (removing, project) = (mgr.clone(), r.id.clone());
         let on_saved = move |s: Session| async move {
-            removing.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+            removing.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
             removing.remove_project(&project).unwrap();
         };
         let made = mgr.create_session_prepared(req, |_| async { anyhow::Ok(()) }, on_saved).await;
@@ -6366,7 +6380,7 @@ mod tests {
         // Archiving frees the worktree path; a new session with the same
         // name gets it, and the PR is the new session's only.
         again
-            .archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: true, delete_remote: false })
+            .archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: true, delete_remote: false, merged_head: None })
             .await
             .unwrap();
         let next = again
@@ -6978,7 +6992,7 @@ done
         let (repo, _home, mgr) = setup().await;
         let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
         let s = mgr.create_session(new_session(&r.id, None)).await.unwrap();
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         mgr.set_auto_archive(&s.id, Some(AutoArchive { pr: 12, state: AutoArchiveState::Archived, reason: String::new(), merged: true })).unwrap();
 
         let back = mgr.unarchive(&s.id).await.unwrap();
@@ -7003,9 +7017,9 @@ done
         req.prompt = None;
         req.tui = true;
         let s = mgr.create_session(req).await.unwrap();
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
 
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: true, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: true, delete_remote: false, merged_head: None }).await.unwrap();
 
         assert!(!Path::new(&s.path).exists());
         let branches = crate::git::git_text(repo.path(), &["branch", "--list", &s.branch]).await.unwrap();
@@ -7030,7 +7044,7 @@ done
         let args = Path::new(&s.path).join("claude-args");
         assert!(!nth_line(&args, 1).await.contains("--continue"));
 
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         assert!(!Path::new(&s.path).exists());
         let back = mgr.unarchive(&s.id).await.unwrap();
 
@@ -7055,7 +7069,7 @@ done
         wait_until("its tabs never closed", || mgr.session(&s.id).unwrap().terminals.is_empty()).await;
 
         let before = crate::paths::now_ms();
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         let archived = mgr.session(&s.id).unwrap();
         assert!(archived.archived_at.is_some_and(|at| at >= before), "{:?}", archived.archived_at);
 
@@ -7229,7 +7243,7 @@ done
         wait_until("the first turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
         assert!(mgr.history(&s.id).is_err(), "a live session has no history");
 
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         assert!(!chats.is_chat(chat));
         let history = mgr.history(&s.id).unwrap();
         assert_eq!(history.len(), 1);
@@ -7239,7 +7253,7 @@ done
         assert_eq!(back.terminals, vec![chat]);
         assert!(chats.state(chat).unwrap().items.iter().any(|i| i.kind == "user" && i.text == "hi"));
 
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         assert_eq!(chats.archived(&s.id).len(), 1);
         mgr.remove_project(&r.id).unwrap();
         assert!(chats.archived(&s.id).is_empty());
@@ -7259,7 +7273,7 @@ done
         wait_until("the first turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
 
         // The branch is still checked out in the kept worktree.
-        assert!(mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: true, delete_remote: false }).await.is_err());
+        assert!(mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: true, delete_remote: false, merged_head: None }).await.is_err());
         let now = mgr.session(&s.id).unwrap();
         assert!(!now.archived);
         assert!(chats.archived(&s.id).is_empty());
@@ -7653,6 +7667,7 @@ done
             remove_worktree: true,
             delete_branch: true,
             delete_remote: false,
+            merged_head: None,
         })
         .await
         .unwrap();
@@ -8219,7 +8234,7 @@ done
         assert!(kinds.contains(&(TerminalKind::Agent, Some("fake".into()))), "{kinds:?}");
         assert!(!kinds.iter().any(|(k, _)| *k == TerminalKind::Shell), "{kinds:?}");
 
-        mgr.archive(SessionArchive { id: src.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: src.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         assert_eq!(mgr.fork_session(&src.id).await.unwrap_err().to_string(), "the session is archived");
     }
 
@@ -8380,7 +8395,7 @@ done
         assert_eq!(mgr.session(&s.id).unwrap().labels, got.labels, "a refused update changes nothing");
 
         // Archived and restored, it keeps them; an empty list removes them all.
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         assert_eq!(mgr.session(&s.id).unwrap().labels, got.labels);
         assert_eq!(mgr.unarchive(&s.id).await.unwrap().labels, got.labels);
         assert_eq!(set(vec![]).unwrap().labels, []);
@@ -8466,7 +8481,7 @@ done
         let docs = mgr.create_session(new_session(&r.id, None)).await.unwrap();
         let elsewhere = mgr.create_session(new_session(&o.id, None)).await.unwrap();
         let gone = mgr.create_session(new_session(&r.id, None)).await.unwrap();
-        mgr.archive(SessionArchive { id: gone.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: gone.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
 
         let err = |id: &str, parent: &str| place(&mgr, id, None, Some(Some(parent))).unwrap_err().to_string();
         assert_eq!(err(&retries.id, &retries.id), "a session cannot be under itself");
@@ -8597,7 +8612,7 @@ done
     }
 
     async fn archive(mgr: &SessionManager, s: &Session) {
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
     }
 
     /// X5's rule per workspace: a project leaves a workspace's last section
@@ -10033,7 +10048,7 @@ done
             mgr.channel_pinned(&c.id, &|_| None).unwrap().spent_today
         };
         assert_eq!(spent(), 0.02);
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         assert_eq!(spent(), 0.02);
         mgr.unarchive(&s.id).await.unwrap();
         assert_eq!(spent(), 0.02);
@@ -10443,7 +10458,7 @@ done
             mgr.link_pr(Path::new(&s.path), number, &url, PrLink::Created, true).unwrap();
             mgr.prs.set_merged(&r.id, &serde_json::from_value(serde_json::json!({"number": number, "url": url, "state": state, "title": "Tables"})).unwrap(), 1);
         }
-        mgr.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id, remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         let boards = serde_json::json!({"tasks": [{"connection": "linear:acme", "key": "SAN-14", "title": "Render tables", "column": "done"}]});
         let draft = mgr.channel_summary(&c.id, None, Some(&boards)).await.unwrap();
         assert!(
@@ -11638,7 +11653,7 @@ done
             mgr.team.get(&t.id).unwrap().spent_today
         };
         assert_eq!(spent(), 0.02);
-        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false }).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: true, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
         assert_eq!(spent(), 0.02);
         mgr.unarchive(&s.id).await.unwrap();
         assert_eq!(spent(), 0.02);

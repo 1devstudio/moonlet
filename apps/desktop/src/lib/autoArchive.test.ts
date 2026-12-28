@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedReason, autoArchiveNote, autoArchivedNow } from "./autoArchive";
+import { archivedReason, autoArchiveNote, autoArchivedNow, keptOnOriginNote } from "./autoArchive";
 import type { Session } from "./protocol";
 
 const session = (id: string, over: Partial<Session> = {}) =>
@@ -28,6 +28,21 @@ describe("a session archived when its PR merged (X116)", () => {
     expect(archivedReason({ pr: 7, state: "archived", merged: false })).toBe("Archived when #7 was closed");
     expect(archivedReason({ pr: 12, state: "restored", merged: true })).toBeNull();
     expect(archivedReason(null)).toBeNull();
+  });
+
+  it("says in the Archived list that the branch was kept on origin", () => {
+    expect(archivedReason({ pr: 12, state: "archived", merged: true, reason: "kept on origin: it has commits its merged PR doesn't have" })).toBe(
+      "Archived when #12 merged · kept on origin: it has commits its merged PR doesn't have",
+    );
+  });
+
+  it("says when the host kept the archived session's branch on origin", () => {
+    const record = { pr: 12, state: "archived" as const, merged: true };
+    const kept = { ...record, reason: "kept on origin: it has commits its merged PR doesn't have" };
+    expect(keptOnOriginNote(session("a", { branch: "moonlet/a", archived: true, auto_archive: kept }))).toBe(
+      "Couldn't delete moonlet/a on origin: kept on origin: it has commits its merged PR doesn't have",
+    );
+    expect(keptOnOriginNote(session("a", { archived: true, auto_archive: record }))).toBeNull();
   });
 
   it("finds the sessions the host just archived, for a toast", () => {

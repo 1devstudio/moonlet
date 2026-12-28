@@ -849,7 +849,8 @@ pub struct AutoArchive {
     /// The PR it is about.
     pub pr: u64,
     pub state: AutoArchiveState,
-    /// Why it waits, was refused or failed; empty once archived.
+    /// Why it waits, was refused or failed. Once archived, why its branch
+    /// was not deleted on origin, else empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reason: String,
     /// Merged, rather than closed without merging.

@@ -837,11 +837,13 @@ async fn archiving_can_delete_the_branch_on_origin_too() {
     let s = new_session(&mut c, &p.id, "Merged work").await;
     git(std::path::Path::new(&s.path), &["push", "-q", "-u", "origin", "HEAD"]);
     assert_eq!(git(&origin, &["branch", "--list", &s.branch]).trim_start_matches(['*', ' ']), s.branch);
+    // The merged PR's head, as the app knows it and the daemon does not.
+    let head = git(std::path::Path::new(&s.path), &["rev-parse", "HEAD"]);
 
     let done: SessionArchived = c
         .request(
             methods::SESSION_ARCHIVE,
-            serde_json::json!({"id": s.id, "delete_branch": true, "delete_remote": true}),
+            serde_json::json!({"id": s.id, "delete_branch": true, "delete_remote": true, "merged_head": head}),
         )
         .await
         .unwrap();
@@ -2157,6 +2159,96 @@ async fn session_once(c: &mut Client, id: &str, done: impl Fn(&moonlet_proto::ty
             return s;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A fake `gh` whose PR #12, made after the session, is in the state the
+/// file `$GH_LOG.state` holds (`OPEN` while there is none), its head the
+/// commit in `$GH_LOG.head`.
+const GH_PR_AT_HEAD_IN_FILE: &str = "#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n\
+     state=OPEN; [ -f \"$GH_LOG.state\" ] && state=$(cat \"$GH_LOG.state\")\n\
+     pr=\"{\\\"number\\\":12,\\\"url\\\":\\\"https://github.com/acme/web/pull/12\\\",\\\"state\\\":\\\"$state\\\",\\\"title\\\":\\\"Gift cards\\\",\\\"isDraft\\\":false,\\\"reviewDecision\\\":\\\"\\\",\\\"statusCheckRollup\\\":[],\\\"headRefOid\\\":\\\"$(cat \"$GH_LOG.head\")\\\",\\\"createdAt\\\":\\\"2099-01-01T00:00:00Z\\\"}\"\n\
+     case \"$1 $2\" in\n\
+     \"pr list\") echo \"[$pr]\";;\n\
+     \"pr view\") echo \"$pr\";;\n\
+     *) exit 1;;\n\
+     esac\n";
+
+/// A session with a commit of its own pushed to a bare origin, that commit
+/// being the head of its PR #12 as `gh` has it. Returns the origin too.
+async fn session_with_pushed_pr(d: &HomeDaemon, c: &mut Client) -> (PathBuf, PathBuf, moonlet_proto::types::Session) {
+    let (origin, repo) = repo_with_origin(d.home.path());
+    let p: moonlet_proto::types::Project = c.request(methods::PROJECT_ADD, serde_json::json!({"path": repo})).await.unwrap();
+    let s = new_session(c, &p.id, "Gift cards").await;
+    let dir = std::path::Path::new(&s.path);
+    git_in(dir, &["commit", "-q", "--allow-empty", "-m", "gift cards"]).unwrap();
+    git_in(dir, &["push", "-q", "-u", "origin", "HEAD"]).unwrap();
+    std::fs::write(d.home.path().join("bin/gh.log.head"), git_in(dir, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+    (origin, repo, s)
+}
+
+/// Pushes one more commit to the session's branch, after its PR's head.
+fn push_after_the_merge(s: &moonlet_proto::types::Session) -> String {
+    let dir = std::path::Path::new(&s.path);
+    git_in(dir, &["commit", "-q", "--allow-empty", "-m", "later"]).unwrap();
+    git_in(dir, &["push", "-q", "origin", "HEAD"]).unwrap();
+    git_in(dir, &["rev-parse", "HEAD"]).unwrap()
+}
+
+/// X55: the user's Archive deletes a merged PR's branch on origin only while
+/// it is at the head the daemon knows, whatever the app sends.
+#[tokio::test]
+async fn archiving_keeps_on_origin_a_branch_that_moved_on_after_its_merge() {
+    use moonlet_proto::types::SessionArchived;
+    for moved in [true, false] {
+        let d = fake_gh_home_daemon(GH_PR_AT_HEAD_IN_FILE).await;
+        let mut c = d.client().await;
+        let (origin, repo, s) = session_with_pushed_pr(&d, &mut c).await;
+        std::fs::write(d.home.path().join("bin/gh.log.state"), "MERGED").unwrap();
+        let pr: serde_json::Value = c.request(methods::GH_PR_STATUS, serde_json::json!({"path": s.path})).await.unwrap();
+        assert_eq!(pr["state"], "merged", "{pr}");
+        let mut ask = serde_json::json!({"id": s.id, "delete_branch": true, "delete_remote": true});
+        if moved {
+            ask["merged_head"] = push_after_the_merge(&s).into();
+        }
+
+        let done: SessionArchived = c.request(methods::SESSION_ARCHIVE, ask).await.unwrap();
+
+        let kept = moved.then(|| "kept on origin: it has commits its merged PR doesn't have".to_string());
+        assert_eq!(done.remote_error, kept, "moved: {moved}");
+        assert_eq!(git_in(&repo, &["branch", "--list", &s.branch]).unwrap(), "");
+        let on_origin = git_in(&origin, &["for-each-ref", "--format=%(subject)", &format!("refs/heads/{}", s.branch)]).unwrap();
+        assert_eq!(on_origin, if moved { "later" } else { "" });
+    }
+}
+
+/// X116: the daemon's own archive does the same.
+#[tokio::test]
+async fn archive_on_merge_keeps_on_origin_a_branch_that_moved_on() {
+    for moved in [true, false] {
+        let d = fake_gh_watch_daemon(GH_PR_AT_HEAD_IN_FILE, 100).await;
+        let mut c = d.client().await;
+        let _: serde_json::Value = c
+            .request(methods::GIT_SET_SETTINGS, serde_json::json!({"archive_on_merge": true, "delete_remote_branch": true}))
+            .await
+            .unwrap();
+        let (origin, repo, s) = session_with_pushed_pr(&d, &mut c).await;
+        if moved {
+            push_after_the_merge(&s);
+        }
+        std::fs::write(d.home.path().join("bin/gh.log.state"), "MERGED").unwrap();
+
+        let after = session_once(&mut c, &s.id, |s| s.archived).await;
+
+        assert!(after.archived, "moved: {moved}: {after:?}");
+        let mut record = serde_json::json!({"pr": 12, "state": "archived", "merged": true});
+        if moved {
+            record["reason"] = "kept on origin: it has commits its merged PR doesn't have".into();
+        }
+        assert_eq!(serde_json::to_value(&after.auto_archive).unwrap(), record, "moved: {moved}");
+        assert_eq!(git_in(&repo, &["branch", "--list", &s.branch]).unwrap(), "");
+        let on_origin = git_in(&origin, &["for-each-ref", "--format=%(subject)", &format!("refs/heads/{}", s.branch)]).unwrap();
+        assert_eq!(on_origin, if moved { "later" } else { "" }, "moved: {moved}");
     }
 }
 

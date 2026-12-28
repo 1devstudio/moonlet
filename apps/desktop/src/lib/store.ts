@@ -7,7 +7,7 @@ import { create } from "zustand";
 import type { RowStyle } from "./sessionRows";
 import { clampSidebarWidth } from "./sidebar";
 import { clampDesignChatWidth } from "./designCanvas";
-import { autoArchivedNow } from "./autoArchive";
+import { autoArchivedNow, keptOnOriginNote } from "./autoArchive";
 import { autoFixNotices } from "./autoFix";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
@@ -1609,6 +1609,8 @@ function handleEvent(e: DaemonEvent) {
       for (const w of autoArchived) {
         const why = w.auto_archive?.merged ? "merged" : "was closed";
         toast(`Archived ${w.name}: #${w.auto_archive?.pr} ${why}`, "info", { label: "Restore", run: () => void import("./actions").then((a) => a.restoreSession(host, w)) });
+        const kept = keptOnOriginNote(w);
+        if (kept) toast(kept, "error");
       }
       // An agent opened a session (X22): say so, and leave the user where they are.
       for (const n of notices) toast(n.text, "info", { label: "Go to", run: () => selectSession(host, n.session) });

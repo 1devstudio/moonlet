@@ -186,6 +186,15 @@ describe("archiveSession", () => {
     expect(daemon.rpc).toHaveBeenCalledWith("local", "session.archive", { id: "s1", remove_worktree: true, delete_branch: true, delete_remote: false });
   });
 
+  it("sends the merged PR's head, which the branch on origin must still be at (X55)", async () => {
+    answers({ remote_error: null });
+    useStore.setState({ gitSettings: { local: { ...DEFAULT_GIT_SETTINGS, delete_remote_branch: true } }, prs: { "local/s1": { ...merged, head_oid: "cd463af7f84581530cb97eafa5ccbc70c9be2646" } } });
+    const done = archiveSession();
+    await vi.runAllTimersAsync();
+    await done;
+    expect(daemon.rpc).toHaveBeenCalledWith("local", "session.archive", { id: "s1", remove_worktree: true, delete_branch: true, delete_remote: true, merged_head: "cd463af7f84581530cb97eafa5ccbc70c9be2646" });
+  });
+
   it("says when origin refused to delete the branch (X55)", async () => {
     answers({ remote_error: "remote rejected" });
     useStore.setState({ gitSettings: { local: { ...DEFAULT_GIT_SETTINGS, delete_remote_branch: true } }, prs: { "local/s1": merged } });

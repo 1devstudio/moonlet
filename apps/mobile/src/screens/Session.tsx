@@ -74,7 +74,7 @@ export function ArchiveSheet({ host, session, pr, onClose }: { host: string; ses
   const archive = (push: boolean) =>
     run(async () => {
       if (push) await rpc(host, M.gitPush, params);
-      const done = await rpc<SessionArchived | boolean>(host, M.sessionArchive, { id: session.id, ...sheet.flags(checked, push) });
+      const done = await rpc<SessionArchived | boolean>(host, M.sessionArchive, { id: session.id, ...sheet.flags(checked, push), merged_head: params.merged_head });
       const note = archivedNote(done, session.branch);
       if (note) setRemoteError(note);
       else showScreen(null);

@@ -1095,7 +1095,7 @@ function HistoryList() {
               selectSession(host, w.id);
             }}>
             {w.name}
-            {why && <span className="block truncate ui-text-11.5 text-faint">{why}</span>}
+            {why && <span className="block whitespace-normal ui-text-11.5 text-faint">{why}</span>}
           </button>
           <IconButton
             title="Restore session"

@@ -23,7 +23,15 @@ export function autoArchiveNote(a: AutoArchive | null | undefined, host: string)
 /** The Archived list's line under a session its host archived. */
 export function archivedReason(a: AutoArchive | null | undefined): string | null {
   if (a?.state !== "archived") return null;
-  return a.merged ? `Archived when #${a.pr} merged` : `Archived when #${a.pr} was closed`;
+  const why = a.merged ? `Archived when #${a.pr} merged` : `Archived when #${a.pr} was closed`;
+  return a.reason ? `${why} · ${a.reason}` : why;
+}
+
+/** The toast for an archive by its host that left the branch on origin,
+ * worded as the user's own Archive words it. */
+export function keptOnOriginNote(s: Session): string | null {
+  const a = s.auto_archive;
+  return a?.state === "archived" && a.reason ? `Couldn't delete ${s.branch} on origin: ${a.reason}` : null;
 }
 
 /** The sessions of `after` that `before` had live and the host has now
