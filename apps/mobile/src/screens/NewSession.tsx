@@ -35,11 +35,11 @@ type Picker = "project" | "agent" | "model" | "base" | "source" | "mode" | null;
 
 function RowButton({ label, value, hint, hintAccent, onClick, icon, mono }: { label: string; value: string; hint?: string; hintAccent?: boolean; onClick: () => void; icon?: ReactNode; mono?: boolean }) {
   return (
-    <button type="button" onClick={onClick} className="flex min-h-[50px] items-center gap-2.5 border-b border-border px-3.5 text-left last:border-b-0">
-      <span className="w-[72px] ui-text-14 text-muted">{label}</span>
-      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+    <button type="button" onClick={onClick} className="flex min-h-[50px] items-center gap-2.5 border-b border-border px-3.5 text-left last:border-b-0 large-text:flex-wrap large-text:gap-y-0 large-text:py-2">
+      <span className="w-[72px] ui-text-14 text-muted large-text:w-full">{label}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 large-text:flex-wrap">
         {icon}
-        <span className={cx("truncate ui-text-15", mono && "font-mono ui-text-14")}>{value}</span>
+        <span className={cx("truncate ui-text-15 large-text:line-clamp-2 large-text:min-w-0 large-text:break-words large-text:whitespace-normal", mono && "font-mono ui-text-14 large-text:break-all")}>{value}</span>
         {hint && <span className={cx("truncate ui-text-12.5", hintAccent ? "text-accent-2" : "text-faint")}>{hint}</span>}
       </span>
       <ChevronRight size={16} className="text-faint" />
@@ -110,7 +110,7 @@ function SourceSheet({ host, project, base, onBranch, onPr, onClose }: { host: s
           found.list.map((b) => (
             <button key={b} type="button" onClick={() => onBranch(b)} className="flex min-h-12 items-center gap-2.5 rounded-[10px] px-3 text-left">
               <GitBranch size={15} className="flex-none text-faint" />
-              <span className="min-w-0 flex-1 truncate font-mono ui-text-14">{b}</span>
+              <span className="min-w-0 flex-1 truncate font-mono ui-text-14 large-text:line-clamp-2 large-text:break-all large-text:whitespace-normal">{b}</span>
             </button>
           ))
         ) : (
@@ -348,13 +348,13 @@ export function NewSessionScreen() {
               <div className="flex flex-col rounded-[14px] border border-border-strong bg-panel">
                 <ImageStrip images={images} onRemove={attached.remove} />
                 <textarea id="task" rows={4} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={c.attachments.length ? c.placeholder : "Describe the task…"} className="resize-none bg-transparent p-3.5 ui-text-15 leading-[1.45] outline-none" />
-                <div className={cx("flex items-center gap-2 border-t border-border px-2 py-1.5", fromTask && "hidden")}>
+                <div className={cx("flex items-center gap-2 border-t border-border px-2 py-1.5 large-text:flex-wrap", fromTask && "hidden")}>
                   <button type="button" aria-label="Dictate" onClick={() => document.getElementById("task")?.focus()} className="flex h-9 w-9 items-center justify-center text-muted">
                     <Mic size={18} />
                   </button>
                   {attach.button && <AttachButton compact onPicked={(files) => (setAttachError(null), void attached.add(files))} />}
                   <span className="flex-1" />
-                  <span className="truncate pr-2 font-mono ui-text-12 text-faint">
+                  <span className="truncate pr-2 font-mono ui-text-12 text-faint large-text:line-clamp-2 large-text:basis-full large-text:break-all large-text:whitespace-normal">
                     {c.branch.name}
                     {c.branch.existing && <span className="font-sans"> · existing branch</span>}
                   </span>
@@ -364,7 +364,7 @@ export function NewSessionScreen() {
               {attach.note && <span className="ui-text-12.5 text-faint">{attach.note}</span>}
             </div>
             {fromTask && (
-              <div className="flex min-h-11 items-center gap-2 rounded-[12px] border border-border bg-panel px-3 ui-text-13">
+              <div className="flex min-h-11 items-center gap-2 rounded-[12px] border border-border bg-panel px-3 ui-text-13 large-text:flex-wrap large-text:py-2">
                 <GitBranch size={14} className="flex-none text-muted" />
                 <span className="min-w-0 flex-1 truncate font-mono">{c.branch.name}</span>
                 <span className="flex-none text-faint">{c.branch.existing ? "existing branch" : `from ${baseName}`}</span>
@@ -409,12 +409,13 @@ export function NewSessionScreen() {
                 <span className="ui-text-12.5 leading-snug text-faint">{modeHelp(mode)}</span>
               </div>
             )}
+            <span className="hidden ui-text-12.5 text-muted large-text:block">{setupLine(c.start, choice.hostLabel, config?.setup)}</span>
           </>
         )}
       </div>
       {choice && (
         <div className="flex flex-col gap-2.5 border-t border-border px-4 pt-3 pb-3">
-          <span className="ui-text-12.5 text-muted">{setupLine(c.start, choice.hostLabel, config?.setup)}</span>
+          <span className="ui-text-12.5 text-muted large-text:hidden">{setupLine(c.start, choice.hostLabel, config?.setup)}</span>
           {(error || branchError) && <span className="ui-text-12.5 text-error">{error ?? branchError}</span>}
           <Btn tone="primary" disabled={busy || !c.create} onClick={() => void start()}>
             {busy ? "Starting…" : "Start session"} <ArrowRight size={16} />

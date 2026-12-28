@@ -62,11 +62,11 @@ export function NewChannelSheet({ host, workspace, onClose }: { host: string; wo
     });
   return (
     <Sheet label="New channel" onClose={onClose}>
-      <div className="grid flex-none grid-cols-[1fr_auto_1fr] items-center px-2 pb-1">
+      <div className="grid flex-none grid-cols-[1fr_auto_1fr] items-center px-2 pb-1 large-text:flex large-text:flex-wrap large-text:justify-between">
         <Btn tone="ghost" className="justify-self-start" onClick={onClose}>
           Cancel
         </Btn>
-        <h2 className="m-0 chrome-text-16 font-semibold">New channel</h2>
+        <h2 className="m-0 chrome-text-16 font-semibold large-text:-order-1 large-text:basis-full large-text:text-center">New channel</h2>
         <Btn tone="ghost" className="justify-self-end font-semibold !text-fg" disabled={busy || !made.ok} onClick={create}>
           {busy ? "Creating…" : "Create"}
         </Btn>
@@ -312,11 +312,11 @@ export function RenameChannelSheet({ host, c, onClose }: { host: string; c: Chan
           if (slug && !busy) save();
         }}
       >
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center px-2">
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center px-2 large-text:flex large-text:flex-wrap large-text:justify-between">
           <Btn tone="ghost" className="justify-self-start" onClick={onClose}>
             Cancel
           </Btn>
-          <h2 className="m-0 chrome-text-16 font-semibold">Rename channel</h2>
+          <h2 className="m-0 chrome-text-16 font-semibold large-text:-order-1 large-text:basis-full large-text:text-center">Rename channel</h2>
           <Btn type="submit" tone="ghost" className="justify-self-end font-semibold !text-fg" disabled={busy || !slug}>
             Save
           </Btn>
