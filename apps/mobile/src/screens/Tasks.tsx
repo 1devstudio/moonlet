@@ -114,7 +114,7 @@ function TaskCard({ c, b, failure }: { c: CardView; b: PhoneBoard; failure: stri
   const waiting = useTaskMoves()[c.id]?.waiting;
   return (
     <article className={cx("flex flex-col gap-2 rounded-[12px] border bg-panel p-3", c.needsYou ? "border-[rgba(242,201,76,0.45)]" : "border-[#242424]")}>
-      <div className="flex items-center gap-[7px] ui-text-12 text-muted">
+      <div className="flex items-center gap-[7px] ui-text-12 text-muted large-text:-order-1 large-text:flex-wrap">
         <span className="font-mono text-fg">{c.key}</span>
         {c.type && <span className="text-faint">{c.type}</span>}
         <PriorityBars priority={c.priority} />
@@ -122,19 +122,19 @@ function TaskCard({ c, b, failure }: { c: CardView; b: PhoneBoard; failure: stri
         {c.points && <span className="font-mono ui-text-11.5 text-faint">{c.points}</span>}
         {c.initials && <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-raised text-[10.5px] font-semibold text-muted">{c.initials}</span>}
       </div>
-      <button type="button" onClick={onOpen} className="text-left ui-text-15 leading-[1.35] font-medium">
+      <button type="button" onClick={onOpen} className="text-left ui-text-15 leading-[1.35] font-medium large-text:-order-2">
         {c.title}
       </button>
       {c.line && <span className="-mt-1 ui-text-12.5 text-faint">{c.line}</span>}
       {c.rows.map((r) => (
-        <button key={r.id} type="button" onClick={() => showScreen({ kind: "session", host: b.host, id: r.id, tab: "chat" })} className="flex min-h-9 items-center gap-2 rounded-[9px] bg-raised px-2.5 text-left ui-text-13">
+        <button key={r.id} type="button" onClick={() => showScreen({ kind: "session", host: b.host, id: r.id, tab: "chat" })} className="flex min-h-9 items-center gap-2 rounded-[9px] bg-raised px-2.5 text-left ui-text-13 large-text:flex-wrap large-text:py-2">
           <StateGlyph state={r.state} />
           <span className="min-w-0 flex-1 truncate">{r.name}</span>
-          <span className={cx("ui-text-12 whitespace-nowrap", META_TONE[r.meta.tone])}>{r.meta.text}</span>
+          <span className={cx("ui-text-12 whitespace-nowrap large-text:basis-full large-text:whitespace-normal", META_TONE[r.meta.tone])}>{r.meta.text}</span>
         </button>
       ))}
       {!c.rows.length && (
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 large-text:flex-wrap">
           <span className="flex-1 ui-text-12.5 text-faint">{c.empty}</span>
           <button
             type="button"
@@ -147,7 +147,7 @@ function TaskCard({ c, b, failure }: { c: CardView; b: PhoneBoard; failure: stri
         </div>
       )}
       {c.drift && (
-        <div className="flex items-center gap-2 rounded-[9px] border border-[rgba(217,119,87,0.4)] bg-[rgba(217,119,87,0.07)] py-1.5 pr-1.5 pl-2.5">
+        <div className="flex items-center gap-2 rounded-[9px] border border-[rgba(217,119,87,0.4)] bg-[rgba(217,119,87,0.07)] py-1.5 pr-1.5 pl-2.5 large-text:flex-col large-text:items-stretch">
           <span className="min-w-0 flex-1 ui-text-12.5 text-accent-2">{c.drift.text}</span>
           <button type="button" onClick={fix} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-[8px] bg-accent px-[11px] ui-text-12.5 font-semibold text-bg">
             {c.drift.fix}
@@ -190,7 +190,7 @@ function Switcher({ shown, onClose }: { shown: string | null; onClose: () => voi
         {!groups.length && <p className="px-3 ui-text-14 text-muted">No board matches.</p>}
         {groups.map((g) => (
           <div key={g.name} className="flex flex-col">
-            <div className="flex px-3 pb-1 ui-text-11.5 tracking-[0.06em] text-faint uppercase">
+            <div className="flex px-3 pb-1 ui-text-11.5 tracking-[0.06em] text-faint uppercase large-text:flex-wrap large-text:gap-x-2">
               <span className="flex-1">{g.name}</span>
               <span className="tracking-normal normal-case">{g.hint}</span>
             </div>
@@ -214,7 +214,7 @@ function Switcher({ shown, onClose }: { shown: string | null; onClose: () => voi
 
 function ColumnTabs({ columns, shown, onPick }: { columns: ColumnTab[]; shown: string | null; onPick: (name: string) => void }) {
   return (
-    <div role="tablist" aria-label="Columns" className="flex flex-none gap-1.5 overflow-x-auto border-b border-border px-4 pt-3 pb-2.5">
+    <div role="tablist" aria-label="Columns" className="flex flex-none gap-1.5 overflow-x-auto border-b border-border px-4 pt-3 pb-2.5 large-text:flex-wrap">
       {columns.map((c) => {
         const on = c.name === shown;
         return (
@@ -258,7 +258,7 @@ export function TasksScreen() {
   const details = useSessionsDetails(current?.host ?? null, sessions);
 
   const head = (
-    <div className="flex items-center gap-2.5">
+    <div className="flex items-center gap-2.5 large-text:flex-wrap">
       <h1 className="m-0 chrome-text-28 font-semibold tracking-[-0.01em]">Tasks</h1>
       <span className="flex-1" />
       {current && (
@@ -293,8 +293,9 @@ export function TasksScreen() {
   const canCreate = createsInColumn(shownColumn);
   const mark = (trackerOf(current.board.connection) ?? "github").charAt(0).toUpperCase();
 
+  // At large sizes the header leaves the cards no room of their own, so the whole board scrolls.
   return (
-    <div className="relative flex h-full flex-col">
+    <div className={cx("relative flex h-full flex-col", !lanes && "large-text:overflow-y-auto")}>
       <header className="flex flex-none flex-col gap-3 px-4" style={{ paddingTop: "calc(var(--safe-top) + 14px)" }}>
         {head}
         {query !== null && <input autoFocus aria-label="Key or title" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Key or title" className="h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 scaled-text:shrink-0 rounded-[10px] border border-border-strong bg-raised px-3 ui-text-15 outline-none" />}
@@ -306,7 +307,7 @@ export function TasksScreen() {
           </span>
           <ChevronDown size={16} className="text-muted" />
         </button>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 large-text:flex-wrap">
           <button
             type="button"
             onClick={() => updateSettings({ mine: { ...mineBoards, [current.key]: !mine } })}
@@ -381,13 +382,13 @@ export function TasksScreen() {
       ) : (
         <>
           <ColumnTabs columns={screen.columns} shown={shownColumn} onPick={(name) => updateSettings({ columns: { ...savedColumns, [current.key]: name } })} />
-          <main className="scroll flex min-h-0 flex-1 flex-col gap-2.5 px-4 pt-3 pb-12">
+          <main className="scroll flex min-h-0 flex-1 flex-col gap-2.5 px-4 pt-3 pb-12 large-text:flex-none large-text:overflow-visible large-text:pb-3">
             {[screen.attention, screen.problem].filter(Boolean).map((line) => (
               <p key={line} className="m-0 ui-text-12.5 leading-snug text-muted">
                 {line}
               </p>
             ))}
-            <div className="flex items-center gap-2 ui-text-12.5 text-muted">
+            <div className="flex items-center gap-2 ui-text-12.5 text-muted large-text:flex-wrap">
               <span>{column?.line}</span>
               <span className="flex-1" />
               {canCreate && (
@@ -403,7 +404,7 @@ export function TasksScreen() {
           </main>
         </>
       )}
-      <div className="pointer-events-none absolute right-0 bottom-0 left-0 flex items-center gap-[7px] bg-[linear-gradient(transparent,#121212_40%)] px-4 pt-4 pb-2 ui-text-12" style={{ color: foot.open ? "#7d7d7d" : "#8c8c8c" }}>
+      <div className={cx("pointer-events-none absolute right-0 bottom-0 left-0 flex items-center gap-[7px] bg-[linear-gradient(transparent,#121212_40%)] px-4 pt-4 pb-2 ui-text-12", !lanes && "large-text:static large-text:flex-none large-text:bg-none")} style={{ color: foot.open ? "#7d7d7d" : "#8c8c8c" }}>
         <span className="h-1.5 w-1.5 flex-none rounded-full" style={{ background: foot.open ? "#3ecf6e" : "#7d7d7d" }} />
         <span className="truncate">{foot.text}</span>
       </div>

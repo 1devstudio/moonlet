@@ -108,7 +108,7 @@ function Comments({ b, t }: { b: PhoneBoard; t: Detail }) {
           {v.more}
         </button>
       )}
-      <div className="flex items-end gap-2">
+      <div className="flex items-end gap-2 large-text:flex-col large-text:items-stretch">
         <textarea
           aria-label="Leave a comment"
           value={draft}
@@ -116,7 +116,7 @@ function Comments({ b, t }: { b: PhoneBoard; t: Detail }) {
           onChange={(ev) => setCommentDraft(t.task, ev.target.value)}
           placeholder="Leave a comment"
           rows={2}
-          className="min-h-16 min-w-0 flex-1 resize-none rounded-[12px] border border-border-strong bg-panel px-3 py-2.5 ui-text-15 outline-none"
+          className="min-h-16 min-w-0 flex-1 large-text:flex-none resize-none rounded-[12px] border border-border-strong bg-panel px-3 py-2.5 ui-text-15 outline-none"
         />
         <Btn tone="primary" className="h-11 scaled-text:h-auto scaled-text:min-h-11 px-4" disabled={!draft.trim() || e?.posting} onClick={() => void postComment(b, t.task)}>
           {e?.posting ? "Posting…" : "Comment"}
@@ -175,7 +175,7 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
           </div>
           {failures[t.id] && <span className="ui-text-12.5 text-error">{failures[t.id]}</span>}
           {moving[t.id]?.waiting && <span className="ui-text-12.5 text-faint">Waits for moonlet on {b.snapshot.from}</span>}
-          <dl className="m-0 grid grid-cols-[88px_1fr] items-center gap-x-3 gap-y-2.5 ui-text-14">
+          <dl className="m-0 grid grid-cols-[88px_1fr] items-center gap-x-3 gap-y-2.5 ui-text-14 large-text:grid-cols-1 large-text:gap-y-1">
             {t.assignee && (
               <>
                 <dt className="text-muted">Assignee</dt>
@@ -212,7 +212,7 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
               <span className="h-2 w-2 rounded-full bg-accent" /> Out of sync
             </span>
             <p className="m-0 ui-text-14 leading-[1.45]">{sync.why}</p>
-            <div className="flex gap-2">
+            <div className="flex gap-2 large-text:flex-col">
               <button type="button" onClick={() => fixCard(b, t.card!, () => setCleaning(true))} className="h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 flex-1 rounded-[10px] bg-accent ui-text-14.5 font-semibold text-bg">
                 {sync.fix}
               </button>
@@ -224,7 +224,7 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
         )}
 
         <section aria-labelledby="task-sessions" className="flex flex-col gap-2.5">
-          <div className="flex items-center">
+          <div className="flex items-center large-text:flex-wrap large-text:gap-2">
             <h2 id="task-sessions" className="eyebrow m-0 flex-1">
               Sessions {t.sessions.length}
             </h2>
@@ -235,23 +235,23 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
           {!t.sessions.length && !t.worktrees.length && <p className="m-0 ui-text-13.5 text-faint">No sessions yet.</p>}
           {t.sessions.map((s) => (
             <div key={s.id} className={cx("flex flex-col gap-1.5 rounded-[12px] border bg-panel p-3", s.waiting ? "border-[rgba(242,201,76,0.45)]" : "border-[#242424]")}>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 large-text:flex-wrap">
                 <StateGlyph state={s.state} />
-                <span className="min-w-0 flex-1 truncate ui-text-15 font-medium">{s.name}</span>
+                <span className="min-w-0 flex-1 truncate ui-text-15 font-medium large-text:basis-3/4">{s.name}</span>
                 <button type="button" onClick={() => showScreen({ kind: "session", host: b.host, id: s.id, tab: "chat" })} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-[8px] bg-fg px-3 ui-text-13.5 font-semibold text-bg">
                   Open
                 </button>
               </div>
-              <span className="flex items-center gap-2 font-mono ui-text-12 text-faint">
+              <span className="flex items-center gap-2 font-mono ui-text-12 text-faint large-text:flex-wrap">
                 <span className="min-w-0 truncate">{s.where}</span>
                 <DiffStat add={s.add} del={s.del} />
               </span>
-              <span className="flex items-center gap-1.5 ui-text-12.5 text-muted">
+              <span className="flex items-center gap-1.5 ui-text-12.5 text-muted large-text:flex-wrap">
                 <AgentIcon agent={s.agent} size={13} />
                 <span className={cx(s.state === "blocked" && "text-blocked")}>{[s.word, s.ask].filter(Boolean).join(" · ")}</span>
               </span>
               {s.pr && (
-                <span className="flex items-center gap-1.5 ui-text-12.5 text-muted">
+                <span className="flex items-center gap-1.5 ui-text-12.5 text-muted large-text:flex-wrap">
                   <GitPullRequest size={13} />
                   <span className={PR_TONE[s.pr.tone]}>{s.pr.text}</span>
                   {s.pr.checks && <span>· {s.pr.checks}</span>}
@@ -262,7 +262,7 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
             </div>
           ))}
           {t.worktrees.map((w) => (
-            <div key={w.path} className="flex items-center gap-2.5 rounded-[12px] border border-dashed border-border-strong p-3">
+            <div key={w.path} className="flex items-center gap-2.5 rounded-[12px] border border-dashed border-border-strong p-3 large-text:flex-wrap">
               <GitBranch size={15} className="text-muted" />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate font-mono ui-text-13">{w.branch}</span>
@@ -313,8 +313,8 @@ function TaskBody({ board, task, b, t }: { board: string; task: string; b: Phone
             </button>
             {activity &&
               t.activity.map((e, i) => (
-                <div key={i} className="flex gap-3 px-3 pb-2 ui-text-13">
-                  <span className="w-[72px] flex-none font-mono ui-text-12 text-faint">{e.when}</span>
+                <div key={i} className="flex gap-3 px-3 pb-2 ui-text-13 large-text:flex-col large-text:gap-0">
+                  <span className="w-[72px] flex-none font-mono ui-text-12 text-faint large-text:w-auto">{e.when}</span>
                   <span className="text-muted">{e.text}</span>
                 </div>
               ))}
@@ -368,12 +368,12 @@ export function TaskScreen({ board, task, created }: { board: string; task: stri
 
   return (
     <div className="flex h-full flex-col">
-      <header className="flex flex-none items-center gap-2 px-3 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}>
+      <header className="flex flex-none items-center gap-2 px-3 pb-2 large-text:flex-wrap" style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}>
         <button type="button" aria-label="Back" onClick={back} className="flex h-10 w-9 items-center justify-center text-fg">
           <ChevronLeft size={22} />
         </button>
         <TrackerMark mark={t.mark} />
-        <span className="font-mono chrome-text-15 font-semibold">{t.key}</span>
+        <span className="font-mono chrome-text-15 font-semibold whitespace-nowrap">{t.key}</span>
         <button type="button" aria-label={copied ? "Copied" : `Copy ${t.key}`} onClick={copy} className="flex h-9 w-9 items-center justify-center text-muted">
           {copied ? <Check size={15} /> : <Copy size={15} />}
         </button>

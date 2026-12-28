@@ -478,7 +478,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
             <input autoFocus={typing} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 w-full rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
           </div>
         )}
-        <div className="flex gap-2 overflow-x-auto px-4 pt-3 pb-3">
+        <div className="flex gap-2 overflow-x-auto px-4 pt-3 pb-3 large-text:flex-wrap">
           {chips(all).map((c) => (
             <button
               key={c.id}

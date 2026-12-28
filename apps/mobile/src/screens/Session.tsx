@@ -219,14 +219,14 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
 
   // The design's segmented tabs; Chat carries a dot while the session needs the user.
   const tabNav = (list: SessionTab[], on: SessionTab, place: string) => (
-    <nav className={cx(place, "grid flex-none rounded-[12px] border border-border bg-panel p-[3px]", TAB_GRID[list.length].cols)}>
+    <nav className={cx(place, "grid flex-none rounded-[12px] border border-border bg-panel p-[3px] large-text:flex large-text:overflow-x-auto", TAB_GRID[list.length].cols)}>
       {list.map((t) => (
         <button
           key={t}
           type="button"
           aria-current={on === t ? "page" : undefined}
           onClick={() => go(t)}
-          className={cx("pointer-hover flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center justify-center gap-1 rounded-[9px]", TAB_GRID[list.length].text, on === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}
+          className={cx("pointer-hover flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center justify-center gap-1 rounded-[9px] large-text:flex-none large-text:px-3", TAB_GRID[list.length].text, on === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}
         >
           {TAB_LABEL[t]}
           {t === "chat" && on !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
