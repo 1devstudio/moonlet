@@ -233,7 +233,8 @@ function RoutineSheet({ host, t, editing, onClose }: { host: string; t: Teammate
   const save = (patch: Parameters<typeof updateTeammate>[1]) => void run(() => updateTeammate(host, patch)).then((ok) => ok && onClose());
   return (
     <Sheet label={title} onClose={onClose}>
-      <div className="scroll flex flex-col gap-3 px-4 pb-2">
+      {/* On a short screen the sheet scrolls; a shrinking child would cut its rows off. */}
+      <div className="scroll flex flex-col gap-3 px-4 pb-2 *:shrink-0">
         <span className="text-[16px] font-semibold">{title}</span>
         <input aria-label="Name" value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Hand to QA" className={field} />
         <div role="radiogroup" aria-label="When" className="flex flex-col overflow-hidden rounded-[10px] border border-border-strong">
