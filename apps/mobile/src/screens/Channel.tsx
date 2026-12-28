@@ -63,7 +63,7 @@ function PostView({ host, p, archived, nameOf, run }: { host: string; p: Post; a
           </span>
         )}
         <span className="truncate font-semibold text-fg">{head.who}</span>
-        <span className="min-w-0 flex-1 truncate">{head.to}</span>
+        <span className="min-w-0 flex-1 truncate large-text:basis-full">{head.to}</span>
         <span className="flex-none text-faint">{time(p.at)}</span>
       </div>
       {p.text && <Markdown text={p.text} />}
@@ -268,7 +268,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
                     {POST_ICON.blocker}
                     Blocker
                   </span>
-                  <span className="min-w-0 flex-1 truncate font-semibold text-fg">{who}</span>
+                  <span className="min-w-0 flex-1 truncate font-semibold text-fg large-text:basis-full">{who}</span>
                   {p.ask.asked_at && <span className="flex-none text-faint">{time(p.ask.asked_at)}</span>}
                 </div>
                 <span className="ui-text-15">

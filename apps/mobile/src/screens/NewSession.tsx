@@ -87,7 +87,7 @@ function SourceSheet({ host, project, base, onBranch, onPr, onClose }: { host: s
   return (
     <Sheet label="Start from a branch or PR" onClose={onClose}>
       <div className="flex flex-col gap-2 px-4 pb-1">
-        <div className="grid grid-cols-2 rounded-[10px] bg-raised p-[3px]">
+        <div className="grid grid-cols-2 rounded-[10px] bg-raised p-[3px] large-text:grid-cols-1">
           {(["branch", "pr"] as const).map((t) => (
             <button key={t} type="button" onClick={() => (setTab(t), setQ(""))} className={cx("h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 rounded-[8px] ui-text-13.5", tab === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
               {t === "branch" ? "Branches" : "Pull requests"}
@@ -115,9 +115,9 @@ function SourceSheet({ host, project, base, onBranch, onPr, onClose }: { host: s
           ))
         ) : (
           found.list.map((i) => (
-            <button key={i.number} type="button" onClick={() => onPr(i)} className="flex min-h-12 items-center gap-2.5 rounded-[10px] px-3 text-left">
+            <button key={i.number} type="button" onClick={() => onPr(i)} className="flex min-h-12 items-center gap-2.5 rounded-[10px] px-3 text-left large-text:flex-wrap large-text:gap-y-0">
               <span className="min-w-12 flex-none whitespace-nowrap font-mono ui-text-13 text-faint">#{i.number}</span>
-              <span className="min-w-0 flex-1 truncate ui-text-15">{i.title}</span>
+              <span className="min-w-0 flex-1 truncate ui-text-15 large-text:basis-full">{i.title}</span>
             </button>
           ))
         )}
@@ -329,11 +329,11 @@ export function NewSessionScreen() {
           <>
             <div className="flex flex-col gap-2">
               {fromTask ? (
-                <div className="flex min-h-12 items-center gap-2 rounded-[12px] border border-border bg-panel pr-1 pl-3">
+                <div className="flex min-h-12 items-center gap-2 rounded-[12px] border border-border bg-panel pr-1 pl-3 large-text:flex-wrap">
                   <TrackerMark mark={(trackerOf(fromTask.connection) ?? "github").charAt(0).toUpperCase()} />
                   <span className="flex-none font-mono ui-text-14 font-semibold">{fromTask.key}</span>
-                  <span className="min-w-0 flex-1 truncate ui-text-14">{fromTask.title}</span>
-                  <button type="button" aria-label={`Start without ${fromTask.key}`} onClick={() => useApp.setState({ newFrom: null })} className="flex h-9 w-9 flex-none items-center justify-center text-faint">
+                  <span className="min-w-0 flex-1 truncate ui-text-14 large-text:order-1 large-text:basis-full large-text:pb-2">{fromTask.title}</span>
+                  <button type="button" aria-label={`Start without ${fromTask.key}`} onClick={() => useApp.setState({ newFrom: null })} className="flex h-9 w-9 flex-none items-center justify-center text-faint large-text:ml-auto">
                     <X size={16} />
                   </button>
                 </div>
@@ -399,7 +399,7 @@ export function NewSessionScreen() {
             {agent === "claude" && !fromTask && (
               <div className="flex flex-col gap-2">
                 <span className="ui-text-13 text-muted">Mode</span>
-                <div className="grid grid-cols-4 rounded-[10px] bg-panel p-[3px]">
+                <div className="grid grid-cols-4 rounded-[10px] bg-panel p-[3px] large-text:grid-cols-2">
                   {MODES.map((m) => (
                     <button key={m.id} type="button" onClick={() => setMode(m.id)} className={cx("h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 rounded-[8px] ui-text-13.5", mode === m.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
                       {m.label}
@@ -416,7 +416,7 @@ export function NewSessionScreen() {
       {choice && (
         <div className="flex flex-col gap-2.5 border-t border-border px-4 pt-3 pb-3">
           <span className="ui-text-12.5 text-muted large-text:hidden">{setupLine(c.start, choice.hostLabel, config?.setup)}</span>
-          {(error || branchError) && <span className="ui-text-12.5 text-error">{error ?? branchError}</span>}
+          {(error || branchError) && <span role="alert" className="ui-text-12.5 text-error large-text:max-h-[25vh] large-text:overflow-y-auto large-text:[overflow-wrap:anywhere]">{error ?? branchError}</span>}
           <Btn tone="primary" disabled={busy || !c.create} onClick={() => void start()}>
             {busy ? "Starting…" : "Start session"} <ArrowRight size={16} />
           </Btn>
