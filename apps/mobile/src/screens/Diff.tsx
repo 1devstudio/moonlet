@@ -138,12 +138,13 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
           <ChevronDown size={20} />
         </button>
       </header>
-      <main className="scroll min-h-0 flex-1 pb-4 large-text:min-h-[55%]">
+      <main className="scroll min-h-0 flex-1 pb-4 large-text:min-h-[55%] large-text:[container-type:inline-size]">
         {text === null && <div className="p-6 ui-text-14 text-muted">Loading the diff…</div>}
         {text !== null && rows.length === 0 && <div className="p-6 ui-text-14 text-muted">{text.startsWith("Cannot") ? text : "No textual changes."}</div>}
+        <div className="contents large-text:block large-text:w-max large-text:min-w-full">
         {rows.map((r, i) =>
           r.kind === "hunk" ? (
-            <div key={i} className="mt-2 flex items-center gap-2 border-y border-border bg-panel px-3 py-1.5 large-text:sticky large-text:left-0 large-text:flex-wrap">
+            <div key={i} className="mt-2 flex items-center gap-2 border-y border-border bg-panel px-3 py-1.5 large-text:flex-wrap large-text:sticky large-text:left-0 large-text:w-[100cqw]">
               <span className="min-w-0 flex-1 truncate font-mono ui-text-11.5 text-faint large-text:basis-full large-text:break-all large-text:whitespace-normal">{r.header}</span>
               {editable && (
                 <>
@@ -166,7 +167,7 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
             <div key={i}>
               <Line row={r} commenting={comment?.row === i} onComment={() => setComment({ row: i, text: "" })} />
               {comment?.row === i && (
-                <div className="flex flex-col gap-2 border-y border-border bg-panel px-3 py-2.5">
+                <div className="flex flex-col gap-2 border-y border-border bg-panel px-3 py-2.5 large-text:sticky large-text:left-0 large-text:w-[100cqw]">
                   <label htmlFor="cm" className="flex items-center gap-1.5 ui-text-12.5 text-muted">
                     <AgentIcon agent="claude" size={13} /> Comment to Claude on line {r.new ?? r.old}
                   </label>
@@ -189,6 +190,7 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
             </div>
           ),
         )}
+        </div>
       </main>
       <div className="flex items-center gap-2 border-t border-border px-4 pt-2.5 large-text:flex-wrap" style={{ paddingBottom: "max(var(--safe-bottom), 10px)" }}>
         <span className="flex-1 ui-text-12 text-faint">Long-press a line to comment</span>
