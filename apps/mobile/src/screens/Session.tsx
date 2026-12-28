@@ -219,14 +219,14 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
 
   // The design's segmented tabs; Chat carries a dot while the session needs the user.
   const tabNav = (list: SessionTab[], on: SessionTab, place: string) => (
-    <nav className={cx(place, "grid flex-none rounded-[12px] border border-border bg-panel p-[3px] large-text:flex large-text:overflow-x-auto", TAB_GRID[list.length].cols)}>
+    <nav className={cx(place, "grid flex-none rounded-[12px] border border-border bg-panel p-[3px] scaled-text:flex scaled-text:overflow-x-auto", TAB_GRID[list.length].cols)}>
       {list.map((t) => (
         <button
           key={t}
           type="button"
           aria-current={on === t ? "page" : undefined}
           onClick={() => go(t)}
-          className={cx("pointer-hover flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center justify-center gap-1 rounded-[9px] large-text:flex-none large-text:px-3", TAB_GRID[list.length].text, on === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}
+          className={cx("pointer-hover flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center justify-center gap-1 rounded-[9px] scaled-text:shrink-0 scaled-text:grow scaled-text:px-3", TAB_GRID[list.length].text, on === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}
         >
           {TAB_LABEL[t]}
           {t === "chat" && on !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
@@ -278,8 +278,8 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         </header>
         {panes.tabs.length > 0 && tabNav(panes.tabs, shown, "mx-4 mb-2")}
         {centralLabel && readOnlyLine(session, centralLabel) && (
-          <div role="status" className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 ui-text-13 text-muted">
-            <span className="min-w-0 flex-1">{readOnlyLine(session, centralLabel)}</span>
+          <div role="status" className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 ui-text-13 text-muted large-text:flex-col large-text:items-stretch large-text:gap-2">
+            <span className="min-w-0 flex-1 large-text:flex-none large-text:max-h-[20vh] large-text:overflow-y-auto">{readOnlyLine(session, centralLabel)}</span>
             {central && continueOffer(session, centralLabel) && (
               <Btn
                 disabled={continuing || wait > 0}
@@ -299,12 +299,12 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         )}
         {continuedNote && (
           <button type="button" role="status" aria-label={`${continuedNote} Dismiss`} onClick={() => dismissNote(id)} className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 text-left ui-text-13 text-muted">
-            <span className="min-w-0 flex-1">{continuedNote}</span>
+            <span className="min-w-0 flex-1 large-text:max-h-[20vh] large-text:overflow-y-auto">{continuedNote}</span>
             <X size={15} className="flex-none text-faint" />
           </button>
         )}
         {continueError && (
-          <p role="alert" className="m-0 flex-none border-b border-border bg-panel px-4 py-2 ui-text-13 leading-snug text-error">
+          <p role="alert" className="m-0 flex-none border-b border-border bg-panel px-4 py-2 ui-text-13 leading-snug text-error large-text:max-h-[20vh] large-text:overflow-y-auto">
             {continueError}
           </p>
         )}
