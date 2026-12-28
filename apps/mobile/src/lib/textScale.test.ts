@@ -1,14 +1,30 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyTextScale, CHROME_CAP, phoneScale, watchTextScale } from "./textScale";
+import source from "./textScale.ts?raw";
 
-/** WebKit's computed size for `-apple-system-body`, which jsdom doesn't know. */
+/** WebKit's computed size for `-apple-system-body`, which jsdom doesn't know.
+ *  As in the app, whose CSP drops `style` attributes, only a font set through
+ *  CSSOM counts. jsdom throws the keyword away, so its setter is watched. */
 let body = "17px";
 const realStyle = window.getComputedStyle.bind(window);
 function onIos(size: string) {
   body = size;
   vi.stubEnv("TAURI_ENV_PLATFORM", "ios");
+
+  const setAttribute = Element.prototype.setAttribute;
+  vi.spyOn(Element.prototype, "setAttribute").mockImplementation(function (this: Element, name: string, value: string) {
+    if (name !== "style") setAttribute.call(this, name, value);
+  });
+
+  let proto = Object.getPrototypeOf(document.createElement("span").style);
+  while (!Object.getOwnPropertyDescriptor(proto, "font")) proto = Object.getPrototypeOf(proto);
+  const inBodyFont = new WeakSet<object>();
+  vi.spyOn(proto as CSSStyleDeclaration, "font", "set").mockImplementation(function (this: CSSStyleDeclaration, value: string) {
+    if (value === "-apple-system-body") inBodyFont.add(this);
+  });
+
   vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) =>
-    el.getAttribute("style")?.includes("-apple-system-body") ? ({ fontSize: body } as CSSStyleDeclaration) : realStyle(el, pseudo),
+    inBodyFont.has((el as HTMLElement).style) ? ({ fontSize: body } as CSSStyleDeclaration) : realStyle(el, pseudo),
   );
 }
 
@@ -54,6 +70,12 @@ describe("applyTextScale", () => {
     applyTextScale();
     expect(scales()).toEqual(["1.35", "1.35"]);
     expect(document.body.children).toHaveLength(0);
+  });
+
+  // A guard beside the behaviour above: the app's CSP drops `style` attributes,
+  // which neither jsdom nor the dev server does, so one would pass unnoticed.
+  it("never styles the probe with a style attribute", () => {
+    expect(source).not.toMatch(/setAttribute\(\s*["'`]style/);
   });
 
   it("caps bars and other chrome", () => {

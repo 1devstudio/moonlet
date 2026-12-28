@@ -14,7 +14,8 @@ export function phoneScale(bodyPx: number): number {
 
 function bodySize(doc: Document): number {
   const probe = doc.createElement("span");
-  probe.setAttribute("style", "font: -apple-system-body; position:absolute; visibility:hidden; pointer-events:none");
+  // Through CSSOM: the app's CSP drops `style` attributes.
+  Object.assign(probe.style, { font: "-apple-system-body", position: "absolute", top: "0", left: "0", visibility: "hidden", pointerEvents: "none" });
   doc.body.append(probe);
   const px = parseFloat(doc.defaultView!.getComputedStyle(probe).fontSize);
   probe.remove();
