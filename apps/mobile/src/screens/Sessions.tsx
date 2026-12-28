@@ -3,13 +3,13 @@
 // and what waits.
 
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDown, ChevronDown, ChevronRight, Hash, HelpCircle, Loader2, MessageCircleQuestion, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
+import { ArrowDown, ChevronDown, ChevronRight, Hash, HelpCircle, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
 import { baseChip } from "@desktop/lib/baseSync";
 import { numberColumn, rowStyle, taskGroups } from "@desktop/lib/sessionRows";
 import { channelSessionMark } from "@desktop/lib/channels";
-import { BADGE_TONE, BranchIcon, cellOf, ProjectMarkView, RowGlyph, RowLabels, RowView, TaskGroupList, type RowCell } from "@desktop/components/SessionRowView";
+import { cellOf, ProjectMarkView, RowBadges, RowGlyph, RowLabels, RowView, TaskGroupList, type RowCell } from "@desktop/components/SessionRowView";
 import { useLargeText } from "../lib/textScale";
 import { dropScroll, newSessionIn, showScreen, takeScroll, updateSettings, useApp, useShownWorkspace } from "../lib/app";
 import { useBase, useGitStatus, usePr, useSeen } from "../lib/rowDetails";
@@ -177,19 +177,7 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
               <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 empty:hidden [&_[data-labels]]:flex-wrap [&_[data-labels]>span:first-child]:h-auto [&_[data-labels]>span:first-child]:max-w-full [&_[data-labels]>span:first-child]:leading-normal [&_[data-labels]>span:first-child]:whitespace-normal">
                 {marks}
                 <RowLabels labels={r.session.labels} />
-                {badge &&
-                  (badge.icon ? (
-                    <span role="img" aria-label={badge.text} title={badge.text} className={cx("flex shrink-0", BADGE_TONE[badge.tone])}>
-                      <MessageCircleQuestion size={13} />
-                    </span>
-                  ) : (
-                    <span className={cx("font-mono ui-text-11.5 tabular-nums", BADGE_TONE[badge.tone])}>{badge.text}</span>
-                  ))}
-                {merged && (
-                  <span role="img" aria-label="merged" title="PR merged" className="shrink-0">
-                    <BranchIcon state="merged" />
-                  </span>
-                )}
+                <RowBadges badge={badge} merged={merged} />
               </span>
             </span>
           ) : (
