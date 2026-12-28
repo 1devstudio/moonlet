@@ -1177,6 +1177,16 @@ export interface WikiList {
   set_aside?: WikiSetAside[];
   /** Files in the wiki no host sends, by path: names only, never to be opened (10a). */
   bad_names?: string[];
+  /** The pages this host holds back from the sync, at most 100. */
+  held?: WikiHeld[];
+  /** While none of the wiki syncs, as it is past a cap on all of it: 64 MiB or 5,000. */
+  past_cap?: "content" | "files";
+}
+
+/** A page held back from the sync: over 1 MB, or removed from every host by a purge while this one still has its copy. */
+export interface WikiHeld {
+  path: string;
+  reason: "size" | "purged";
 }
 
 /** How a member's wiki stands with its central host (X142 10a). */
@@ -2268,6 +2278,7 @@ export const M = {
   teamWiki: "team.wiki",
   teamWikiRead: "team.wiki_read",
   teamWikiSearch: "team.wiki_search",
+  teamWikiRemoveCopy: "team.wiki_remove_copy",
   teamBoardAsks: "team.board_asks",
   teamBoardAnswer: "team.board_answer",
   teamSettingsAsks: "team.settings_asks",

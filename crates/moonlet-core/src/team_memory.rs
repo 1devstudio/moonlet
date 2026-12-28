@@ -501,7 +501,11 @@ pub fn copy_wiki(shared: &Path, day: &str, projects: &[String]) -> Result<Option
         if more {
             notes.push(format!("the wiki holds over 5,000 entries; only the pages among the first 5,000 are copied"));
         }
-        for rel in pages {
+        // A page a purge took from every host, whose copy this one keeps,
+        // goes into no day: a day is sent to the other hosts.
+        let mut purged = crate::synced_store::held_record(shared, true);
+        purged.extend(crate::synced_store::held_record(shared, false).into_iter().filter(|(_, purged)| *purged));
+        for rel in pages.into_iter().filter(|rel| purged.get(rel) != Some(&true)) {
             let Some(text) = read_in(&w, &rel) else {
                 let file = std::fs::symlink_metadata(w.join(&rel)).is_ok_and(|m| m.is_file());
                 notes.push(format!("{rel}: {}", if file { "not UTF-8 text, left out" } else { "no longer a file, left out" }));
@@ -1521,26 +1525,31 @@ pub fn wiki_changed_ms(shared: &Path, path: &str) -> Option<u64> {
 /// the copy each host syncs (X142 6b): read only as files, through no link.
 /// A page `same` says is unchanged since its stat is not read (its bytes
 /// are none), the way the wiki index skips one (5f). Refused whole, naming
-/// no page, when a page is past 1 MiB, the pages together pass
+/// no page, when the pages together pass
 /// [`crate::synced_store::WIKI_CAP`], or the wiki holds more entries than
-/// are listed.
-#[allow(clippy::type_complexity)]
-pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageStat) -> bool) -> Result<std::collections::BTreeMap<String, (PageStat, Option<Vec<u8>>)>> {
+/// are listed. A page past 1 MiB and the room for its marker lines is over
+/// by its size alone, never opened; one up to there is over when `fits`
+/// says so of its bytes. A page over counts toward no cap.
+pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageStat) -> bool, fits: &dyn Fn(&str, &[u8]) -> bool) -> Result<crate::synced_disk::Files> {
     use crate::synced_store::{BLOB_CAP, MARK_ROOM, WIKI_CAP};
     use std::io::Read;
     let (home, rel, mut pages, more) = wiki_paths(shared, projects);
     if more {
-        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+        return Err(crate::synced_disk::PastCap::Files.into());
     }
     // The copies set aside, from `conflicts/` when it is a real folder.
     pages.extend(names_in(&home, &format!("{rel}/conflicts")).map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)));
     if pages.len() > WIKI_MOST_ENTRIES {
-        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+        return Err(crate::synced_disk::PastCap::Files.into());
     }
-    let (mut out, mut total) = (std::collections::BTreeMap::new(), 0u64);
+    let (mut out, mut total) = (crate::synced_disk::Files::default(), 0u64);
     for path in pages {
         let at = format!("{rel}/{path}");
         let stat = confined(&home, &at).ok().and_then(|f| std::fs::symlink_metadata(f).ok()).filter(|m| m.is_file()).map(|m| page_stat(&m));
+        if stat.is_some_and(|s| s.0 > BLOB_CAP + MARK_ROOM) {
+            out.over.insert(path);
+            continue;
+        }
         let (stat, bytes) = match stat.filter(|s| same(&path, *s)) {
             Some(stat) => (stat, None),
             None => {
@@ -1555,19 +1564,38 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
                 // A page's marker lines aside, which the head never holds.
                 let mut bytes = Vec::new();
                 f.take(BLOB_CAP + MARK_ROOM + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > BLOB_CAP + MARK_ROOM {
-                    bail!("a page of the wiki is past 1 MiB");
+                if bytes.len() as u64 > BLOB_CAP + MARK_ROOM || !fits(&path, &bytes) {
+                    out.over.insert(path);
+                    continue;
                 }
                 (stat, Some(bytes))
             }
         };
         total += bytes.as_ref().map_or(stat.0, |b| b.len() as u64);
         if total > WIKI_CAP {
-            bail!("the wiki is past 64 MiB");
+            return Err(crate::synced_disk::PastCap::Content.into());
         }
-        out.insert(path, (stat, bytes));
+        out.read.insert(path, (stat, bytes));
     }
     Ok(out)
+}
+
+/// Removes this host's copy of page `path`, one a purge took from every
+/// host and held back here (`own`: as the central host records it). Any
+/// other page is refused: removing it would delete it everywhere.
+pub fn wiki_remove_purged(shared: &Path, path: &str, own: bool) -> Result<()> {
+    if crate::synced_store::held_record(shared, own).get(path) != Some(&true) {
+        bail!("not a page this computer keeps a copy of after a purge");
+    }
+    wiki_remove(shared, path)
+}
+
+/// The size of page `path` of the wiki in `shared`; none when it is no
+/// file, reached through no link.
+pub fn wiki_len(shared: &Path, path: &str) -> Option<u64> {
+    let (home, rel) = in_team(shared, &format!("wiki/{path}")).ok()?;
+    let meta = std::fs::symlink_metadata(confined(&home, &rel).ok()?).ok()?;
+    meta.is_file().then(|| meta.len())
 }
 
 /// Writes page `path` of the wiki in `shared` as `bytes`, readable by the

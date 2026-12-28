@@ -18,6 +18,8 @@ use moonlet_core::terminal::TerminalManager;
 use moonlet_core::terminal_read::{self, TerminalReads};
 use moonlet_core::tasks::{TaskRelay, TaskSnapshots};
 use moonlet_core::synced_store::{TEAM, WIKI};
+use moonlet_core::synced_disk::PastCap;
+use moonlet_core::synced_transfer::HELD_LISTED;
 use moonlet_core::{file_actions, fs, git, git_settings, tasks};
 use moonlet_proto::methods as m;
 use moonlet_proto::types::DaemonInfo;
@@ -4445,6 +4447,16 @@ impl Daemon {
         copies_set_aside(&self.wiki_manifest(ws), projects, &Default::default()).into_iter().map(|a| a.id).collect()
     }
 
+    /// The pages of workspace `ws`'s wiki this host holds back from the
+    /// sync, as its store's record has them (X142).
+    async fn held_wiki_pages(&self, ws: &str) -> Vec<moonlet_proto::types::WikiHeld> {
+        let Ok((shared, _)) = self.sessions.wiki_shared(ws) else { return Vec::new() };
+        let own = self.link.info().central.is_none();
+        let held = tokio::task::spawn_blocking(move || moonlet_core::synced_store::held_record(&shared, own)).await.unwrap_or_default();
+        let reason = |purged| if purged { "purged" } else { "size" };
+        held.into_iter().take(HELD_LISTED).map(|(path, purged)| moonlet_proto::types::WikiHeld { path, reason: reason(purged).into() }).collect()
+    }
+
     /// Adds to the app's list of workspace `ws`'s wiki whether its team
     /// files are on (X142 12), and what its sync knows
     /// with them on (X142 10a): who changed each page last, a page
@@ -4457,9 +4469,20 @@ impl Daemon {
         list.team_files = Some(on);
         list.team_sync = Some(self.sessions.team_sync_enabled(ws));
         list.team_sync_available = Some(self.sessions.team_sync_available());
+        // Said with team files off too: a purge leaves a page held back on
+        // this Mac's disk either way.
+        list.held = self.held_wiki_pages(ws).await;
         if !on {
             return;
         }
+        let past = match self.link.info().central {
+            Some(_) => self.member_folders.past_caps.get(WIKI.name, ws),
+            None => self.team_folders.past_caps.get(WIKI.name, ws),
+        };
+        list.past_cap = past.map(|cap| match cap {
+            PastCap::Content => "content".into(),
+            PastCap::Files => "files".into(),
+        });
         let names = self.sessions.member_names();
         if let Some(central) = self.link.info().central {
             let view = self.member_folders.view(WIKI.name, ws).unwrap_or_default();
@@ -10776,6 +10799,16 @@ impl Daemon {
                 let (shared, projects) = self.sessions.wiki_shared(&r.workspace).map_err(store_error)?;
                 let listed = self.listed_copies(&r.workspace, &projects);
                 ok(blocking(move || moonlet_core::team_memory::wiki_read_copy(&shared, &r.path, &listed)).await?)
+            }
+            m::TEAM_WIKI_REMOVE_COPY => {
+                self.app_or_paired_mac(conn, "a copy a purge left")?;
+                let r: m::TeamWikiPage = params(p)?;
+                let (shared, _) = self.sessions.wiki_shared(&r.workspace).map_err(store_error)?;
+                let own = self.link.info().central.is_none();
+                blocking(move || moonlet_core::team_memory::wiki_remove_purged(&shared, &r.path, own)).await?;
+                // The next round then forgets it.
+                self.wiki_kick.notify_one();
+                ok(true)
             }
             m::TEAM_WIKI_SEARCH => {
                 let r: m::TeamWikiSearch = params(p)?;

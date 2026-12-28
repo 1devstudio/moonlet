@@ -1332,6 +1332,22 @@ pub struct WikiList {
     /// host sends them (X142 10a).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bad_names: Vec<String>,
+    /// The pages this host holds back from the sync, at most 100 (X142).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<WikiHeld>,
+    /// Set while none of the wiki syncs, as it is past a cap on all of it:
+    /// `content` (64 MiB) or `files` (5,000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past_cap: Option<String>,
+}
+
+/// A page held back from the sync (X142).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiHeld {
+    pub path: String,
+    /// `size`: over 1 MB. `purged`: removed from every host, and this one
+    /// still has its copy.
+    pub reason: String,
 }
 
 /// How a member's wiki stands with its central host (X142 10a).

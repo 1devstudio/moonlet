@@ -391,12 +391,19 @@ pub const FUTURE_MS: u64 = 5 * 60 * 1000;
 /// written over it. A file the head has seen with text and then emptied is
 /// an edit.
 pub fn detect(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk) -> Manifest {
+    detect_but(clock, now_ms, mine, disk, &BTreeSet::new())
+}
+
+/// [`detect`], but for the paths of `held`: files this host holds back,
+/// which `disk` does not say anything of. Each stays as `mine` has it,
+/// neither changed nor deleted.
+pub fn detect_but(clock: &mut Log, now_ms: u64, mine: &Manifest, disk: &Disk, held: &BTreeSet<String>) -> Manifest {
     let empty = {
         use sha2::{Digest, Sha256};
         Blob(Sha256::digest(b"").into())
     };
     let mut out = mine.clone();
-    let paths: BTreeSet<&String> = mine.keys().chain(disk.keys()).collect();
+    let paths: BTreeSet<&String> = mine.keys().chain(disk.keys()).filter(|path| !held.contains(*path)).collect();
     for path in paths {
         let had = mine.get(path);
         let now = disk.get(path).copied().filter(|b| *b != empty || had.is_some_and(|v| v.blob.is_some()));
@@ -430,7 +437,15 @@ pub struct Head {
     /// The projects this host knew as it wrote `files`, written with
     /// `behind` in one file. None: a file from before either was kept.
     pub projects: Option<BTreeSet<String>>,
+    /// Of a host's record too: the files it holds back from its rounds.
+    pub held: HeldPages,
 }
+
+/// The files a host holds back from its folder's rounds, by path: a file
+/// past the size one may sync at. True once a purge took the version the
+/// host last agreed on: its text stays on this host's disk alone, whatever
+/// its size, until the file is gone from there.
+pub type HeldPages = BTreeMap<String, bool>;
 
 /// The pages a host's manifest holds but its disk does not, as it knows no
 /// such project (X142 10d): the version the disk still has of each, none
