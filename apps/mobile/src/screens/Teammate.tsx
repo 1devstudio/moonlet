@@ -53,9 +53,9 @@ function Picks({ label, hint, picks, onPick }: { label: string; hint: string; pi
         <span className="ui-text-14.5">{label}</span>
         <span className="ui-text-12.5 leading-snug text-muted">{hint}</span>
       </div>
-      <div role="radiogroup" aria-label={label} className="grid auto-cols-fr grid-flow-col rounded-[10px] border border-border bg-bg p-[3px]">
+      <div role="radiogroup" aria-label={label} className="grid auto-cols-fr grid-flow-col rounded-[10px] border border-border bg-bg p-[3px] large-text:flex large-text:overflow-x-auto">
         {picks.map((p) => (
-          <button key={p.id} type="button" role="radio" aria-checked={p.on} onClick={() => onPick(p.id)} className={cx("h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 rounded-[8px] chrome-text-13.5", p.on ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+          <button key={p.id} type="button" role="radio" aria-checked={p.on} onClick={() => onPick(p.id)} className={cx("h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 rounded-[8px] chrome-text-13.5 large-text:flex-none large-text:px-3", p.on ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
             {p.label}
           </button>
         ))}
@@ -79,15 +79,15 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
   const team = useTeamData((s) => teamOf(s, host));
   const projects = useApp((s) => s.data[host]?.projects);
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col large-text:overflow-y-auto">
       {asks.map((a) => (
         <div key={a.id} role="group" aria-label={a.title} className="mx-3 mb-2 flex flex-none flex-col gap-2 rounded-[12px] border border-blocked/50 bg-panel p-3">
-          <div className="flex items-baseline gap-2">
+          <div className="flex items-baseline gap-2 large-text:flex-col">
             <span className="min-w-0 flex-1 ui-text-14.5 font-semibold">{a.title}</span>
             <span className="flex-none ui-text-12 text-faint">{waited(a.at, now)}</span>
           </div>
           {a.detail && <span className="ui-text-13 leading-snug text-muted">{a.detail}</span>}
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2 large-text:grid-cols-1">
             <Btn tone="primary" onClick={() => void answerBoardAsk(host, a.id, true).catch((e) => setError(errorText(e)))}>
               Allow
             </Btn>
@@ -108,7 +108,7 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
         </div>
       )}
       {createdCards(channels ?? [], t.id, team, projects ?? [], now).map((c) => (
-        <div key={c.id} role="group" aria-label={c.title} className="mx-3 mb-2 flex flex-none items-center gap-3 rounded-[12px] border border-border-strong bg-panel p-3">
+        <div key={c.id} role="group" aria-label={c.title} className="mx-3 mb-2 flex flex-none items-center gap-3 rounded-[12px] border border-border-strong bg-panel p-3 large-text:flex-col large-text:items-stretch">
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="ui-text-14.5 font-semibold">{c.title}</span>
             <span className="ui-text-13 text-muted">{[c.projects, c.teammates].filter(Boolean).join(" · ")}</span>
@@ -117,7 +117,7 @@ function ChatTab({ host, t }: { host: string; t: Teammate }) {
         </div>
       ))}
       {error && <p className="m-0 flex-none px-4 pb-2 ui-text-12.5 text-error">{error}</p>}
-      <div className="min-h-0 flex-1">
+      <div className="min-h-0 flex-1 large-text:h-full large-text:flex-none">
         {terminal && t.chat != null ? (
           <ChatView host={host} terminal={t.chat} cwd={terminal.cwd} from={{ kind: "teammate", host, id: t.id, tab: "chat" }} />
         ) : (
@@ -144,7 +144,7 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
   const targets = stopTargets(t, d.sessions, (id) => !!d.terminals[id]?.chat);
   return (
     <div className="scroll h-full px-3 pb-6">
-      <div className="flex items-center gap-3 px-1 pt-2">
+      <div className="flex items-center gap-3 px-1 pt-2 large-text:flex-wrap">
         <span aria-label="Work summary" className="min-w-0 flex-1 ui-text-13.5 text-muted">
           {work.summary}
         </span>
@@ -158,7 +158,7 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
           <Heading title="Waiting" hint={queueHint(t)} />
           <Box label="Waiting">
             {work.queued.map((q) => (
-              <div key={q.id} data-queued={q.name} className="flex min-h-[54px] items-center gap-2 px-3.5 py-2.5">
+              <div key={q.id} data-queued={q.name} className="flex min-h-[54px] items-center gap-2 px-3.5 py-2.5 large-text:flex-col large-text:items-start">
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="truncate ui-text-14.5">{q.name}</span>
                   {q.sub && <span className="truncate ui-text-12.5 text-muted">{q.sub}</span>}
@@ -174,9 +174,9 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
       <Heading title="Sessions" />
       <Box label="Sessions">
         {work.sessions.map((s) => (
-          <div key={s.id} data-session={s.name} className="flex min-h-[54px] items-center gap-2 px-3.5 py-2.5">
-            <button type="button" onClick={() => showScreen({ kind: "session", host, id: s.id, tab: "chat" })} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div key={s.id} data-session={s.name} className="flex min-h-[54px] items-center gap-2 px-3.5 py-2.5 large-text:flex-col large-text:items-start">
+            <button type="button" onClick={() => showScreen({ kind: "session", host, id: s.id, tab: "chat" })} className="flex min-w-0 flex-1 items-center gap-3 text-left large-text:flex-none large-text:flex-wrap">
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5 large-text:flex-none large-text:basis-full">
                 <span className="truncate ui-text-14.5">{s.name}</span>
                 {s.sub && <span className="truncate ui-text-12.5 text-muted">{s.sub}</span>}
               </span>
@@ -292,8 +292,8 @@ function RoutinesTab({ host, t }: { host: string; t: Teammate }) {
       <Heading title="Routines" hint={`What ${t.name} does on its own.`} />
       <Box label="Routines">
         {routines.map((r) => (
-          <div key={r.id} data-routine={r.name} className="flex items-center gap-3 px-3.5 py-3">
-            <button type="button" aria-label={`Edit ${r.name}`} onClick={() => setSheet({ editing: r })} className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+          <div key={r.id} data-routine={r.name} className="flex items-center gap-3 px-3.5 py-3 large-text:flex-col large-text:items-start">
+            <button type="button" aria-label={`Edit ${r.name}`} onClick={() => setSheet({ editing: r })} className="flex min-w-0 flex-1 flex-col gap-0.5 text-left large-text:flex-none">
               <span className={cx("ui-text-14.5 font-medium", !r.on && "text-muted")}>{r.name}</span>
               <span className="ui-text-12.5 leading-snug text-muted">{`${routineWhen(r)} ${r.text}`}</span>
             </button>
@@ -350,8 +350,8 @@ function Files({ rows, none, onOpen }: { rows: MemoryRow[]; none: string; onOpen
   return (
     <Box>
       {rows.map((r) => (
-        <button key={r.path} type="button" data-memory={r.path} onClick={() => onOpen(r.path)} className="flex min-h-[46px] items-center gap-3 px-3.5 text-left">
-          <span className="min-w-0 flex-1 truncate ui-text-14.5">{r.label}</span>
+        <button key={r.path} type="button" data-memory={r.path} onClick={() => onOpen(r.path)} className="flex min-h-[46px] items-center gap-3 px-3.5 text-left large-text:flex-wrap large-text:py-2">
+          <span className="min-w-0 flex-1 truncate ui-text-14.5 large-text:flex-none large-text:basis-full">{r.label}</span>
           <span className="flex-none ui-text-12.5 text-muted">{r.sub}</span>
         </button>
       ))}
@@ -625,9 +625,9 @@ export function TeammateScreen({ host, id, tab }: { host: string; id: string; ta
           {t.paused ? <Play size={19} /> : <Pause size={19} />}
         </button>
       </header>
-      <nav aria-label="Teammate" className="mx-4 mb-2 grid flex-none grid-cols-4 rounded-[12px] border border-border bg-panel p-[3px]">
+      <nav aria-label="Teammate" className="mx-4 mb-2 grid flex-none grid-cols-4 rounded-[12px] border border-border bg-panel p-[3px] large-text:flex large-text:overflow-x-auto">
         {TEAMMATE_TABS.map((x) => (
-          <button key={x.id} type="button" aria-current={tab === x.id ? "page" : undefined} onClick={() => showScreen({ kind: "teammate", host, id, tab: x.id })} className={cx("pointer-hover flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center justify-center gap-1.5 rounded-[9px] chrome-text-14", tab === x.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+          <button key={x.id} type="button" aria-current={tab === x.id ? "page" : undefined} onClick={() => showScreen({ kind: "teammate", host, id, tab: x.id })} className={cx("pointer-hover flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center justify-center gap-1.5 rounded-[9px] chrome-text-14 large-text:flex-none large-text:px-3", tab === x.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
             {x.label}
             {x.id === "chat" && tab !== "chat" && needs && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
           </button>

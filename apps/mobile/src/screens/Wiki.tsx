@@ -602,10 +602,10 @@ export function WikiRow({ host, workspace, from, memory = false, name }: { host:
       data-wiki-row
       aria-label={text.label}
       onClick={() => showScreen({ kind: "wiki", host, workspace, path: null, from })}
-      className={cx("flex items-center gap-2.5 text-left", memory ? "min-h-[46px] px-3.5 py-2" : "mx-2 h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:py-1 scaled-text:[.flex-col>&]:shrink-0 w-[calc(100%-1rem)] rounded-lg px-2.5")}
+      className={cx("flex items-center gap-2.5 text-left large-text:flex-wrap", memory ? "min-h-[46px] px-3.5 py-2" : "mx-2 h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:py-1 scaled-text:[.flex-col>&]:shrink-0 w-[calc(100%-1rem)] rounded-lg px-2.5")}
     >
       <BookOpen size={memory ? 16 : 20} className="flex-none text-muted" />
-      <span className="flex min-w-0 flex-1 flex-col">
+      <span className="flex min-w-0 flex-1 flex-col large-text:basis-[70%]">
         <span className="truncate ui-text-15">{text.name}</span>
         {memory && <span className="truncate ui-text-12.5 text-muted">Shared by the whole team</span>}
       </span>
