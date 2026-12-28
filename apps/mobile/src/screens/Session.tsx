@@ -36,10 +36,10 @@ import { sessionPanes, shortcutFor, useLayout } from "../lib/layout";
 /** The segmented control for 4, 5 or 6 tabs: its columns and type. Six share
  * the spare room evenly, so long labels keep apart. */
 const TAB_GRID: Record<number, { cols: string; text: string }> = {
-  3: { cols: "grid-cols-3", text: "gap-1.5 text-[14px]" },
-  4: { cols: "grid-cols-4", text: "gap-1.5 text-[14px]" },
-  5: { cols: "grid-cols-5", text: "text-[13px]" },
-  6: { cols: "grid-cols-[repeat(6,auto)]", text: "text-[12px]" },
+  3: { cols: "grid-cols-3", text: "gap-1.5 ui-text-14" },
+  4: { cols: "grid-cols-4", text: "gap-1.5 ui-text-14" },
+  5: { cols: "grid-cols-5", text: "ui-text-13" },
+  6: { cols: "grid-cols-[repeat(6,auto)]", text: "ui-text-12" },
 };
 
 const TAB_LABEL: Record<SessionTab, string> = { chat: "Chat", task: "Task", terminal: "Terminal", changes: "Changes", pr: "PR", jobs: "Jobs" };
@@ -83,7 +83,7 @@ export function ArchiveSheet({ host, session, pr, onClose }: { host: string; ses
     return (
       <Sheet label="Archive session" onClose={() => showScreen(null)}>
         <div className="flex flex-col gap-3 px-4 pb-2">
-          <p className="text-[14px] text-error">{remoteError}</p>
+          <p className="ui-text-14 text-error">{remoteError}</p>
           <Btn onClick={() => showScreen(null)}>Done</Btn>
         </div>
       </Sheet>
@@ -92,40 +92,40 @@ export function ArchiveSheet({ host, session, pr, onClose }: { host: string; ses
   return (
     <Sheet label="Archive session" onClose={onClose}>
       <div className="scroll flex flex-col gap-3 px-4 pb-2">
-        <span className="text-[16px] font-semibold">Archive session</span>
+        <span className="ui-text-16 font-semibold">Archive session</span>
         {work === undefined ? (
-          <p className="text-[14px] text-muted">Looking for work only on {hostLabel}…</p>
+          <p className="ui-text-14 text-muted">Looking for work only on {hostLabel}…</p>
         ) : (
           <>
-            <p className="text-[14px] leading-[1.45] text-muted">{sheet.message(checked)}</p>
+            <p className="ui-text-14 leading-[1.45] text-muted">{sheet.message(checked)}</p>
             {sheet.unpushed && (
               <div className="flex flex-col gap-1.5 rounded-[10px] border border-[rgba(239,95,95,0.3)] bg-raised px-3 py-2.5">
-                <span className="text-[13.5px] font-medium text-error">{sheet.unpushed.heading}</span>
+                <span className="ui-text-13.5 font-medium text-error">{sheet.unpushed.heading}</span>
                 {sheet.unpushed.files.map((f) => (
-                  <span key={f.path} className="truncate font-mono text-[12px] text-muted">
+                  <span key={f.path} className="truncate font-mono ui-text-12 text-muted">
                     {f.status} {f.path}
                   </span>
                 ))}
-                {sheet.unpushed.more > 0 && <span className="text-[12px] text-faint">and {sheet.unpushed.more} more</span>}
-                <span className="text-[12.5px] text-muted">{sheet.unpushed.summary}</span>
+                {sheet.unpushed.more > 0 && <span className="ui-text-12 text-faint">and {sheet.unpushed.more} more</span>}
+                <span className="ui-text-12.5 text-muted">{sheet.unpushed.summary}</span>
               </div>
             )}
-            {sheet.checkFailed && <p className="rounded-[10px] border border-[rgba(239,95,95,0.3)] bg-raised px-3 py-2.5 text-[13px] text-error">{sheet.checkFailed}</p>}
+            {sheet.checkFailed && <p className="rounded-[10px] border border-[rgba(239,95,95,0.3)] bg-raised px-3 py-2.5 ui-text-13 text-error">{sheet.checkFailed}</p>}
             {sheet.checkbox && (
-              <label className="flex min-h-11 items-center gap-2.5 text-[14.5px]">
+              <label className="flex min-h-11 items-center gap-2.5 ui-text-14.5">
                 <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} className="h-5 w-5 accent-[var(--color-accent)]" />
                 {sheet.checkbox}
               </label>
             )}
           </>
         )}
-        {error && <span className="text-[12.5px] text-error">{error}</span>}
+        {error && <span className="ui-text-12.5 text-error">{error}</span>}
         {sheet.push && (
           <Btn disabled={busy || work === undefined || !!sheet.push.disabled} onClick={() => void archive(true)}>
             {sheet.push.label}
           </Btn>
         )}
-        {sheet.push?.disabled && <span className="-mt-1 text-center text-[12px] text-faint">{sheet.push.disabled}</span>}
+        {sheet.push?.disabled && <span className="-mt-1 text-center ui-text-12 text-faint">{sheet.push.disabled}</span>}
         <Btn
           tone={sheet.danger(checked) ? "secondary" : "primary"}
           disabled={busy || work === undefined}
@@ -230,7 +230,7 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         >
           {TAB_LABEL[t]}
           {t === "chat" && on !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
-          {badge[t] && (t === "pr" ? badge[t] : <span className="text-[12px] font-normal text-faint">{badge[t]}</span>)}
+          {badge[t] && (t === "pr" ? badge[t] : <span className="ui-text-12 font-normal text-faint">{badge[t]}</span>)}
         </button>
       ))}
     </nav>
@@ -261,9 +261,9 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex min-w-0 items-center gap-2">
               <StateGlyph state={sessionState(d, session)} />
-              <span className="truncate text-[16px] font-semibold">{session.name}</span>
+              <span className="truncate ui-text-16 font-semibold">{session.name}</span>
             </div>
-            <span className="flex min-w-0 items-center gap-1.5 text-[12px] text-faint">
+            <span className="flex min-w-0 items-center gap-1.5 ui-text-12 text-faint">
               {task && (
                 <button type="button" aria-label={`Open ${task.key}`} onClick={openTask} className="flex-none font-mono font-semibold text-accent-2">
                   {task.key}
@@ -278,7 +278,7 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
         </header>
         {panes.tabs.length > 0 && tabNav(panes.tabs, shown, "mx-4 mb-2")}
         {centralLabel && readOnlyLine(session, centralLabel) && (
-          <div role="status" className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 text-[13px] text-muted">
+          <div role="status" className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 ui-text-13 text-muted">
             <span className="min-w-0 flex-1">{readOnlyLine(session, centralLabel)}</span>
             {central && continueOffer(session, centralLabel) && (
               <Btn
@@ -298,13 +298,13 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
           </div>
         )}
         {continuedNote && (
-          <button type="button" role="status" aria-label={`${continuedNote} Dismiss`} onClick={() => dismissNote(id)} className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 text-left text-[13px] text-muted">
+          <button type="button" role="status" aria-label={`${continuedNote} Dismiss`} onClick={() => dismissNote(id)} className="flex flex-none items-center gap-3 border-b border-border bg-panel px-4 py-2 text-left ui-text-13 text-muted">
             <span className="min-w-0 flex-1">{continuedNote}</span>
             <X size={15} className="flex-none text-faint" />
           </button>
         )}
         {continueError && (
-          <p role="alert" className="m-0 flex-none border-b border-border bg-panel px-4 py-2 text-[13px] leading-snug text-error">
+          <p role="alert" className="m-0 flex-none border-b border-border bg-panel px-4 py-2 ui-text-13 leading-snug text-error">
             {continueError}
           </p>
         )}

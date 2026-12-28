@@ -41,7 +41,7 @@ export function useInbox() {
 
 function Meta({ card }: { card: InboxCard }) {
   return (
-    <div className="flex items-center gap-1.5 text-[12.5px] text-muted">
+    <div className="flex items-center gap-1.5 ui-text-12.5 text-muted">
       <AgentIcon agent={card.agent} size={13} />
       {card.project && (
         <>
@@ -63,21 +63,21 @@ function PermissionCard({ card, now }: { card: InboxCard; now: number }) {
     <div className="flex flex-col gap-3 rounded-[14px] border border-[rgba(242,201,76,0.28)] bg-panel p-3.5">
       <div className="flex items-center gap-2">
         <StateGlyph state="blocked" />
-        <button type="button" onClick={() => showScreen(cardChat(card))} className="min-w-0 flex-1 truncate text-left text-[15px] font-medium">
+        <button type="button" onClick={() => showScreen(cardChat(card))} className="min-w-0 flex-1 truncate text-left ui-text-15 font-medium">
           {card.title}
         </button>
-        <span className="text-[12px] text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
       </div>
       <Meta card={card} />
       <div className="flex flex-col gap-1.5 rounded-[10px] bg-raised px-3 py-2.5">
         {card.asker && <AskerLine name={card.asker} />}
-        <div className="flex items-center gap-[7px] text-[13px] font-medium">
+        <div className="flex items-center gap-[7px] ui-text-13 font-medium">
           <SquareTerminal size={14} className="text-blocked" />
           {askHeadline(ask.tool)}
         </div>
-        {card.command && <code className="font-mono text-[12.5px] break-all whitespace-pre-wrap">{card.command}</code>}
+        {card.command && <code className="font-mono ui-text-12.5 break-all whitespace-pre-wrap">{card.command}</code>}
         <AskDetail ask={ask} />
-        {ask.reason && <span className="text-[12.5px] text-muted">{ask.reason}</span>}
+        {ask.reason && <span className="ui-text-12.5 text-muted">{ask.reason}</span>}
       </div>
       <div className="grid grid-cols-3 gap-2">
         <Btn tone="primary" disabled={busy} onClick={() => void answer("allow")}>
@@ -90,7 +90,7 @@ function PermissionCard({ card, now }: { card: InboxCard; now: number }) {
           Deny
         </Btn>
       </div>
-      {error && <span role="alert" className="text-[12.5px] text-error">{error}</span>}
+      {error && <span role="alert" className="ui-text-12.5 text-error">{error}</span>}
     </div>
   );
 }
@@ -103,10 +103,10 @@ function PlanCard({ card, now }: { card: InboxCard; now: number }) {
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
       <div className="flex items-center gap-2">
         <ListChecks size={16} className="text-blocked" />
-        <span className="min-w-0 flex-1 text-[15px] font-medium">Claude has a plan</span>
-        <span className="text-[12px] text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="min-w-0 flex-1 ui-text-15 font-medium">Claude has a plan</span>
+        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
       </div>
-      <div className="text-[13.5px] leading-[1.45] text-muted">
+      <div className="ui-text-13.5 leading-[1.45] text-muted">
         <span className="text-fg">{ask.summary || "Plan"}</span>
         {plan && ` — ${planBlurb(plan.plan)}`}
       </div>
@@ -119,7 +119,7 @@ function PlanCard({ card, now }: { card: InboxCard; now: number }) {
           Approve, auto
         </Btn>
       </div>
-      {error && <span role="alert" className="text-[12.5px] text-error">{error}</span>}
+      {error && <span role="alert" className="ui-text-12.5 text-error">{error}</span>}
     </div>
   );
 }
@@ -133,10 +133,10 @@ function QuestionCard({ card, now }: { card: InboxCard; now: number }) {
     >
       <div className="flex items-center gap-2">
         <MessageCircleQuestion size={16} className="text-blocked" />
-        <span className="min-w-0 flex-1 text-[15px] font-medium">Claude has a question</span>
-        <span className="text-[12px] text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="min-w-0 flex-1 ui-text-15 font-medium">Claude has a question</span>
+        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
       </div>
-      <div className="text-[13.5px] text-muted">
+      <div className="ui-text-13.5 text-muted">
         In <span className="text-fg">{card.title}</span>. Open the chat to answer.
       </div>
       <Meta card={card} />
@@ -153,10 +153,10 @@ function ReadCard({ card, now }: { card: InboxCard; now: number }) {
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
       <div className="flex items-center gap-2">
         <Terminal size={16} className="text-blocked" />
-        <span className="min-w-0 flex-1 text-[15px] font-medium">Let Claude read a terminal?</span>
-        <span className="text-[12px] text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="min-w-0 flex-1 ui-text-15 font-medium">Let Claude read a terminal?</span>
+        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
       </div>
-      <div className="text-[13.5px] leading-[1.45] text-muted">{message}</div>
+      <div className="ui-text-13.5 leading-[1.45] text-muted">{message}</div>
       <div className="grid grid-cols-2 gap-2">
         <Btn onClick={() => setPreview(true)}>Preview output</Btn>
         <Btn tone="ghost" disabled={busy} onClick={() => void run(() => answerRead(card.host, req.request_id, false))}>
@@ -166,8 +166,8 @@ function ReadCard({ card, now }: { card: InboxCard; now: number }) {
       {preview && (
         <Sheet label="Terminal output" onClose={() => setPreview(false)}>
           <div className="flex min-h-0 flex-col gap-3 px-4 pt-1">
-            <div className="text-[13.5px] leading-[1.45] text-muted">{message}</div>
-            <pre className="selectable scroll m-0 max-h-[50vh] rounded-[10px] bg-bg p-3 font-mono text-[12px] leading-[1.45] whitespace-pre-wrap">{req.text}</pre>
+            <div className="ui-text-13.5 leading-[1.45] text-muted">{message}</div>
+            <pre className="selectable scroll m-0 max-h-[50vh] rounded-[10px] bg-bg p-3 font-mono ui-text-12 leading-[1.45] whitespace-pre-wrap">{req.text}</pre>
             <div className="grid grid-cols-2 gap-2">
               <Btn tone="ghost" disabled={busy} onClick={() => void run(async () => (await answerRead(card.host, req.request_id, false)) && setPreview(false))}>
                 Deny
@@ -191,13 +191,13 @@ function SignInCard({ signIn }: { signIn: SignIn }) {
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
       <div className="flex items-center gap-2">
         <KeyRound size={16} className="text-blocked" />
-        <span className="min-w-0 flex-1 truncate text-[15px] font-medium">Sign in</span>
-        <span className="text-[12px] text-faint">{card.site}</span>
+        <span className="min-w-0 flex-1 truncate ui-text-15 font-medium">Sign in</span>
+        <span className="ui-text-12 text-faint">{card.site}</span>
       </div>
-      <div className="text-[13.5px] leading-[1.45] text-muted">{card.title}.{card.mac && " This sign-in has to finish on a Mac."}</div>
+      <div className="ui-text-13.5 leading-[1.45] text-muted">{card.title}.{card.mac && " This sign-in has to finish on a Mac."}</div>
       {card.code && (
         <div className="flex items-center gap-2">
-          <span className="selectable flex-1 rounded-[10px] bg-bg px-3 py-2 text-center font-mono text-[18px] tracking-[0.12em]">{card.code}</span>
+          <span className="selectable flex-1 rounded-[10px] bg-bg px-3 py-2 text-center font-mono ui-text-18 tracking-[0.12em]">{card.code}</span>
           <Btn tone="ghost" onClick={() => void navigator.clipboard.writeText(card.code ?? "").catch(console.error)}>
             Copy code
           </Btn>
@@ -223,13 +223,13 @@ function BoardCard({ card, now }: { card: InboxCard; now: number }) {
   return (
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
       <button type="button" onClick={() => showScreen(cardChat(card))} className="flex items-center gap-2 text-left">
-        <span className="min-w-0 flex-1 truncate text-[15px] font-medium">{ask.title}</span>
-        <span className="text-[12px] text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="min-w-0 flex-1 truncate ui-text-15 font-medium">{ask.title}</span>
+        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
       </button>
-      <div className="text-[13.5px] leading-[1.45] text-muted">
+      <div className="ui-text-13.5 leading-[1.45] text-muted">
         <span className="text-fg">{card.title}</span> asks{ask.detail ? `. ${ask.detail}` : "."}
       </div>
-      {error && <span className="text-[12.5px] text-error">{error}</span>}
+      {error && <span className="ui-text-12.5 text-error">{error}</span>}
       <div className="grid grid-cols-3 gap-2">
         <Btn tone="primary" disabled={busy} onClick={() => answer(true)}>
           Allow
@@ -252,14 +252,14 @@ function SetupCard({ card }: { card: InboxCard }) {
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
       <div className="flex items-center gap-2">
         <Wrench size={16} className="text-blocked" />
-        <span className="min-w-0 flex-1 truncate text-[15px] font-medium">Run setup?</span>
-        <span className="text-[12px] text-faint">{card.hostLabel}</span>
+        <span className="min-w-0 flex-1 truncate ui-text-15 font-medium">Run setup?</span>
+        <span className="ui-text-12 text-faint">{card.hostLabel}</span>
       </div>
-      <div className="text-[13.5px] leading-[1.45] text-muted">
+      <div className="ui-text-13.5 leading-[1.45] text-muted">
         <span className="text-fg">{card.title}</span>. {setup.message}
       </div>
-      <pre className="selectable m-0 rounded-[10px] bg-bg px-3 py-2.5 font-mono text-[12.5px] break-all whitespace-pre-wrap">{setup.command}</pre>
-      {error && <span className="text-[12.5px] text-error">{error}</span>}
+      <pre className="selectable m-0 rounded-[10px] bg-bg px-3 py-2.5 font-mono ui-text-12.5 break-all whitespace-pre-wrap">{setup.command}</pre>
+      {error && <span className="ui-text-12.5 text-error">{error}</span>}
       <div className="grid grid-cols-2 gap-2">
         <Btn tone="ghost" disabled={busy} onClick={() => void run(() => answerSetup(card.host, card.hostLabel, setup.copy, setup.command, false))}>
           Skip
@@ -279,33 +279,33 @@ function ChannelCard({ card, now }: { card: InboxCard; now: number }) {
   const [error, setError] = useState<string | null>(null);
   return (
     <article aria-label={`${c.type} by ${c.who} in #${c.slug}`} className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
-      <div className="flex items-center gap-2 text-[13px] text-muted">
+      <div className="flex items-center gap-2 ui-text-13 text-muted">
         <span className="flex flex-none items-center gap-1">
           {POST_ICON[c.post?.kind ?? "blocker"]}
           {c.type}
         </span>
-        <button type="button" onClick={() => showScreen({ kind: "channel", host: card.host, id: c.id })} className="-my-3 flex min-h-11 min-w-0 flex-1 items-center text-left text-[15px] font-medium text-fg">
+        <button type="button" onClick={() => showScreen({ kind: "channel", host: card.host, id: c.id })} className="-my-3 flex min-h-11 min-w-0 flex-1 items-center text-left ui-text-15 font-medium text-fg">
           <span className="truncate">#{c.slug}</span>
         </button>
-        <span className="flex-none text-[12px] text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="flex-none ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
       </div>
       {c.post && (
         <>
-          <span className="text-[13px] font-semibold">{c.who}</span>
+          <span className="ui-text-13 font-semibold">{c.who}</span>
           <Markdown text={c.post.text} />
           <PostActions host={card.host} p={c.post} archived={false} run={(what) => void what.then(() => setError(null), (e) => setError(errorText(e)))} />
         </>
       )}
       {ask && (
         <>
-          <span className="text-[14px]">
+          <span className="ui-text-14">
             <span className="font-semibold">{c.who}</span> awaits your approval
           </span>
           <AskActions host={card.host} terminal={card.terminal} ask={ask} onOpen={() => (card.session ? openFromChannel(card.host, card.session.id, { kind: "channel", host: card.host, id: c.id }) : showScreen(cardChat(card)))} />
         </>
       )}
       {error && (
-        <span role="alert" className="text-[12.5px] text-error">
+        <span role="alert" className="ui-text-12.5 text-error">
           {error}
         </span>
       )}
@@ -316,17 +316,17 @@ function ChannelCard({ card, now }: { card: InboxCard; now: number }) {
 function Digest({ d }: { d: DigestCard }) {
   return (
     <section aria-label={d.title} className="flex flex-col gap-1 rounded-[14px] border border-border bg-panel p-3.5">
-      <div className="flex items-baseline text-[15px] font-medium">
+      <div className="flex items-baseline ui-text-15 font-medium">
         <span className="flex-1">{d.title}</span>
-        <span className="text-[12px] font-normal text-faint">{new Date(d.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
+        <span className="ui-text-12 font-normal text-faint">{new Date(d.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
       </div>
       {d.lines.map((l) => (
         <button key={l.where} type="button" disabled={!l.channel} onClick={() => l.channel && showScreen({ kind: "channel", host: d.host, id: l.channel })} className="flex min-h-11 flex-col justify-center text-left">
-          <span className="text-[13px] text-muted">{l.where}</span>
-          <span className="text-[14px]">{l.text}</span>
+          <span className="ui-text-13 text-muted">{l.where}</span>
+          <span className="ui-text-14">{l.text}</span>
         </button>
       ))}
-      {d.spend && <span className="pt-1 text-[13px] text-muted">{d.spend}</span>}
+      {d.spend && <span className="pt-1 ui-text-13 text-muted">{d.spend}</span>}
     </section>
   );
 }
@@ -354,7 +354,7 @@ export function InboxScreen() {
   const pill = useLayout().kind === "phone";
   return (
     <div className="scroll h-full">
-      <Title icon={<Moon size={28} />} right={pill && <WorkspacePill />} below={<div className="text-[13px] text-muted">{summaryLine(inbox)}</div>}>
+      <Title icon={<Moon size={28} />} right={pill && <WorkspacePill />} below={<div className="ui-text-13 text-muted">{summaryLine(inbox)}</div>}>
         Inbox
       </Title>
       <div className="flex flex-col gap-2.5 px-4 pt-[18px] pb-6">
@@ -365,11 +365,11 @@ export function InboxScreen() {
           <SignInCard key={signInKey(s)} signIn={s} />
         ))}
         {inbox.needs.length > 0 ? (
-          <div className="flex items-center gap-2 text-[12px] font-semibold tracking-[0.08em] text-blocked uppercase">
+          <div className="flex items-center gap-2 ui-text-12 font-semibold tracking-[0.08em] text-blocked uppercase">
             Needs you <span className="rounded-[9px] bg-[rgba(242,201,76,0.14)] px-[7px] py-px tracking-normal">{inbox.needs.length}</span>
           </div>
         ) : (
-          <div className="rounded-[14px] border border-border bg-panel p-4 text-[14px] text-muted">Nothing needs you.</div>
+          <div className="rounded-[14px] border border-border bg-panel p-4 ui-text-14 text-muted">Nothing needs you.</div>
         )}
         {inbox.needs.map((c) =>
           c.kind === "channel" ? (

@@ -36,7 +36,7 @@ body,
   --safe-bottom: env(safe-area-inset-bottom);
 }
 
-/* In the base layer, so Tailwind's utilities (text-bg, text-[14.5px]) win
+/* In the base layer, so Tailwind's utilities (text-bg, ui-text-14.5) win
    over them: unlayered rules beat every layer. */
 @layer base {
   button,

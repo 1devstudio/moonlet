@@ -162,7 +162,7 @@ function DemoStrip({ last = false }: { last?: boolean }) {
   return (
     <div
       style={last ? { height: "calc(2rem + var(--safe-bottom))", paddingBottom: "var(--safe-bottom)" } : undefined}
-      className="flex h-8 flex-none items-center gap-2 border-t border-border bg-panel px-4 text-[12.5px] text-muted"
+      className="flex h-8 flex-none items-center gap-2 border-t border-border bg-panel px-4 chrome-text-12.5 text-muted"
     >
       <span className="size-1.5 rounded-full bg-accent" />
       Demo · sample data

@@ -47,19 +47,19 @@ export function HostsScreen() {
               <span className="flex h-9 w-9 flex-none items-center justify-center rounded-[10px] bg-raised text-muted">{h.via ? <Server size={18} /> : <Laptop size={18} />}</span>
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex items-center gap-2">
-                  <span className="truncate text-[15px] font-semibold">{h.label}</span>
+                  <span className="truncate ui-text-15 font-semibold">{h.label}</span>
                   <span className="h-[7px] w-[7px] flex-none rounded-full" style={{ background: HOST_COLOR[word] }} />
-                  <span className="text-[12.5px]" style={{ color: HOST_COLOR[word] }}>
+                  <span className="ui-text-12.5" style={{ color: HOST_COLOR[word] }}>
                     {word}
                   </span>
                 </div>
-                <span className="text-[12.5px] text-muted">{hostRoute({ status: h.status, via: h.via }, seen[h.id] ?? { latencyMs: null, lastSeen: null }, now)}</span>
-                {h.message && word === "offline" && <span className="text-[12px] text-faint">{h.message}</span>}
-                <span className="font-mono text-[11.5px] text-faint">{hostMeta(h.daemon_version, sessions, terminals)}</span>
+                <span className="ui-text-12.5 text-muted">{hostRoute({ status: h.status, via: h.via }, seen[h.id] ?? { latencyMs: null, lastSeen: null }, now)}</span>
+                {h.message && word === "offline" && <span className="ui-text-12 text-faint">{h.message}</span>}
+                <span className="font-mono ui-text-11.5 text-faint">{hostMeta(h.daemon_version, sessions, terminals)}</span>
                 {(word === "offline" || !h.via) && (
                   <div className="mt-1.5 flex gap-2">
                     {word === "offline" && (
-                      <Btn className="h-9 rounded-[9px] text-[13.5px]" onClick={() => void reconnect(h.id)}>
+                      <Btn className="h-9 rounded-[9px] ui-text-13.5" onClick={() => void reconnect(h.id)}>
                         <RotateCw size={13} /> Reconnect
                       </Btn>
                     )}
@@ -96,7 +96,7 @@ export function HostsScreen() {
         <div className="flex flex-col rounded-[14px] border border-border bg-panel">
           <Switch label="Require Face ID to allow" on={settings.faceId} onChange={(faceId) => updateSettings({ faceId })} />
         </div>
-        <span className="text-[12.5px] leading-[1.45] text-faint">Allowing a tool, approving a plan or letting an agent read a terminal asks for Face ID first. Notifications arrive once push notifications are set up for this app.</span>
+        <span className="ui-text-12.5 leading-[1.45] text-faint">Allowing a tool, approving a plan or letting an agent read a terminal asks for Face ID first. Notifications arrive once push notifications are set up for this app.</span>
 
         {/* How Sessions shows each session's task, as Settings › Appearance does on the Mac (X48, X118). */}
         <div className="eyebrow mt-3">Session rows</div>
@@ -106,8 +106,8 @@ export function HostsScreen() {
             return (
               <button key={o.id} type="button" role="radio" aria-checked={on} onClick={() => updateSettings({ sessionRows: o.id })} className="flex min-h-[56px] w-full items-center gap-2.5 border-b border-border px-3.5 py-2 text-left last:border-b-0">
                 <span className="flex flex-1 flex-col gap-0.5">
-                  <span className="text-[14.5px]">{o.label}</span>
-                  <span className="text-[12.5px] text-muted">{o.hint}</span>
+                  <span className="ui-text-14.5">{o.label}</span>
+                  <span className="ui-text-12.5 text-muted">{o.hint}</span>
                 </span>
                 {on && <Check size={18} className="flex-none text-accent" />}
               </button>
@@ -119,12 +119,12 @@ export function HostsScreen() {
         <div className="flex flex-col rounded-[14px] border border-border bg-panel">
           {ABOUT.map(([label, url]) => (
             <button key={url} type="button" onClick={() => void openUrl(url).catch(console.error)} className="flex min-h-12 w-full items-center gap-2.5 border-b border-border px-3.5 text-left last:border-b-0">
-              <span className="flex-1 text-[14.5px]">{label}</span>
+              <span className="flex-1 ui-text-14.5">{label}</span>
               <ExternalLink size={15} className="flex-none text-faint" />
             </button>
           ))}
         </div>
-        <span className="text-[12.5px] leading-[1.45] text-faint">moonlet collects no data. The app talks to your own Macs over Tailscale, and loads project pictures from GitHub.</span>
+        <span className="ui-text-12.5 leading-[1.45] text-faint">moonlet collects no data. The app talks to your own Macs over Tailscale, and loads project pictures from GitHub.</span>
       </div>
     </div>
   );
@@ -139,7 +139,7 @@ const ABOUT = [
 function ForgetButton({ id, name }: { id: string; name: string }) {
   const [sure, setSure] = useState(false);
   return (
-    <Btn tone={sure ? "secondary" : "ghost"} className={cx("h-9 rounded-[9px] text-[13.5px]", sure && "text-error")} onClick={() => (sure ? void forgetMac(id) : setSure(true))}>
+    <Btn tone={sure ? "secondary" : "ghost"} className={cx("h-9 rounded-[9px] ui-text-13.5", sure && "text-error")} onClick={() => (sure ? void forgetMac(id) : setSure(true))}>
       {sure ? `Forget ${name}` : "Forget"}
     </Btn>
   );
@@ -151,8 +151,8 @@ function HostAction({ Icon, title, line, onClick }: { Icon: typeof QrCode; title
     <button type="button" onClick={onClick} className="flex min-h-14 items-center gap-3 rounded-[14px] border border-dashed border-border-strong px-3.5 text-left">
       <Icon size={20} className="text-muted" />
       <span className="flex flex-1 flex-col gap-0.5">
-        <span className="text-[15px] font-medium">{title}</span>
-        <span className="text-[12.5px] text-muted">{line}</span>
+        <span className="ui-text-15 font-medium">{title}</span>
+        <span className="ui-text-12.5 text-muted">{line}</span>
       </span>
     </button>
   );

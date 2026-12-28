@@ -10,7 +10,7 @@ import { hireProjectPicks, hireProjectsNote, pickHireProject } from "../lib/team
 import { Sheet } from "./Sheet";
 import { Btn, cx } from "./ui";
 
-const field = "h-11 w-full rounded-[10px] border border-border-strong bg-bg px-3 text-[15px] outline-none";
+const field = "h-11 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
 
 export function HireSheet({ host, workspace, onClose }: { host: string; workspace: string; onClose: () => void }) {
   const team = useTeamData((s) => teamOf(s, host)).filter((t) => t.workspace === workspace);
@@ -32,7 +32,7 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
   return (
     <Sheet label="Hire a teammate" onClose={onClose}>
       <div className="scroll flex flex-col gap-3 px-4 pb-2">
-        <span className="text-[16px] font-semibold">Hire a teammate</span>
+        <span className="ui-text-16 font-semibold">Hire a teammate</span>
         <div role="radiogroup" aria-label="Role" className="flex flex-wrap gap-1.5">
           {ROLE_TEMPLATES.map((r) => (
             <button
@@ -44,7 +44,7 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
                 setPicked(r.role);
                 setForm((f) => withTemplate(f, r.role));
               }}
-              className={cx("h-8 rounded-full border px-3 text-[13px]", picked === r.role ? "border-accent bg-selected" : "border-border-strong")}
+              className={cx("h-8 rounded-full border px-3 ui-text-13", picked === r.role ? "border-accent bg-selected" : "border-border-strong")}
             >
               {r.role}
             </button>
@@ -53,7 +53,7 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
         <input aria-label="Name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="Name" className={field} />
         {picked === "Blank" && <input aria-label="Role name" value={form.role} onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))} placeholder="Role" className={field} />}
         <label className="flex flex-col gap-1.5">
-          <span className="text-[13px] text-muted">Reports to</span>
+          <span className="ui-text-13 text-muted">Reports to</span>
           <select aria-label="Reports to" value={boss} onChange={(e) => setBoss(e.target.value)} className={field}>
             <option value="">You</option>
             {team.map((t) => (
@@ -62,23 +62,23 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
           </select>
         </label>
         <label className="flex flex-col gap-1.5">
-          <span className="text-[13px] text-muted">{`What ${who} does`}</span>
-          <textarea aria-label="Instructions" rows={5} value={form.instructions} onChange={(e) => setForm((f) => ({ ...f, instructions: e.target.value }))} className="rounded-[10px] border border-border-strong bg-bg p-3 text-[14.5px] leading-snug outline-none" />
+          <span className="ui-text-13 text-muted">{`What ${who} does`}</span>
+          <textarea aria-label="Instructions" rows={5} value={form.instructions} onChange={(e) => setForm((f) => ({ ...f, instructions: e.target.value }))} className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-14.5 leading-snug outline-none" />
         </label>
         {projects.length > 0 && (
           <div className="flex flex-col gap-1.5">
-            <span className="text-[13px] text-muted">Projects</span>
+            <span className="ui-text-13 text-muted">Projects</span>
             <div role="group" aria-label="Projects" className="flex flex-wrap gap-1.5">
               {hireProjectPicks(form.projects, projects).map((p) => (
-                <button key={p.id} type="button" aria-pressed={p.on} onClick={() => setForm((f) => ({ ...f, projects: pickHireProject(f.projects, projects, p.id) }))} className={cx("h-8 rounded-full border px-3 text-[13px]", p.on ? "border-accent bg-selected" : "border-border-strong")}>
+                <button key={p.id} type="button" aria-pressed={p.on} onClick={() => setForm((f) => ({ ...f, projects: pickHireProject(f.projects, projects, p.id) }))} className={cx("h-8 rounded-full border px-3 ui-text-13", p.on ? "border-accent bg-selected" : "border-border-strong")}>
                   {p.label}
                 </button>
               ))}
             </div>
           </div>
         )}
-        <span className="text-[12.5px] leading-snug text-muted">{`${hireProjectsNote(form.name, form.projects, projects)} Its sessions ask before each change; pick modes on the Mac, in the teammate's Profile.`}</span>
-        {error && <span className="text-[12.5px] text-error">{error}</span>}
+        <span className="ui-text-12.5 leading-snug text-muted">{`${hireProjectsNote(form.name, form.projects, projects)} Its sessions ask before each change; pick modes on the Mac, in the teammate's Profile.`}</span>
+        {error && <span className="ui-text-12.5 text-error">{error}</span>}
         <Btn tone="primary" disabled={busy || !canHire(form)} onClick={submit}>
           {busy ? "Hiring…" : form.name.trim() ? `Hire ${form.name.trim()}` : "Hire"}
         </Btn>

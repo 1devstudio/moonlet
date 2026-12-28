@@ -32,23 +32,23 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
       <div className="flex items-center gap-3 px-4 py-2.5">
         <div className="flex rounded-[9px] bg-panel p-[3px]">
           {(["base", "head"] as const).map((a) => (
-            <button key={a} type="button" onClick={() => setAgainst(a)} className={cx("h-8 rounded-[7px] px-3 text-[13px]", against === a ? "bg-border-strong font-semibold" : "text-muted")}>
+            <button key={a} type="button" onClick={() => setAgainst(a)} className={cx("h-8 rounded-[7px] px-3 ui-text-13", against === a ? "bg-border-strong font-semibold" : "text-muted")}>
               {a === "base" ? `vs ${session.base}` : "vs HEAD"}
             </button>
           ))}
         </div>
         <span className="flex-1" />
-        <span className="text-[13px] text-muted">
+        <span className="ui-text-13 text-muted">
           {files.length} file{files.length === 1 ? "" : "s"}
         </span>
         {status && <DiffStat add={status.additions} del={status.deletions} />}
       </div>
       <main className="scroll min-h-0 flex-1 pb-3">
-        {status === undefined && <div className="p-6 text-[14px] text-muted">Loading changes…</div>}
-        {status && files.length === 0 && <div className="p-6 text-[14px] text-muted">No changes {against === "base" ? `against ${session.base}` : "since the last commit"}.</div>}
+        {status === undefined && <div className="p-6 ui-text-14 text-muted">Loading changes…</div>}
+        {status && files.length === 0 && <div className="p-6 ui-text-14 text-muted">No changes {against === "base" ? `against ${session.base}` : "since the last commit"}.</div>}
         {folderGroups(files).map((g) => (
           <div key={g.dir} className="flex flex-col">
-            <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 font-mono text-[12px] text-faint">
+            <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 font-mono ui-text-12 text-faint">
               <Folder size={12} />
               {g.dir || "."}
             </div>
@@ -70,9 +70,9 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
                   <span className="w-12 flex-none" aria-hidden="true" />
                 )}
                 <button type="button" onClick={() => showScreen({ kind: "diff", host, id: session.id, path: f.path, against })} className="flex min-h-12 min-w-0 flex-1 items-center gap-2.5 pr-4 text-left">
-                  <span className={cx("w-3 font-mono text-[12px] font-semibold", LETTER_COLOR[statusLetter(f)])}>{statusLetter(f)}</span>
-                  <span className="min-w-0 flex-1 truncate text-[14.5px]">{f.name}</span>
-                  {f.binary ? <span className="text-[12px] text-faint">bin</span> : <DiffStat add={f.additions} del={f.deletions} />}
+                  <span className={cx("min-w-3 whitespace-nowrap font-mono ui-text-12 font-semibold", LETTER_COLOR[statusLetter(f)])}>{statusLetter(f)}</span>
+                  <span className="min-w-0 flex-1 truncate ui-text-14.5">{f.name}</span>
+                  {f.binary ? <span className="ui-text-12 text-faint">bin</span> : <DiffStat add={f.additions} del={f.deletions} />}
                   <ChevronRight size={16} className="text-faint" />
                 </button>
               </div>
@@ -82,25 +82,25 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
         <button
           type="button"
           onClick={() => (commits ? setCommits(null) : void rpc<Commit[]>(host, M.gitLog, { path: session.path, base: session.base }).then(setCommits).catch(console.error))}
-          className="mt-3 flex h-11 w-full items-center gap-2 px-4 text-[13.5px] text-muted"
+          className="mt-3 flex h-11 w-full items-center gap-2 px-4 ui-text-13.5 text-muted"
         >
           <History size={15} />
           <span className="flex-1 text-left">{commits ? `${commits.length} commit${commits.length === 1 ? "" : "s"} on this branch` : "Commits on this branch"}</span>
           {commits ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
         </button>
         {commits?.map((c) => (
-          <div key={c.sha} className="flex gap-2 px-4 py-1.5 text-[13px]">
+          <div key={c.sha} className="flex gap-2 px-4 py-1.5 ui-text-13">
             <span className="font-mono text-faint">{c.sha.slice(0, 7)}</span>
             <span className="min-w-0 flex-1 truncate">{c.subject}</span>
           </div>
         ))}
       </main>
       <div className="flex flex-col gap-2 border-t border-border px-4 pt-3 pb-3">
-        <label htmlFor="msg" className="text-[12.5px] text-muted">
+        <label htmlFor="msg" className="ui-text-12.5 text-muted">
           Commit message
         </label>
-        <input id="msg" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What changed" className="h-11 rounded-[10px] border border-border-strong bg-panel px-3 text-[15px] outline-none" />
-        {error && <span className="text-[12.5px] text-error">{error}</span>}
+        <input id="msg" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What changed" className="h-11 rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
+        {error && <span className="ui-text-12.5 text-error">{error}</span>}
         <div className="grid grid-cols-2 gap-2">
           <Btn
             tone="primary"

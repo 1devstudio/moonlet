@@ -21,7 +21,7 @@ export function PairedScreen({ name }: { name: string }) {
       <span className="flex h-14 w-14 items-center justify-center rounded-full bg-[rgba(62,207,110,0.14)] text-done">
         <Check size={28} />
       </span>
-      <h1 className="m-0 text-[24px] font-semibold">Paired with {name}</h1>
+      <h1 className="m-0 ui-text-24 font-semibold">Paired with {name}</h1>
       <Btn tone="primary" className="w-full max-w-xs" onClick={() => showTab("inbox")}>
         Continue
       </Btn>
@@ -60,8 +60,8 @@ export function PairScreen({ first }: { first: boolean }) {
       )}
       <div className="mt-6 flex flex-col items-center gap-3 text-center">
         <Moon size={72} />
-        <h1 className="m-0 text-[26px] font-semibold">{first ? "Pair with your Mac" : "Pair a Mac"}</h1>
-        <p className="m-0 text-[14px] leading-snug text-muted">On the Mac: Settings › Phones › Pair a phone. Your phone and the Mac must be on the same tailnet.</p>
+        <h1 className="m-0 ui-text-26 font-semibold">{first ? "Pair with your Mac" : "Pair a Mac"}</h1>
+        <p className="m-0 ui-text-14 leading-snug text-muted">On the Mac: Settings › Phones › Pair a phone. Your phone and the Mac must be on the same tailnet.</p>
       </div>
       {onPhone && (
         <Btn tone="primary" disabled={busy} onClick={() => void scan()}>
@@ -69,7 +69,7 @@ export function PairScreen({ first }: { first: boolean }) {
         </Btn>
       )}
       <div className="flex flex-col gap-2">
-        <label htmlFor="link" className="text-[13px] text-muted">
+        <label htmlFor="link" className="ui-text-13 text-muted">
           {onPhone ? "Or paste the link" : "Paste the link"}
         </label>
         <textarea
@@ -78,20 +78,20 @@ export function PairScreen({ first }: { first: boolean }) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder="moonlet://pair?v=1&host=…"
-          className="rounded-[10px] border border-border-strong bg-panel p-3 font-mono text-[12.5px] outline-none"
+          className="rounded-[10px] border border-border-strong bg-panel p-3 font-mono ui-text-12.5 outline-none"
         />
         <Btn tone={onPhone ? "secondary" : "primary"} disabled={busy || !text.trim()} onClick={() => void pair(text)}>
           {busy ? "Pairing…" : "Pair"}
         </Btn>
       </div>
       {error && (
-        <p role="alert" className="m-0 text-[13px] leading-snug text-error">
+        <p role="alert" className="m-0 ui-text-13 leading-snug text-error">
           {error}
         </p>
       )}
       {first && (
         // No Mac yet: look around the app on a demo Mac first (X123).
-        <p className="m-0 pb-6 text-center text-[13.5px] text-muted">
+        <p className="m-0 pb-6 text-center ui-text-13.5 text-muted">
           No Mac yet?{" "}
           <button type="button" disabled={busy} onClick={() => enterDemo()} className="-my-3.5 inline-block px-1 py-3.5 font-medium text-fg underline underline-offset-2 disabled:opacity-40">
             Try the demo

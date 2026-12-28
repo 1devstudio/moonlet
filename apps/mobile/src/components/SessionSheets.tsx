@@ -21,11 +21,11 @@ import { Btn, cx } from "./ui";
 
 function Item({ icon, label, onClick, danger, checked, more, disabled, hint }: { icon?: ReactNode; label: string; onClick?: () => void; danger?: boolean; checked?: boolean; more?: boolean; disabled?: boolean; hint?: string | null }) {
   return (
-    <button type="button" disabled={disabled} onClick={onClick} className={cx("flex min-h-12 w-full items-center gap-3 px-4 text-left text-[15px] disabled:opacity-40", danger && "text-error")}>
+    <button type="button" disabled={disabled} onClick={onClick} className={cx("flex min-h-12 w-full items-center gap-3 px-4 text-left ui-text-15 disabled:opacity-40", danger && "text-error")}>
       <span className="flex w-5 justify-center text-muted">{icon}</span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{label}</span>
-        {hint && <span className="truncate text-[12.5px] text-faint">{hint}</span>}
+        {hint && <span className="truncate ui-text-12.5 text-faint">{hint}</span>}
       </span>
       {checked && <Check size={17} className="flex-none text-accent" />}
       {more && <ChevronRight size={17} className="flex-none text-faint" />}
@@ -45,7 +45,7 @@ function Header({ title, onBack }: { title: string; onBack?: () => void }) {
       ) : (
         <span className="w-2" />
       )}
-      <span className="min-w-0 flex-1 truncate text-[16px] font-semibold">{title}</span>
+      <span className="min-w-0 flex-1 truncate ui-text-16 font-semibold">{title}</span>
     </div>
   );
 }
@@ -81,8 +81,8 @@ export function SessionSheet({ r, pr, onClose }: { r: SessionRow; pr: PullReques
       <Sheet label="Rename session" onClose={onClose}>
         <Header title="Rename" onBack={() => setPage("menu")} />
         <div className="flex flex-col gap-3 px-4 pb-2">
-          <input autoFocus aria-label="Session name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void act({ kind: "rename", name })} className="h-11 rounded-[10px] border border-border-strong bg-raised px-3 text-[15px] outline-none" />
-          {error && <span className="text-[12.5px] text-error">{error}</span>}
+          <input autoFocus aria-label="Session name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void act({ kind: "rename", name })} className="h-11 rounded-[10px] border border-border-strong bg-raised px-3 ui-text-15 outline-none" />
+          {error && <span className="ui-text-12.5 text-error">{error}</span>}
           <Btn tone="primary" disabled={busy || !name.trim()} onClick={() => void act({ kind: "rename", name })}>
             Rename
           </Btn>
@@ -97,11 +97,11 @@ export function SessionSheet({ r, pr, onClose }: { r: SessionRow; pr: PullReques
       <Sheet label="Move to workspace" onClose={onClose}>
         <Header title="Move to workspace" onBack={() => setPage("menu")} />
         <div className="scroll flex flex-col pb-2">
-          {disabled && <p className="px-4 text-[14px] text-muted">{disabled}</p>}
+          {disabled && <p className="px-4 ui-text-14 text-muted">{disabled}</p>}
           {targets.map((t) => (
             <Item key={t.id} label={t.name} checked={t.current} disabled={busy || !!t.disabled || t.current} hint={t.disabled ?? t.note} onClick={() => void act({ kind: "move-workspace", workspace: t.id })} />
           ))}
-          {error && <span className="px-4 text-[12.5px] text-error">{error}</span>}
+          {error && <span className="px-4 ui-text-12.5 text-error">{error}</span>}
         </div>
       </Sheet>
     );
@@ -112,13 +112,13 @@ export function SessionSheet({ r, pr, onClose }: { r: SessionRow; pr: PullReques
       <Sheet label="Move under" onClose={onClose}>
         <Header title="Move under" onBack={() => setPage("menu")} />
         <div className="scroll flex flex-col pb-2">
-          {t.disabled && <p className="px-4 text-[14px] text-muted">{t.disabled}</p>}
+          {t.disabled && <p className="px-4 ui-text-14 text-muted">{t.disabled}</p>}
           {t.top && <Item icon={<ArrowUpToLine size={17} />} label="Move to top level" disabled={busy} onClick={() => void act({ kind: "move-under", parent: null })} />}
           {t.top && t.targets.length > 0 && <Divider />}
           {t.targets.map((x) => (
             <Item key={x.id} label={x.name} checked={x.current} disabled={busy || x.current} onClick={() => void act({ kind: "move-under", parent: x.id })} />
           ))}
-          {error && <span className="px-4 text-[12.5px] text-error">{error}</span>}
+          {error && <span className="px-4 ui-text-12.5 text-error">{error}</span>}
         </div>
       </Sheet>
     );
@@ -156,7 +156,7 @@ export function SessionSheet({ r, pr, onClose }: { r: SessionRow; pr: PullReques
               return null;
           }
         })}
-        {error && <span className="px-4 text-[12.5px] text-error">{error}</span>}
+        {error && <span className="px-4 ui-text-12.5 text-error">{error}</span>}
       </div>
     </Sheet>
   );
@@ -205,7 +205,7 @@ export function SectionSheet({ host, sec, onClose }: { host: string; sec: Sectio
         {SORT_BY.map(([id, name]) => (
           <Item key={id} label={name} checked={v.sort_by === id} disabled={busy} onClick={() => void pick({ sort_by: id })} />
         ))}
-        {error && <span className="px-4 text-[12.5px] text-error">{error}</span>}
+        {error && <span className="px-4 ui-text-12.5 text-error">{error}</span>}
       </div>
     </Sheet>
   );

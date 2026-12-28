@@ -53,34 +53,34 @@ export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; 
         <div className="flex flex-col gap-1 px-4 pb-3">
           <div className="flex items-center gap-2">
             <ListChecks size={17} className="text-blocked" />
-            <span className="text-[17px] font-semibold">Claude has a plan</span>
+            <span className="ui-text-17 font-semibold">Claude has a plan</span>
             <span className="flex-1" />
             <button type="button" aria-label="Close" onClick={close} className="flex h-8 w-8 items-center justify-center rounded-full bg-raised text-muted">
               <X size={16} />
             </button>
           </div>
-          <span className="flex items-center gap-1.5 text-[12.5px] text-muted">
+          <span className="flex items-center gap-1.5 ui-text-12.5 text-muted">
             <AgentIcon agent="claude" size={13} />
             {[project, hostLabel, ask?.asked_at ? `waiting ${ageText(ask.asked_at, now)}` : null].filter(Boolean).join(" · ")}
           </span>
         </div>
         {error && (
-          <p role="alert" className="m-0 px-4 pb-2 text-[13px] leading-snug text-error">
+          <p role="alert" className="m-0 px-4 pb-2 ui-text-13 leading-snug text-error">
             {error}
           </p>
         )}
         <div className="scroll min-h-0 flex-1 border-y border-border px-4 py-3">
           {plan ? <Markdown text={plan.plan} /> : <p className="text-muted">This plan was answered.</p>}
-          {plan?.file && <div className="mt-3 font-mono text-[11.5px] text-faint">{plan.file}</div>}
+          {plan?.file && <div className="mt-3 font-mono ui-text-11.5 text-faint">{plan.file}</div>}
         </div>
         {plan && (
           <div className="flex flex-col gap-2 px-4 pt-3">
             {revising ? (
               <>
-                <label htmlFor="fb" className="text-[13px] text-muted">
+                <label htmlFor="fb" className="ui-text-13 text-muted">
                   What should change in the plan?
                 </label>
-                <textarea id="fb" rows={3} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="Use a feature flag instead…" className="rounded-[10px] border border-border-strong bg-bg p-3 text-[14.5px] outline-none" />
+                <textarea id="fb" rows={3} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="Use a feature flag instead…" className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-14.5 outline-none" />
                 <div className="grid grid-cols-2 gap-2">
                   <Btn tone="ghost" onClick={() => setRevising(false)}>
                     Back

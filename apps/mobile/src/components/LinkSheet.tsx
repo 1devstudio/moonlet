@@ -31,12 +31,12 @@ export function LinkSheet({ host, session, onClose }: { host: string; session: S
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="flex-none font-mono text-[13px] font-semibold">{r.key}</span>
-          <span className="truncate text-[14.5px]">{r.title}</span>
+          <span className="flex-none font-mono ui-text-13 font-semibold">{r.key}</span>
+          <span className="truncate ui-text-14.5">{r.title}</span>
         </span>
-        <span className="text-[12.5px] text-muted">{r.line}</span>
+        <span className="ui-text-12.5 text-muted">{r.line}</span>
       </span>
-      <button type="button" disabled={busy} onClick={() => link(r)} className={cx("h-8 flex-none rounded-[8px] px-3 text-[13.5px]", suggested ? "bg-fg font-semibold text-bg" : "border border-border-strong")}>
+      <button type="button" disabled={busy} onClick={() => link(r)} className={cx("h-8 flex-none rounded-[8px] px-3 ui-text-13.5", suggested ? "bg-fg font-semibold text-bg" : "border border-border-strong")}>
         Link
       </button>
     </div>
@@ -45,24 +45,24 @@ export function LinkSheet({ host, session, onClose }: { host: string; session: S
   return (
     <Sheet label={sheet.title} onClose={onClose}>
       <div className="flex items-start gap-3 px-[18px] pt-1 pb-3">
-        <h2 className="m-0 min-w-0 flex-1 text-[19px] leading-tight font-semibold">{sheet.title}</h2>
+        <h2 className="m-0 min-w-0 flex-1 ui-text-19 leading-tight font-semibold">{sheet.title}</h2>
         <button type="button" aria-label="Close" onClick={onClose} className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-raised text-muted">
           <X size={17} />
         </button>
       </div>
       <label className="mx-4 flex h-11 items-center gap-2.5 rounded-[12px] border border-border-strong bg-raised px-3">
         <Search size={17} className="text-faint" />
-        <input aria-label="Search tasks" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search tasks, or paste a key or URL" className="min-w-0 flex-1 bg-transparent text-[15px] outline-none" />
+        <input aria-label="Search tasks" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search tasks, or paste a key or URL" className="min-w-0 flex-1 bg-transparent ui-text-15 outline-none" />
       </label>
       <div className="scroll flex flex-col gap-1 px-2 pt-3 pb-2">
-        {!boards.length && <p className="px-3 text-[14px] text-muted">No boards in this workspace yet. Add one in moonlet on the Mac.</p>}
+        {!boards.length && <p className="px-3 ui-text-14 text-muted">No boards in this workspace yet. Add one in moonlet on the Mac.</p>}
         {sheet.suggested.length > 0 && <div className="eyebrow px-2.5 pb-1">Suggested</div>}
         {sheet.suggested.map((r) => row(r, true))}
         {sheet.recent.length > 0 && <div className="eyebrow px-2.5 pt-3 pb-1">Recent</div>}
         {sheet.recent.map((r) => row(r, false))}
-        {error && <p className="px-3 text-[13px] text-error">{error}</p>}
+        {error && <p className="px-3 ui-text-13 text-error">{error}</p>}
       </div>
-      <p className="m-0 border-t border-border px-[18px] pt-3 text-[12.5px] text-faint">{sheet.note}</p>
+      <p className="m-0 border-t border-border px-[18px] pt-3 ui-text-12.5 text-faint">{sheet.note}</p>
     </Sheet>
   );
 }

@@ -283,13 +283,13 @@ function TeamSection() {
             className={cx("mx-2 flex h-[44px] w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", open === row.id && "bg-selected")}
           >
             <TeamMark name={row.name} color={row.color} size={22} />
-            <span className="truncate text-[15px]">{row.name}</span>
-            <span className="min-w-0 flex-1 truncate text-[13px] text-muted">{row.role}</span>
-            {end.needs ? <span aria-label={end.label} className="h-2 w-2 flex-none rounded-full bg-blocked" /> : row.end !== "rest" && <span className="flex-none text-[12px] text-faint">{end.label}</span>}
+            <span className="truncate ui-text-15">{row.name}</span>
+            <span className="min-w-0 flex-1 truncate ui-text-13 text-muted">{row.role}</span>
+            {end.needs ? <span aria-label={end.label} className="h-2 w-2 flex-none rounded-full bg-blocked" /> : row.end !== "rest" && <span className="flex-none ui-text-12 text-faint">{end.label}</span>}
           </button>
         );
       })}
-      {rows.length === 0 && <div className="px-4.5 pb-1 text-[13.5px] text-muted">No teammates yet.</div>}
+      {rows.length === 0 && <div className="px-4.5 pb-1 ui-text-13.5 text-muted">No teammates yet.</div>}
       {hiring && shown && <HireSheet host={shown.host} workspace={shown.id} onClose={() => setHiring(false)} />}
     </section>
   );
@@ -305,10 +305,10 @@ function ChannelLine({ c, open }: { c: PhoneChannel; open: boolean }) {
       className={cx("mx-2 flex h-[44px] w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", open && "bg-selected", c.dimmed && "opacity-55")}
     >
       <Hash size={18} className="flex-none text-muted" />
-      <span className="truncate text-[15px]">{c.slug}</span>
-      <span className="min-w-0 flex-1 truncate text-[13px] text-faint">{[c.workspace, c.projects].filter(Boolean).join(" · ")}</span>
-      {c.needsYou ? <HelpCircle size={16} className="flex-none text-blocked" /> : c.state && <span className="flex-none text-[12px] text-faint">{c.state}</span>}
-      {c.unread > 0 && <span className="flex h-5 min-w-5 flex-none items-center justify-center rounded-full bg-raised px-1.5 text-[12px]">{c.unread}</span>}
+      <span className="truncate ui-text-15">{c.slug}</span>
+      <span className="min-w-0 flex-1 truncate ui-text-13 text-faint">{[c.workspace, c.projects].filter(Boolean).join(" · ")}</span>
+      {c.needsYou ? <HelpCircle size={16} className="flex-none text-blocked" /> : c.state && <span className="flex-none ui-text-12 text-faint">{c.state}</span>}
+      {c.unread > 0 && <span className="flex h-5 min-w-5 flex-none items-center justify-center rounded-full bg-raised px-1.5 ui-text-12">{c.unread}</span>}
       {c.needsYou && <span className="h-2 w-2 flex-none rounded-full bg-blocked" />}
     </button>
   );
@@ -340,14 +340,14 @@ function ChannelsSection() {
       </div>
       {making && home && <NewChannelSheet host={home.host} workspace={home.workspace} onClose={() => setMaking(false)} />}
       {list.rows.map(line)}
-      {list.rows.length === 0 && list.archived.length === 0 && <p className="m-0 px-4.5 pb-1 text-[13.5px] text-muted">No channels yet. Start one for a feature to keep its talk, tasks and decisions together.</p>}
+      {list.rows.length === 0 && list.archived.length === 0 && <p className="m-0 px-4.5 pb-1 ui-text-13.5 text-muted">No channels yet. Start one for a feature to keep its talk, tasks and decisions together.</p>}
       {list.rows.length === 0 && list.archived.length === 0 && home && (
         <Btn className="mx-4.5 mt-1" onClick={() => setMaking(true)}>
           New channel
         </Btn>
       )}
       {list.archived.length > 0 && (
-        <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className="flex h-[44px] w-full items-center gap-2 px-4.5 text-left text-[13.5px] text-muted">
+        <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className="flex h-[44px] w-full items-center gap-2 px-4.5 text-left ui-text-13.5 text-muted">
           {unfolded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           Archived ({list.archived.length})
         </button>
@@ -418,7 +418,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
         )}
         {query !== null && (
           <div className="px-4 pt-3">
-            <input autoFocus={typing} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="h-10 w-full rounded-[10px] border border-border-strong bg-panel px-3 text-[15px] outline-none" />
+            <input autoFocus={typing} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="h-10 w-full rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
           </div>
         )}
         <div className="flex gap-2 overflow-x-auto px-4 pt-3 pb-3">
@@ -427,7 +427,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
               key={c.id}
               type="button"
               onClick={() => setChip(c.id)}
-              className={cx("flex h-8 flex-none items-center gap-1.5 rounded-full border px-3 text-[13px]", chip === c.id ? "border-fg bg-fg text-bg" : "border-border-strong bg-panel text-fg")}
+              className={cx("flex h-8 flex-none items-center gap-1.5 rounded-full border px-3 ui-text-13", chip === c.id ? "border-fg bg-fg text-bg" : "border-border-strong bg-panel text-fg")}
             >
               {c.label} <span className={chip === c.id ? "text-[#555]" : "text-faint"}>{c.count}</span>
             </button>
@@ -435,7 +435,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
         </div>
         <div className="flex flex-col pb-6">
           {chip === "all" && !query && <TeamSection />}
-          {filtered.length === 0 && <div className="px-4 pt-3 text-[14px] text-muted">{rows.length ? "No sessions match." : "No sessions yet. Start one with New."}</div>}
+          {filtered.length === 0 && <div className="px-4 pt-3 ui-text-14 text-muted">{rows.length ? "No sessions match." : "No sessions yet. Start one with New."}</div>}
           {sections.map((s) => {
             const groups = filtered.filter((g) => g.sectionKey === s.key);
             // A section shows under All with nothing searched even without rows, as on the Mac.

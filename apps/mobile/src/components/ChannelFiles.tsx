@@ -50,8 +50,8 @@ export function PickedFiles({ files, onRemove }: { files: PickedFile[]; onRemove
       {files.map((f, i) => (
         <div key={`${f.file.name}-${i}`} className={cx("flex min-h-11 flex-none items-center gap-2.5 rounded-[10px] border bg-panel pl-3", f.ok ? "border-border-strong" : "border-error/50")}>
           {icon(f.file.name)}
-          <span className="min-w-0 flex-1 truncate text-[14px]">{f.file.name}</span>
-          <span className={cx("flex-none text-[12.5px]", f.ok ? "text-muted" : "text-error")}>{f.note}</span>
+          <span className="min-w-0 flex-1 truncate ui-text-14">{f.file.name}</span>
+          <span className={cx("flex-none ui-text-12.5", f.ok ? "text-muted" : "text-error")}>{f.note}</span>
           <button type="button" aria-label={`Remove ${f.file.name}`} onClick={() => onRemove(i)} className="flex h-11 w-11 flex-none items-center justify-center text-muted">
             <X size={16} />
           </button>
@@ -99,22 +99,22 @@ function FileSheet({ host, channel, f, onClose }: { host: string; channel: strin
   return (
     <Sheet label={f.name} onClose={onClose}>
       <div className="flex flex-none items-center gap-2 px-4 pb-2">
-        <h2 className="m-0 min-w-0 flex-1 truncate text-[16px] font-semibold">{f.name}</h2>
-        <span className="text-[13px] text-muted">{fileSize(f.size)}</span>
+        <h2 className="m-0 min-w-0 flex-1 truncate ui-text-16 font-semibold">{f.name}</h2>
+        <span className="ui-text-13 text-muted">{fileSize(f.size)}</span>
         <button type="button" aria-label="Close" onClick={onClose} className="-mr-2 flex h-11 w-11 flex-none items-center justify-center text-muted">
           <X size={18} />
         </button>
       </div>
       <div className="scroll min-h-0 overflow-y-auto px-4 pb-3">
         {(error ?? failed) && (
-          <p role="alert" className="m-0 pb-2 text-[13.5px] text-error">
+          <p role="alert" className="m-0 pb-2 ui-text-13.5 text-error">
             {error ?? failed}
           </p>
         )}
-        {!file && !error && <p className="m-0 text-[14px] text-muted">Loading…</p>}
+        {!file && !error && <p className="m-0 ui-text-14 text-muted">Loading…</p>}
         {file && kind === "image" && <img src={file.url} alt={f.name} className="mx-auto block max-w-full rounded-[10px]" />}
-        {text !== null && (f.name.toLowerCase().endsWith(".md") ? <Markdown text={text} /> : <pre className="selectable m-0 font-mono text-[12.5px] leading-[1.45] break-words whitespace-pre-wrap">{text}</pre>)}
-        {file && kind === "other" && <p className="m-0 text-[14px] text-muted">{canShare ? "moonlet can't show this kind of file. Share it to open it in another app." : "moonlet can't show this kind of file here. Open it on the Mac."}</p>}
+        {text !== null && (f.name.toLowerCase().endsWith(".md") ? <Markdown text={text} /> : <pre className="selectable m-0 font-mono ui-text-12.5 leading-[1.45] break-words whitespace-pre-wrap">{text}</pre>)}
+        {file && kind === "other" && <p className="m-0 ui-text-14 text-muted">{canShare ? "moonlet can't show this kind of file. Share it to open it in another app." : "moonlet can't show this kind of file here. Open it on the Mac."}</p>}
       </div>
       {canShare && (
         <div className="flex-none px-4 pt-1">
@@ -140,8 +140,8 @@ function PostFileView({ host, channel, f }: { host: string; channel: string; f: 
       ) : (
         <button type="button" aria-label={`Open ${f.name}, ${fileSize(f.size)}`} onClick={() => setOpen(true)} className="flex min-h-11 items-center gap-2.5 rounded-[10px] border border-border-strong bg-raised px-3 text-left">
           {icon(f.name)}
-          <span className="min-w-0 flex-1 truncate text-[14px]">{f.name}</span>
-          <span className="flex-none text-[12.5px] text-muted">{fileSize(f.size)}</span>
+          <span className="min-w-0 flex-1 truncate ui-text-14">{f.name}</span>
+          <span className="flex-none ui-text-12.5 text-muted">{fileSize(f.size)}</span>
         </button>
       )}
       {open && <FileSheet host={host} channel={channel} f={f} onClose={() => setOpen(false)} />}

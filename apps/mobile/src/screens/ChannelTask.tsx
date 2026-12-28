@@ -35,7 +35,7 @@ export function useBoardTasks(host: string, c: ChannelRow | undefined) {
 function Group({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="flex flex-col gap-2">
-      <h3 className="m-0 flex items-baseline gap-2 text-[13px] font-semibold text-muted">
+      <h3 className="m-0 flex items-baseline gap-2 ui-text-13 font-semibold text-muted">
         {title}
         {note && <span className="font-normal text-faint">{note}</span>}
       </h3>
@@ -51,7 +51,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
   const { busy, error, run } = useBusy();
   const alert = (text: string | null) =>
     text && (
-      <p role="alert" className="m-0 text-[13px] text-error">
+      <p role="alert" className="m-0 ui-text-13 text-error">
         {text}
       </p>
     );
@@ -62,7 +62,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
   return (
     <Sheet label="Pinned" onClose={onClose}>
       <div className="flex flex-none items-center px-4 pb-2">
-        <h2 className="m-0 flex-1 text-[17px] font-semibold">Pinned</h2>
+        <h2 className="m-0 flex-1 ui-text-17 font-semibold">Pinned</h2>
         <button type="button" aria-label="Close" onClick={onClose} className="-mr-2 flex h-11 w-11 items-center justify-center text-muted">
           <X size={18} />
         </button>
@@ -71,7 +71,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
         <Group title="Goal">
           {goal === null ? (
             <div className="flex items-start gap-1">
-              <p className="m-0 min-w-0 flex-1 text-[15px] leading-[1.45]">{g.goal}</p>
+              <p className="m-0 min-w-0 flex-1 ui-text-15 leading-[1.45]">{g.goal}</p>
               {!archived && (
                 <button type="button" aria-label="Edit the goal" onClick={() => setGoalText(pinned.goal)} className="-mt-2.5 -mr-2 flex h-11 w-11 flex-none items-center justify-center text-muted">
                   <Pencil size={15} />
@@ -90,7 +90,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
                 });
               }}
             >
-              <textarea autoFocus aria-label="Goal" rows={3} value={goal} onChange={(e) => setGoalText(e.target.value)} className="rounded-[10px] border border-border-strong bg-bg p-3 text-[15px] outline-none" />
+              <textarea autoFocus aria-label="Goal" rows={3} value={goal} onChange={(e) => setGoalText(e.target.value)} className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-15 outline-none" />
               <div className="grid grid-cols-2 gap-2">
                 <Btn onClick={() => setGoalText(null)}>Cancel</Btn>
                 <Btn type="submit" tone="primary" disabled={busy}>
@@ -101,7 +101,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
           )}
           {alert(error)}
           {chip && (
-            <div className="flex min-h-11 items-center gap-3 text-[14px]">
+            <div className="flex min-h-11 items-center gap-3 ui-text-14">
               <span className="min-w-0 flex-1">{chip.text}</span>
               {chip.id && (
                 <Btn tone="ghost" className="!px-1" onClick={() => openOnBoard(chip.id!)}>
@@ -110,28 +110,28 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
               )}
             </div>
           )}
-          <span className="text-[13px] text-muted">{g.spend}</span>
+          <span className="ui-text-13 text-muted">{g.spend}</span>
         </Group>
         <Group title="Decisions" note={String(g.decisions.length)}>
-          {g.decisions.length === 0 && <span className="text-[14px] text-muted">No decisions yet.</span>}
+          {g.decisions.length === 0 && <span className="ui-text-14 text-muted">No decisions yet.</span>}
           {g.decisions.map((d) => (
             <div key={d.id} className="flex flex-col gap-0.5">
-              <span className="text-[15px] leading-[1.45]">{d.text}</span>
-              <span className="text-[13px] text-muted">{d.line}</span>
+              <span className="ui-text-15 leading-[1.45]">{d.text}</span>
+              <span className="ui-text-13 text-muted">{d.line}</span>
             </div>
           ))}
         </Group>
         <Group title="Questions for you" note={g.open.length ? String(g.open.length) : undefined}>
           {alert(failed)}
-          {g.open.length === 0 && <span className="text-[14px] text-muted">None now.</span>}
+          {g.open.length === 0 && <span className="ui-text-14 text-muted">None now.</span>}
           {g.open.map((q) => {
             const asked = pinned.open.find((p) => p.id === q.id);
             if (answering === q.id && asked) return <div key={q.id}>{post(asked)}</div>;
             return (
               <div key={q.id} className="flex items-center gap-3">
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="text-[15px] leading-[1.45]">{q.text}</span>
-                  <span className="text-[13px] text-muted">{q.line}</span>
+                  <span className="ui-text-15 leading-[1.45]">{q.text}</span>
+                  <span className="ui-text-13 text-muted">{q.line}</span>
                 </div>
                 <Btn onClick={() => setAnswering(q.id)}>Answer</Btn>
               </div>
@@ -139,13 +139,13 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
           })}
         </Group>
         <Group title="Tasks" note={list.summary}>
-          {list.rows.length === 0 && <span className="text-[14px] text-muted">No tasks yet.</span>}
+          {list.rows.length === 0 && <span className="ui-text-14 text-muted">No tasks yet.</span>}
           {list.rows.map((t) => (
             <button key={t.id} type="button" onClick={() => showScreen({ kind: "channelTask", host, id: c.id, task: t.id })} className="flex min-h-14 items-center gap-2 text-left">
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="text-[15px]">{t.title}</span>
-                <span className="text-[13px] text-muted">
-                  <span className="font-mono text-[12px]">{t.key}</span>
+                <span className="ui-text-15">{t.title}</span>
+                <span className="ui-text-13 text-muted">
+                  <span className="font-mono ui-text-12">{t.key}</span>
                   {t.owner && ` · ${t.owner}`} · <span className={cx(t.needsYou && "text-blocked")}>{t.work}</span>
                 </span>
               </span>
@@ -163,10 +163,10 @@ function Linked({ title, tasks, open }: { title: string; tasks: LinkedTask[]; op
   return (
     <Group title={title}>
       {tasks.map((t) => (
-        <button key={t.id} type="button" disabled={!t.open} onClick={() => open(t.id)} className="flex min-h-11 items-center gap-2.5 text-left text-[14.5px]">
-          <span className="flex-none font-mono text-[12px] text-muted">{t.key}</span>
+        <button key={t.id} type="button" disabled={!t.open} onClick={() => open(t.id)} className="flex min-h-11 items-center gap-2.5 text-left ui-text-14.5">
+          <span className="flex-none font-mono ui-text-12 text-muted">{t.key}</span>
           <span className="min-w-0 flex-1 truncate">{t.title}</span>
-          <span className="flex-none text-[13px] text-muted">{t.state}</span>
+          <span className="flex-none ui-text-13 text-muted">{t.state}</span>
         </button>
       ))}
     </Group>
@@ -195,21 +195,21 @@ export function ChannelTaskScreen({ host, id, task }: { host: string; id: string
           <ChevronLeft size={24} />
         </button>
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="font-mono text-[14px] font-semibold">{t?.key}</span>
-          {c && <span className="truncate text-[12px] text-faint">{[`#${c.slug}`, ...c.projects.flatMap((p) => projects?.find((x) => x.id === p)?.name ?? [])].join(" · ")}</span>}
+          <span className="font-mono ui-text-14 font-semibold">{t?.key}</span>
+          {c && <span className="truncate ui-text-12 text-faint">{[`#${c.slug}`, ...c.projects.flatMap((p) => projects?.find((x) => x.id === p)?.name ?? [])].join(" · ")}</span>}
         </div>
       </header>
       <main className="scroll flex min-h-0 flex-1 flex-col gap-6 px-4 pt-1 pb-8">
         {error && (
-          <p role="alert" className="m-0 text-[13px] text-error">
+          <p role="alert" className="m-0 ui-text-13 text-error">
             {error}
           </p>
         )}
-        {!t && !error && <p className="m-0 text-[14px] text-muted">{pinned ? "This task is not in the channel any more." : "Loading the task…"}</p>}
+        {!t && !error && <p className="m-0 ui-text-14 text-muted">{pinned ? "This task is not in the channel any more." : "Loading the task…"}</p>}
         {t && (
           <>
-            <h1 className="m-0 text-[22px] leading-tight font-semibold">{t.title}</h1>
-            <dl className="m-0 grid grid-cols-[88px_1fr] gap-x-3 gap-y-2.5 text-[14.5px]">
+            <h1 className="m-0 ui-text-22 leading-tight font-semibold">{t.title}</h1>
+            <dl className="m-0 grid grid-cols-[88px_1fr] gap-x-3 gap-y-2.5 ui-text-14.5">
               <dt className="text-muted">State</dt>
               <dd className="m-0">
                 {t.board && `${t.board} · `}
@@ -220,7 +220,7 @@ export function ChannelTaskScreen({ host, id, task }: { host: string; id: string
             </dl>
             {ask && (
               <section aria-label="Awaiting your approval" className="flex flex-col gap-2.5 rounded-[12px] border border-border-strong bg-panel p-3.5">
-                <span className="flex items-center gap-1.5 text-[13px] font-semibold text-blocked">
+                <span className="flex items-center gap-1.5 ui-text-13 font-semibold text-blocked">
                   <CircleAlert size={14} /> Blocked: awaiting your approval
                 </span>
                 <AskActions host={host} terminal={ask.terminal} ask={ask.ask} onOpen={() => openFromChannel(host, ask.session, { kind: "channelTask", host, id, task })} />
@@ -230,7 +230,7 @@ export function ChannelTaskScreen({ host, id, task }: { host: string; id: string
             <Linked title="Blocks" tasks={t.blocks} open={(x) => showScreen({ kind: "channelTask", host, id, task: x })} />
             {t.description && (
               <Group title="Description">
-                <div className="text-[14.5px] leading-[1.5]">
+                <div className="ui-text-14.5 leading-[1.5]">
                   <Markdown text={t.description} />
                 </div>
               </Group>

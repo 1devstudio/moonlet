@@ -112,14 +112,14 @@ const Box = ({ children, label }: { children: ReactNode; label?: string }) => (
   </div>
 );
 
-const Stale = () => <span className="flex-none rounded-full border border-border-strong px-1.5 text-[11.5px] leading-[18px] text-muted">Stale</span>;
+const Stale = () => <span className="flex-none rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[18px] text-muted">Stale</span>;
 
 function Marked({ text, query }: { text: string; query: string }) {
   return <bdi>{markParts(text, query).map((part, i) => (part.mark ? <mark key={i} className="bg-transparent font-semibold text-accent-2">{part.text}</mark> : part.text))}</bdi>;
 }
 
 const TwoHosts = () => (
-  <span className="flex flex-none items-center gap-1 rounded-full border border-border-strong px-1.5 text-[11.5px] leading-[18px] whitespace-nowrap text-muted">
+  <span className="flex flex-none items-center gap-1 rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[18px] whitespace-nowrap text-muted">
     <GitCompare size={11} />2 hosts
   </span>
 );
@@ -128,7 +128,7 @@ const TwoHosts = () => (
 function CutPath({ path }: { path: string }) {
   const [start, end] = middleCut(visibleName(path));
   return (
-    <span className="flex min-w-0 text-[15px] leading-snug">
+    <span className="flex min-w-0 ui-text-15 leading-snug">
       {start && <bdi className="truncate">{start}</bdi>}
       <bdi className="max-w-full flex-none [overflow-wrap:anywhere]">{end}</bdi>
     </span>
@@ -144,12 +144,12 @@ function BadNameRow({ name, label, hint }: { name: string; label: string; hint: 
         <span className="min-w-[min(100%,10em)] flex-[1_1_0]">
           <CutPath path={name} />
         </span>
-        <span className="flex flex-none items-center gap-1 rounded-full border border-border-strong px-1.5 text-[11.5px] leading-[18px] text-muted">
+        <span className="flex flex-none items-center gap-1 rounded-full border border-border-strong px-1.5 ui-text-11.5 leading-[18px] text-muted">
           <AlertTriangle size={11} className="text-blocked" />
           Not synced
         </span>
       </span>
-      <span aria-hidden="true" className="text-[13px] leading-snug text-muted">
+      <span aria-hidden="true" className="ui-text-13 leading-snug text-muted">
         {hint}
       </span>
     </div>
@@ -189,7 +189,7 @@ function Leftovers({ bad, copies, onCopy }: { bad: string[]; copies: MissingCopy
               c.opens ? (
                 <CopyButton key={c.copy.id} label={missingCopyLabel(c)} onOpen={() => onCopy(c.copy)}>
                   <CutPath path={c.copy.page} />
-                  <span className="text-[13px] leading-snug text-muted">{said(c)}</span>
+                  <span className="ui-text-13 leading-snug text-muted">{said(c)}</span>
                 </CopyButton>
               ) : (
                 <BadNameRow key={c.copy.id} name={c.copy.page} label={missingCopyLabel(c)} hint={said(c)} />
@@ -209,7 +209,7 @@ function SyncLine({ list }: { list: WikiList | null }) {
   return (
     <div role="status">
       {text && (
-        <span className="flex items-center gap-1.5 pb-1 text-[12px] text-muted">
+        <span className="flex items-center gap-1.5 pb-1 ui-text-12 text-muted">
           {catching ? <RefreshCw size={12} className="flex-none" aria-hidden="true" /> : <Server size={12} className="flex-none" aria-hidden="true" />}
           <bdi className="min-w-0 [overflow-wrap:anywhere]">{text}</bdi>
         </span>
@@ -220,7 +220,7 @@ function SyncLine({ list }: { list: WikiList | null }) {
 
 function GroupHead({ label, project = false, icon }: { label: string; project?: boolean; icon?: ReactNode }) {
   return (
-    <h2 className="m-0 flex items-center gap-2 px-1 pt-4 pb-1.5 text-[14px] font-semibold text-fg">
+    <h2 className="m-0 flex items-center gap-2 px-1 pt-4 pb-1.5 ui-text-14 font-semibold text-fg">
       {icon ?? (project ? <ProjectMarkView src={null} size={15} /> : <Users size={15} className="flex-none text-muted" />)}
       <bdi className="truncate">{label}</bdi>
     </h2>
@@ -233,12 +233,12 @@ function Row({ p, now, label, onOpen, children }: { p: WikiPage; now: number; la
       {/* At least 10em for the icon and title: when Stale and the age don't fit beside that, they go under it. */}
       <span className="flex min-w-[min(100%,10em)] flex-[1_1_0] items-center gap-3">
         {p.group === "index" && <BookOpen size={16} className="flex-none text-muted" />}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children ?? <bdi className="line-clamp-2 text-[15px] leading-snug">{pageTitle(p)}</bdi>}</span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children ?? <bdi className="line-clamp-2 ui-text-15 leading-snug">{pageTitle(p)}</bdi>}</span>
       </span>
       <span className="flex flex-none items-center gap-1.5" aria-hidden="true">
         {p.two_hosts && <TwoHosts />}
         {isStale(p, now) && <Stale />}
-        <span className="text-[12.5px] text-muted">{shortAge(p.changed, now)}</span>
+        <span className="ui-text-12.5 text-muted">{shortAge(p.changed, now)}</span>
       </span>
     </button>
   );
@@ -269,8 +269,8 @@ function Failed({ title, error, onRetry }: { title: string; error: string | null
   return (
     <div role="alert" className="flex flex-col items-center gap-2 px-6 pt-16 text-center">
       <AlertTriangle size={22} className="text-muted" />
-      <span className="text-[15px] font-semibold">{title}</span>
-      {error && <span className="text-[13.5px] leading-snug text-muted">{error}</span>}
+      <span className="ui-text-15 font-semibold">{title}</span>
+      {error && <span className="ui-text-13.5 leading-snug text-muted">{error}</span>}
       <Btn className="mt-2 h-10 px-5" onClick={onRetry}>
         Try again
       </Btn>
@@ -285,7 +285,7 @@ function ListView({ screen }: { screen: WikiScreenRef }) {
   return (
     <>
       <SyncLine list={reached ? list : null} />
-      <h1 className="m-0 text-[28px] font-semibold tracking-[-0.01em]">Wiki</h1>
+      <h1 className="m-0 ui-text-28 font-semibold tracking-[-0.01em]">Wiki</h1>
       <ListBody screen={screen} list={list} error={error} reload={reload} />
     </>
   );
@@ -323,13 +323,13 @@ function ListBody({ screen, list, error, reload }: { screen: WikiScreenRef; list
   return (
     <div className="flex flex-col pt-2">
       {trouble && (
-        <p role="status" className="m-0 mb-3 flex items-center gap-2 rounded-[12px] border border-border bg-panel px-3.5 py-2.5 text-[13.5px] text-muted">
+        <p role="status" className="m-0 mb-3 flex items-center gap-2 rounded-[12px] border border-border bg-panel px-3.5 py-2.5 ui-text-13.5 text-muted">
           <AlertTriangle size={16} className="flex-none" />
           {trouble}
         </p>
       )}
       {!list.available && (
-        <div role="alert" className="mb-3 flex items-start gap-2.5 rounded-[12px] border border-[#4a3b17] bg-[#2a2210] px-3.5 py-3 text-[13.5px] leading-snug">
+        <div role="alert" className="mb-3 flex items-start gap-2.5 rounded-[12px] border border-[#4a3b17] bg-[#2a2210] px-3.5 py-3 ui-text-13.5 leading-snug">
           <AlertTriangle size={16} className="mt-0.5 flex-none text-[#e0b34a]" />
           <span className="flex flex-col gap-1">
             <span>{unavailableLine(list.reason, where)}</span>
@@ -341,8 +341,8 @@ function ListBody({ screen, list, error, reload }: { screen: WikiScreenRef; list
         <>
           <div className="flex flex-col items-center gap-2 px-6 pt-16 text-center">
             <BookOpen size={22} className="text-muted" />
-            <span className="text-[15px] font-semibold">No wiki yet</span>
-            <span className="text-[13.5px] leading-snug text-muted">Teammates write it as they work. Pages show up here when one of them adds the first.</span>
+            <span className="ui-text-15 font-semibold">No wiki yet</span>
+            <span className="ui-text-13.5 leading-snug text-muted">Teammates write it as they work. Pages show up here when one of them adds the first.</span>
           </div>
           {leftovers}
         </>
@@ -350,7 +350,7 @@ function ListBody({ screen, list, error, reload }: { screen: WikiScreenRef; list
         <>
           <label className="relative flex items-center">
             <Search size={16} className="pointer-events-none absolute left-3 text-muted" />
-            <input type="search" aria-label="Search the wiki" placeholder="Search the wiki" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} className="h-11 w-full rounded-[10px] border border-border-strong bg-bg pr-10 pl-9 text-[16px] outline-none focus:border-accent [&::-webkit-search-cancel-button]:hidden" />
+            <input type="search" aria-label="Search the wiki" placeholder="Search the wiki" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} className="h-11 w-full rounded-[10px] border border-border-strong bg-bg pr-10 pl-9 ui-text-16 outline-none focus:border-accent [&::-webkit-search-cancel-button]:hidden" />
             {query && (
               <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="absolute right-0 flex h-11 w-11 items-center justify-center text-muted">
                 <X size={16} />
@@ -360,17 +360,17 @@ function ListBody({ screen, list, error, reload }: { screen: WikiScreenRef; list
           {found && hits ? (
             <>
               {hits.error ? (
-                <p role="alert" className="m-0 px-1 pt-3 text-[13px] text-error">{`Couldn't search the wiki: ${hits.error}`}</p>
+                <p role="alert" className="m-0 px-1 pt-3 ui-text-13 text-error">{`Couldn't search the wiki: ${hits.error}`}</p>
               ) : found.length + bad.length + copies.length === 0 && !hits.found.more ? (
                 <div role="status" className="flex flex-col items-center gap-2 px-6 pt-16 text-center">
                   <Search size={22} className="text-muted" />
-                  <span className="text-[15px] font-semibold [overflow-wrap:anywhere]">{searchLine(hits.query, 0)}</span>
-                  <span className="text-[13.5px] leading-snug text-muted">Search reads the titles and text of every page in the wiki.</span>
+                  <span className="ui-text-15 font-semibold [overflow-wrap:anywhere]">{searchLine(hits.query, 0)}</span>
+                  <span className="ui-text-13.5 leading-snug text-muted">Search reads the titles and text of every page in the wiki.</span>
                 </div>
               ) : (
-                <p role="status" className="m-0 px-1 pt-3 text-[13px] text-muted">
+                <p role="status" className="m-0 px-1 pt-3 ui-text-13 text-muted">
                   {searchLine(hits.query, found.reduce((n, g) => n + g.pages.length, 0))}
-                  {searchNote(hits.found.more) && <span className="block text-[12.5px]">{searchNote(hits.found.more)}</span>}
+                  {searchNote(hits.found.more) && <span className="block ui-text-12.5">{searchNote(hits.found.more)}</span>}
                 </p>
               )}
               {found.map((g) => (
@@ -379,11 +379,11 @@ function ListBody({ screen, list, error, reload }: { screen: WikiScreenRef; list
                   <Box label={g.label || "Index"}>
                     {g.pages.map(({ page: p, lines }) => (
                       <Row key={p.path} p={p} now={now} label={hitLabel(p, lines.map((l) => l.text), now)} onOpen={() => open(p.path)}>
-                        <span className="line-clamp-2 text-[15px] leading-snug">
+                        <span className="line-clamp-2 ui-text-15 leading-snug">
                           <Marked text={pageTitle(p)} query={hits.query} />
                         </span>
                         {lines.map((l) => (
-                          <span key={l.line} className="line-clamp-2 text-[13px] leading-snug text-muted">
+                          <span key={l.line} className="line-clamp-2 ui-text-13 leading-snug text-muted">
                             <Marked text={l.text} query={hits.query} />
                           </span>
                         ))}
@@ -406,7 +406,7 @@ function ListBody({ screen, list, error, reload }: { screen: WikiScreenRef; list
             ))
           )}
           {leftovers}
-          {list.more && !hits && <p className="m-0 px-1 pt-3 text-[12.5px] text-muted">Not everything is shown: the wiki holds more pages than are listed.</p>}
+          {list.more && !hits && <p className="m-0 px-1 pt-3 ui-text-12.5 text-muted">Not everything is shown: the wiki holds more pages than are listed.</p>}
         </>
       )}
     </div>
@@ -450,12 +450,12 @@ function PageBody({ screen, path, read, pages, onRetry, aside }: { screen: WikiS
     const url = openableUrl(href);
     if (url) void openUrl(url).catch(console.error);
   };
-  const part = (h: string | undefined) => h && <div className="chat-md wiki-doc selectable pt-2 text-[15px] leading-[1.5] [&_.code-block>pre]:pt-8!" onClick={onClick} dangerouslySetInnerHTML={{ __html: h }} />;
+  const part = (h: string | undefined) => h && <div className="chat-md wiki-doc selectable pt-2 ui-text-15 leading-[1.5] [&_.code-block>pre]:pt-8!" onClick={onClick} dangerouslySetInnerHTML={{ __html: h }} />;
   return (
     <>
       {read === null && <Skeleton />}
       {read?.error && <Failed title={trouble ?? "Couldn't read this page"} error={trouble ? null : read.error} onRetry={onRetry} />}
-      {read?.text?.cut && <span className="text-[13px] text-muted">Only the page's first MiB is shown.</span>}
+      {read?.text?.cut && <span className="ui-text-13 text-muted">Only the page's first MiB is shown.</span>}
       {part(html[0])}
       {read !== null && aside}
       {part(html[1])}
@@ -463,7 +463,7 @@ function PageBody({ screen, path, read, pages, onRetry, aside }: { screen: WikiS
   );
 }
 
-const PathLine = ({ path }: { path: string }) => <span className="font-mono text-[12px] leading-snug break-all text-muted">{path}</span>;
+const PathLine = ({ path }: { path: string }) => <span className="font-mono ui-text-12 leading-snug break-all text-muted">{path}</span>;
 
 function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   const { host, workspace } = screen;
@@ -483,19 +483,19 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
   return (
     <article aria-label="Wiki page" className="flex flex-col gap-1 pt-1">
       <PathLine path={path} />
-      <h1 className="m-0 text-[20px] leading-tight font-semibold">
+      <h1 className="m-0 ui-text-20 leading-tight font-semibold">
         <bdi>{shownTitle(path, pages)}</bdi>
       </h1>
-      {changedText && <span className="text-[13px] text-muted [overflow-wrap:anywhere]">{changedText}</span>}
+      {changedText && <span className="ui-text-13 text-muted [overflow-wrap:anywhere]">{changedText}</span>}
       {since && (
         // One element, named by the whole line: a <p> or <span> may not be named.
-        <div role="group" className="flex items-center gap-1.5 text-[13px] text-muted" aria-label={`Stale, ${since}`}>
+        <div role="group" className="flex items-center gap-1.5 ui-text-13 text-muted" aria-label={`Stale, ${since}`}>
           <Clock size={14} className="flex-none text-blocked" aria-hidden="true" />
           <span aria-hidden="true">{`Stale · ${since}`}</span>
         </div>
       )}
       {permanent && (
-        <div role="group" className="flex items-center gap-1.5 text-[13px] text-muted" aria-label={permanent.label}>
+        <div role="group" className="flex items-center gap-1.5 ui-text-13 text-muted" aria-label={permanent.label}>
           <BookmarkCheck size={14} className="flex-none" aria-hidden="true" />
           <span aria-hidden="true">{permanent.text}</span>
         </div>
@@ -503,15 +503,15 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
       {listed?.two_hosts && (
         <section aria-label="Changed on two hosts" className="mt-2 flex flex-col rounded-[12px] border border-border-strong bg-panel-2">
           <div className="flex flex-col gap-0.5 px-3.5 py-2.5">
-            <span className="flex items-center gap-2 text-[13.5px] font-medium">
+            <span className="flex items-center gap-2 ui-text-13.5 font-medium">
               <GitCompare size={15} className="flex-none text-muted" aria-hidden="true" />
               Changed on two hosts
             </span>
-            {listed.latest && <span className="pl-[23px] text-[12.5px] text-muted [overflow-wrap:anywhere]">{latestLine(listed.latest, now)}</span>}
-            <span className="pl-[23px] text-[12.5px] text-muted">A teammate will merge it.</span>
+            {listed.latest && <span className="pl-[23px] ui-text-12.5 text-muted [overflow-wrap:anywhere]">{latestLine(listed.latest, now)}</span>}
+            <span className="pl-[23px] ui-text-12.5 text-muted">A teammate will merge it.</span>
           </div>
           {other && (
-            <button type="button" aria-label={`Other version, set aside from ${other.host}`} onClick={() => openCopy(other.copy)} className="flex min-h-[44px] items-center justify-between border-t border-border px-3.5 text-left text-[13.5px] text-accent-2">
+            <button type="button" aria-label={`Other version, set aside from ${other.host}`} onClick={() => openCopy(other.copy)} className="flex min-h-[44px] items-center justify-between border-t border-border px-3.5 text-left ui-text-13.5 text-accent-2">
               Other version
               <ChevronRight size={16} className="flex-none" />
             </button>
@@ -531,8 +531,8 @@ function PageView({ screen, path }: { screen: WikiScreenRef; path: string }) {
               <Box>
                 {copies.map((c) => (
                   <CopyButton key={c.copy.id} label={copyLabel(c)} onOpen={() => openCopy(c.copy)}>
-                    <span className="text-[15px] leading-snug">{`Set aside ${c.day}`}</span>
-                    <span className="text-[13px] leading-snug text-muted [overflow-wrap:anywhere]">{`from ${c.host}`}</span>
+                    <span className="ui-text-15 leading-snug">{`Set aside ${c.day}`}</span>
+                    <span className="ui-text-13 leading-snug text-muted [overflow-wrap:anywhere]">{`from ${c.host}`}</span>
                   </CopyButton>
                 ))}
               </Box>
@@ -558,12 +558,12 @@ function CopyView({ screen, path, copy }: { screen: WikiScreenRef; path: string;
   return (
     <>
       <BackBar screen={{ ...screen, from: backFromCopy(screen, missing) }} />
-      <div className="flex min-h-[44px] flex-none flex-wrap items-center gap-x-2 border-y border-[#4a3b17] bg-[#2a2210] px-4 text-[13.5px]">
+      <div className="flex min-h-[44px] flex-none flex-wrap items-center gap-x-2 border-y border-[#4a3b17] bg-[#2a2210] px-4 ui-text-13.5">
         <GitCompare size={15} className="flex-none text-blocked" aria-hidden="true" />
         {missing ? (
           <span className="flex min-w-0 flex-1 flex-col gap-0.5 py-2">
             <span>{of === "deleted" ? "Set-aside copy of a deleted page" : "Set-aside copy of a page that isn't listed"}</span>
-            <span className="text-[12.5px] text-muted [overflow-wrap:anywhere]">{`Set aside ${row.day} from ${row.host} · read only`}</span>
+            <span className="ui-text-12.5 text-muted [overflow-wrap:anywhere]">{`Set aside ${row.day} from ${row.host} · read only`}</span>
           </span>
         ) : (
           <>
@@ -580,10 +580,10 @@ function CopyView({ screen, path, copy }: { screen: WikiScreenRef; path: string;
       <div className="scroll min-h-0 flex-1 overflow-x-hidden px-4" style={BELOW}>
         <article aria-label="Set-aside copy" className="flex flex-col gap-1 pt-3">
           {!missing && <PathLine path={path} />}
-          <h1 ref={title} tabIndex={-1} className="m-0 text-[20px] leading-tight font-semibold outline-none [overflow-wrap:anywhere]">
+          <h1 ref={title} tabIndex={-1} className="m-0 ui-text-20 leading-tight font-semibold outline-none [overflow-wrap:anywhere]">
             <bdi>{missing ? visibleName(path) : shownTitle(path, pages)}</bdi>
           </h1>
-          {!missing && <span className="text-[13px] text-muted [overflow-wrap:anywhere]">{`Changed ${longDate(copy.at)} on ${row.host}`}</span>}
+          {!missing && <span className="ui-text-13 text-muted [overflow-wrap:anywhere]">{`Changed ${longDate(copy.at)} on ${row.host}`}</span>}
           <PageBody screen={screen} path={path} read={read} pages={pages} onRetry={again} />
         </article>
       </div>
@@ -606,10 +606,10 @@ export function WikiRow({ host, workspace, from, memory = false, name }: { host:
     >
       <BookOpen size={memory ? 16 : 20} className="flex-none text-muted" />
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-[15px]">{text.name}</span>
-        {memory && <span className="truncate text-[12.5px] text-muted">Shared by the whole team</span>}
+        <span className="truncate ui-text-15">{text.name}</span>
+        {memory && <span className="truncate ui-text-12.5 text-muted">Shared by the whole team</span>}
       </span>
-      {text.count && <span className="flex-none text-[13px] text-muted">{text.count}</span>}
+      {text.count && <span className="flex-none ui-text-13 text-muted">{text.count}</span>}
       <ChevronRight size={16} className="flex-none text-muted" />
     </button>
   );
@@ -626,7 +626,7 @@ function BackBar({ screen }: { screen: WikiScreenRef }) {
   const back = backLabel(screen);
   return (
     <header className="flex flex-none items-center px-1 pb-1" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
-      <button type="button" aria-label={back.label} onClick={() => showScreen(screen.from ?? null)} className="flex h-11 items-center gap-0.5 pr-3 text-[16px] text-accent">
+      <button type="button" aria-label={back.label} onClick={() => showScreen(screen.from ?? null)} className="flex h-11 items-center gap-0.5 pr-3 ui-text-16 text-accent">
         <ChevronLeft size={24} />
         {back.text}
       </button>

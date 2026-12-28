@@ -27,12 +27,12 @@ function Nav({ tab, badge }: { tab: Tab | null; badge: number }) {
             type="button"
             aria-current={current ? "page" : undefined}
             onClick={() => showTab(id)}
-            className={cx("pointer-hover flex h-10 items-center gap-2.5 rounded-md px-2.5 text-left text-[14px]", current ? "bg-selected text-fg" : "text-muted active:bg-tab-hover")}
+            className={cx("pointer-hover flex h-10 items-center gap-2.5 rounded-md px-2.5 text-left ui-text-14", current ? "bg-selected text-fg" : "text-muted active:bg-tab-hover")}
           >
             <Icon size={16} strokeWidth={1.75} className="flex-none" />
             <span className="min-w-0 flex-1 truncate">{label}</span>
-            {n > 0 && <span className={cx("flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 text-[11px] font-bold text-bg", id === "tasks" ? "bg-accent" : "bg-blocked")}>{n}</span>}
-            <span className="font-mono text-[11px] text-faint">{keys}</span>
+            {n > 0 && <span className={cx("flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 chrome-text-11 font-bold text-bg", id === "tasks" ? "bg-accent" : "bg-blocked")}>{n}</span>}
+            <span className="font-mono ui-text-11 text-faint">{keys}</span>
           </button>
         );
       })}

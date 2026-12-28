@@ -23,7 +23,7 @@ function CreatePr({ host, session, onCreated }: { host: string; session: Session
   // Another member's session (X72): its pull request is made where it runs.
   if (parseCopyHost(host)) {
     return (
-      <p className="m-4 text-[14px] text-muted">
+      <p className="m-4 ui-text-14 text-muted">
         No pull request for <span className="font-mono text-fg">{session.branch}</span> yet. Open it on {session.owner?.name ?? "the Mac running this session"}.
       </p>
     );
@@ -44,15 +44,15 @@ function CreatePrForm({ host, session, onCreated }: { host: string; session: Ses
     });
   return (
     <div className="scroll flex h-full flex-col gap-3 p-4">
-      <p className="m-0 text-[14px] text-muted">
+      <p className="m-0 ui-text-14 text-muted">
         No pull request for <span className="font-mono text-fg">{session.branch}</span> yet. Creating one pushes the branch and opens it against <span className="font-mono text-fg">{session.base}</span>.
       </p>
-      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="h-11 rounded-[10px] border border-border-strong bg-panel px-3 text-[15px] outline-none" />
-      <textarea rows={5} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Description (optional)" className="rounded-[10px] border border-border-strong bg-panel p-3 text-[15px] outline-none" />
-      <label className="flex items-center gap-2 text-[14px]">
+      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="h-11 rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
+      <textarea rows={5} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Description (optional)" className="rounded-[10px] border border-border-strong bg-panel p-3 ui-text-15 outline-none" />
+      <label className="flex items-center gap-2 ui-text-14">
         <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Draft
       </label>
-      {error && <span className="text-[12.5px] text-error">{error}</span>}
+      {error && <span className="ui-text-12.5 text-error">{error}</span>}
       <Btn tone="primary" disabled={busy || !title.trim()} onClick={() => void create()}>
         <GitPullRequest size={15} /> {busy ? "Creating…" : "Create PR"}
       </Btn>
@@ -82,7 +82,7 @@ export function PrTab({ host, session }: { host: string; session: Session }) {
     if (pr) void rpc<PrStack | null>(host, M.prStack, { path: session.path, number: pr.number, refresh: true }).then(setStack).catch(() => setStack(null));
   }, [host, session.path, pr?.number]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (pr === undefined) return <div className="p-6 text-[14px] text-muted">Loading the pull request…</div>;
+  if (pr === undefined) return <div className="p-6 ui-text-14 text-muted">Loading the pull request…</div>;
   if (pr === null) return <CreatePr host={host} session={session} onCreated={refresh} />;
 
   const failing = pr.checks.find((c) => checkMark(c) === "error");
@@ -109,31 +109,31 @@ export function PrTab({ host, session }: { host: string; session: Session }) {
           <div className="flex gap-2.5">
             <GitPullRequest size={18} className={cx("mt-0.5 flex-none", prTone(pr.state.toLowerCase()))} />
             <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-[15px] leading-snug font-semibold">
+              <span className="ui-text-15 leading-snug font-semibold">
                 {pr.title} <span className="font-normal text-muted">#{pr.number}</span>
               </span>
-              <span className="font-mono text-[12px] text-muted">
+              <span className="font-mono ui-text-12 text-muted">
                 {session.base} ← {session.branch}
               </span>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-[12.5px]">
+          <div className="flex items-center gap-2 ui-text-12.5">
             <span className={cx("rounded-full border border-border-strong px-2 py-0.5", prTone(pr.state.toLowerCase()))}>{pr.state.toLowerCase()}</span>
             {review && <span className="rounded-full border border-border-strong px-2 py-0.5 text-muted">{review}</span>}
             <span className="flex-1" />
             {git && <DiffStat add={git.additions} del={git.deletions} />}
           </div>
           {below && (
-            <div className="flex items-center gap-1.5 text-[12.5px] text-muted">
+            <div className="flex items-center gap-1.5 ui-text-12.5 text-muted">
               <GitBranch size={13} /> Stacked on <span className="text-fg">{below}</span>
             </div>
           )}
         </div>
         <div className="flex items-center gap-2 px-1">
-          <span className="text-[14px] font-semibold">Checks</span>
-          <span className={cx("text-[12.5px]", failing ? "text-error" : "text-muted")}>{checksSummary(pr.checks)}</span>
+          <span className="ui-text-14 font-semibold">Checks</span>
+          <span className={cx("ui-text-12.5", failing ? "text-error" : "text-muted")}>{checksSummary(pr.checks)}</span>
           <span className="flex-1" />
-          <span className="text-[12px] text-faint">{updatedAgo(loadedAt, now)}</span>
+          <span className="ui-text-12 text-faint">{updatedAgo(loadedAt, now)}</span>
         </div>
         <div className="flex flex-col rounded-[14px] border border-border bg-panel">
           {pr.checks.map((c) => {
@@ -142,8 +142,8 @@ export function PrTab({ host, session }: { host: string; session: Session }) {
               <button key={c.name} type="button" onClick={() => c.url && void openUrl(c.url)} className="flex min-h-12 items-center gap-2.5 border-b border-border px-3.5 text-left last:border-b-0">
                 <StatusMark status={m === "running" ? "running" : m === "ok" ? "ok" : "error"} />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[14px]">{c.name}</span>
-                  <span className={cx("text-[12px]", m === "error" ? "text-error" : "text-faint")}>{checkNote(c)}</span>
+                  <span className="truncate ui-text-14">{c.name}</span>
+                  <span className={cx("ui-text-12", m === "error" ? "text-error" : "text-faint")}>{checkNote(c)}</span>
                 </span>
               </button>
             );
@@ -152,7 +152,7 @@ export function PrTab({ host, session }: { host: string; session: Session }) {
       </main>
       <div className="flex flex-col gap-2 border-t border-border px-4 pt-3 pb-3">
         {fixError && (
-          <p role="alert" className="m-0 text-[13px] leading-snug text-error">
+          <p role="alert" className="m-0 ui-text-13 leading-snug text-error">
             {fixError}
           </p>
         )}
