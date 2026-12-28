@@ -35,6 +35,9 @@ body,
   font-size: calc(15px * var(--ui-scale, 1));
 }
 
+/* Above the xxxLarge text size (lib/textScale.ts). */
+@custom-variant large-text (&:where([data-text-large] *));
+
 /* Text in bars, badges and other chrome: as moonlet.css's `ui-text-N`, but
    capped (lib/textScale.ts). */
 @utility chrome-text-* {

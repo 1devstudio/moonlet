@@ -34,6 +34,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   document.documentElement.removeAttribute("style");
+  document.documentElement.removeAttribute("data-text-large");
 });
 
 describe("phoneScale", () => {
@@ -83,6 +84,19 @@ describe("applyTextScale", () => {
     applyTextScale();
     expect(CHROME_CAP).toBe(1.65);
     expect(scales()).toEqual(["3.12", "1.65"]);
+  });
+
+  it("marks large text above xxxLarge only, and unmarks it again", () => {
+    const large = () => document.documentElement.hasAttribute("data-text-large");
+    onIos("23px");
+    applyTextScale();
+    expect(large()).toBe(false);
+    body = "28px";
+    applyTextScale();
+    expect(large()).toBe(true);
+    body = "17px";
+    applyTextScale();
+    expect(large()).toBe(false);
   });
 
   it("is 1 off iOS, whatever the probe reads", () => {

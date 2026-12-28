@@ -3,13 +3,14 @@
 // and what waits.
 
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDown, ChevronDown, ChevronRight, Hash, HelpCircle, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
+import { ArrowDown, ChevronDown, ChevronRight, Hash, HelpCircle, Loader2, MessageCircleQuestion, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
 import { baseChip } from "@desktop/lib/baseSync";
 import { numberColumn, rowStyle, taskGroups } from "@desktop/lib/sessionRows";
 import { channelSessionMark } from "@desktop/lib/channels";
-import { cellOf, ProjectMarkView, RowGlyph, RowView, TaskGroupList, type RowCell } from "@desktop/components/SessionRowView";
+import { BADGE_TONE, BranchIcon, cellOf, ProjectMarkView, RowGlyph, RowLabels, RowView, TaskGroupList, type RowCell } from "@desktop/components/SessionRowView";
+import { useLargeText } from "../lib/textScale";
 import { dropScroll, newSessionIn, showScreen, takeScroll, updateSettings, useApp, useShownWorkspace } from "../lib/app";
 import { useBase, useGitStatus, usePr, useSeen } from "../lib/rowDetails";
 import { type ChipId, type ProjectGroup, type SessionRow, type SessionSection, chips, filterGroups, foldsAfterTap, rowBadge, rowGlyph, rowPinned, rowTarget, sessionSections } from "../lib/sessionList";
@@ -52,6 +53,12 @@ function BaseChip({ host, project }: { host: string; project: Project }) {
       <span>{chip.text}</span>
     </button>
   );
+}
+
+/** Large text wraps a row's name: what starts the row stays level with its
+ *  first line. Otherwise it is not there at all (`contents`). */
+function FirstLine({ className, children }: { className: string; children: ReactNode }) {
+  return <span className={cx("contents large-text:flex large-text:shrink-0 large-text:items-center", className)}>{children}</span>;
 }
 
 /** Half a second's press: the desktop's right-click (X118). A finger that
@@ -120,8 +127,28 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
   const prState = pr?.state.toLowerCase();
   const channel = useChannelData((s) => channelSessionMark(r.session, s.rows[r.host] ?? []));
   const badge = rowBadge(r, stat, pr?.state);
+  const large = useLargeText();
+  const merged = prState === "merged";
+  const marks = (
+    <>
+      {channel && (
+        <span role="img" aria-label={channel} className="flex shrink-0 items-center text-muted">
+          <Hash size={12} />
+        </span>
+      )}
+      {/* Where the session runs, when not on its project's member (X68). */}
+      {r.on && (
+        <span aria-label={`on ${r.on}`} className="flex shrink-0 items-center text-muted">
+          <Server size={12} />
+        </span>
+      )}
+    </>
+  );
   return (
-    <div ref={boxRef}>
+    <div
+      ref={boxRef}
+      className={cx("large-text:[&>[role=button]]:h-auto large-text:[&>[role=button]]:items-start large-text:[&>[role=button]]:py-2.5", nested ? "large-text:[&>[role=button]]:min-h-[40px]" : "large-text:[&>[role=button]]:min-h-[44px]")}
+    >
       <RowView
         touch
         role="button"
@@ -133,26 +160,44 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
         aria-current={open ? "true" : undefined}
         nested={nested}
         cell={cell}
-        glyph={<RowGlyph glyph={rowGlyph(r, pr?.state)} pr={prState} />}
-        badge={badge}
+        glyph={
+          <FirstLine className="large-text:h-[calc(21px*var(--ui-scale,1))]">
+            <RowGlyph glyph={rowGlyph(r, pr?.state)} pr={prState} />
+          </FirstLine>
+        }
         pinnedTop={rowPinned(r)}
-        labels={r.session.labels}
-        merged={prState === "merged"}
+        // Large text: the labels and badges go under the name, in its column.
+        badge={large ? null : badge}
+        labels={large ? undefined : r.session.labels}
+        merged={!large && merged}
         name={
-          <>
-            <span className="min-w-0 flex-1 truncate ui-text-14 text-[#cfcfcf]">{r.session.name}</span>
-            {channel && (
-              <span role="img" aria-label={channel} className="flex shrink-0 items-center text-muted">
-                <Hash size={12} />
+          large ? (
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="line-clamp-3 ui-text-14 text-[#cfcfcf] [overflow-wrap:anywhere]">{r.session.name}</span>
+              <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 empty:hidden [&_[data-labels]]:flex-wrap [&_[data-labels]>span:first-child]:h-auto [&_[data-labels]>span:first-child]:max-w-full [&_[data-labels]>span:first-child]:leading-normal [&_[data-labels]>span:first-child]:whitespace-normal">
+                {marks}
+                <RowLabels labels={r.session.labels} />
+                {badge &&
+                  (badge.icon ? (
+                    <span role="img" aria-label={badge.text} title={badge.text} className={cx("flex shrink-0", BADGE_TONE[badge.tone])}>
+                      <MessageCircleQuestion size={13} />
+                    </span>
+                  ) : (
+                    <span className={cx("font-mono ui-text-11.5 tabular-nums", BADGE_TONE[badge.tone])}>{badge.text}</span>
+                  ))}
+                {merged && (
+                  <span role="img" aria-label="merged" title="PR merged" className="shrink-0">
+                    <BranchIcon state="merged" />
+                  </span>
+                )}
               </span>
-            )}
-            {/* Where the session runs, when not on its project's member (X68). */}
-            {r.on && (
-              <span aria-label={`on ${r.on}`} className="flex shrink-0 items-center text-muted">
-                <Server size={12} />
-              </span>
-            )}
-          </>
+            </span>
+          ) : (
+            <>
+              <span className="min-w-0 flex-1 truncate ui-text-14 text-[#cfcfcf]">{r.session.name}</span>
+              {marks}
+            </>
+          )
         }
       />
       {menu && <SessionSheet r={r} pr={pr} onClose={() => setMenu(false)} />}
@@ -175,7 +220,7 @@ function Group({ g }: { g: ProjectGroup }) {
   const tasks = style === "task" ? taskGroups(ids, lines, { sources, groupedByTask: g.kind === "task" }) : null;
   const row = (r: SessionRow, nested: boolean) => <Row key={r.key} r={r} nested={nested} cell={cellOf(column, r.key)} />;
   return (
-    <div className="mb-1 flex flex-col">
+    <div className="mb-1 flex flex-col large-text:[&>div>div[title]:first-child]:h-auto large-text:[&>div>div[title]>span:last-child]:whitespace-normal">
       {g.heading === "project" && g.project && (
         <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex min-h-[44px] shrink-0 items-center gap-2 pl-4 pr-1.5">
           <ProjectMarkView src={g.avatar} />
@@ -280,12 +325,18 @@ function TeamSection() {
             type="button"
             data-teammate={row.name}
             onClick={() => showScreen({ kind: "teammate", host, id: row.id, tab: "chat" })}
-            className={cx("mx-2 flex min-h-[44px] py-1 w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", open === row.id && "bg-selected")}
+            className={cx("mx-2 flex min-h-[44px] py-1 w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", "large-text:items-start large-text:py-2.5", open === row.id && "bg-selected")}
           >
-            <TeamMark name={row.name} color={row.color} size={22} />
-            <span className="truncate ui-text-15">{row.name}</span>
-            <span className="min-w-0 flex-1 truncate ui-text-13 text-muted">{row.role}</span>
-            {end.needs ? <span aria-label={end.label} className="h-2 w-2 flex-none rounded-full bg-blocked" /> : row.end !== "rest" && <span className="flex-none ui-text-12 text-faint">{end.label}</span>}
+            <FirstLine className="large-text:h-[calc(22.5px*var(--ui-scale,1))]">
+              <TeamMark name={row.name} color={row.color} size={22} />
+            </FirstLine>
+            <span className="contents large-text:flex large-text:min-w-0 large-text:flex-1 large-text:flex-col large-text:gap-1">
+              <span className="truncate ui-text-15 large-text:line-clamp-3 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{row.name}</span>
+              <span className="contents large-text:flex large-text:flex-wrap large-text:items-center large-text:gap-x-2.5 large-text:gap-y-1">
+                <span className="min-w-0 flex-1 truncate ui-text-13 text-muted large-text:flex-none large-text:max-w-full large-text:whitespace-normal">{row.role}</span>
+                {end.needs ? <span aria-label={end.label} className="h-2 w-2 flex-none rounded-full bg-blocked" /> : row.end !== "rest" && <span className="flex-none ui-text-12 text-faint">{end.label}</span>}
+              </span>
+            </span>
           </button>
         );
       })}
@@ -302,14 +353,20 @@ function ChannelLine({ c, open }: { c: PhoneChannel; open: boolean }) {
       data-channel={c.slug}
       aria-label={c.label}
       onClick={() => showScreen({ kind: "channel", host: c.host, id: c.id })}
-      className={cx("mx-2 flex min-h-[44px] py-1 w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", open && "bg-selected", c.dimmed && "opacity-55")}
+      className={cx("mx-2 flex min-h-[44px] py-1 w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", "large-text:items-start large-text:py-2.5", open && "bg-selected", c.dimmed && "opacity-55")}
     >
-      <Hash size={18} className="flex-none text-muted" />
-      <span className="truncate ui-text-15">{c.slug}</span>
-      <span className="min-w-0 flex-1 truncate ui-text-13 text-faint">{[c.workspace, c.projects].filter(Boolean).join(" · ")}</span>
-      {c.needsYou ? <HelpCircle size={16} className="flex-none text-blocked" /> : c.state && <span className="flex-none ui-text-12 text-faint">{c.state}</span>}
-      {c.unread > 0 && <span className="flex min-h-5 min-w-5 flex-none items-center justify-center rounded-full bg-raised px-1.5 ui-text-12">{c.unread}</span>}
-      {c.needsYou && <span className="h-2 w-2 flex-none rounded-full bg-blocked" />}
+      <FirstLine className="large-text:h-[calc(22.5px*var(--ui-scale,1))]">
+        <Hash size={18} className="flex-none text-muted" />
+      </FirstLine>
+      <span className="contents large-text:flex large-text:min-w-0 large-text:flex-1 large-text:flex-col large-text:gap-1">
+        <span className="truncate ui-text-15 large-text:line-clamp-3 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{c.slug}</span>
+        <span className="contents large-text:flex large-text:flex-wrap large-text:items-center large-text:gap-x-2.5 large-text:gap-y-1">
+          <span className="min-w-0 flex-1 truncate ui-text-13 text-faint large-text:flex-none large-text:max-w-full large-text:whitespace-normal large-text:empty:hidden">{[c.workspace, c.projects].filter(Boolean).join(" · ")}</span>
+          {c.needsYou ? <HelpCircle size={16} className="flex-none text-blocked" /> : c.state && <span className="flex-none ui-text-12 text-faint">{c.state}</span>}
+          {c.unread > 0 && <span className="flex min-h-5 min-w-5 flex-none items-center justify-center rounded-full bg-raised px-1.5 ui-text-12">{c.unread}</span>}
+          {c.needsYou && <span className="h-2 w-2 flex-none rounded-full bg-blocked" />}
+        </span>
+      </span>
     </button>
   );
 }
