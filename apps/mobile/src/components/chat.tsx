@@ -219,12 +219,12 @@ export function AgentsStrip({ st, chat, onAgents, onRetry, onReview }: { st: Cha
         <AgentsStripSummary view={view} />
         <span className="ml-auto shrink-0 font-mono ui-text-12 text-faint tabular-nums">{view.clock}</span>
         {view.button === "review" && onReview && (
-          <button type="button" onClick={onReview} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 px-1 text-accent">
+          <button type="button" onClick={onReview} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 shrink-0 px-1 text-accent">
             Review changes
           </button>
         )}
         {view.button === "retry" && (
-          <button type="button" onClick={onRetry} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 px-1 text-accent">
+          <button type="button" onClick={onRetry} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 shrink-0 px-1 text-accent">
             Retry
           </button>
         )}
@@ -233,7 +233,7 @@ export function AgentsStrip({ st, chat, onAgents, onRetry, onReview }: { st: Cha
             <X size={15} />
           </button>
         ) : (
-          <button type="button" onClick={onAgents} className="flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 items-center gap-0.5 pr-1 pl-2 text-muted">
+          <button type="button" onClick={onAgents} className="flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 shrink-0 items-center gap-0.5 pr-1 pl-2 text-muted">
             Agents
             <ChevronRight size={14} />
           </button>
