@@ -222,9 +222,9 @@ function Group({ g }: { g: ProjectGroup }) {
   return (
     <div className="mb-1 flex flex-col large-text:[&>div>div[title]:first-child]:h-auto large-text:[&>div>div[title]>span:last-child]:whitespace-normal">
       {g.heading === "project" && g.project && (
-        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:shrink-0 items-center gap-2 pl-4 pr-1.5 large-text:py-1">
+        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:shrink-0 items-center gap-2 pl-4 pr-1.5 large-text:py-1 large-text:flex-wrap large-text:gap-y-0">
           <ProjectMarkView src={g.avatar} />
-          <span className="truncate ui-text-14 font-semibold text-[#d6d6d6] large-text:line-clamp-2 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{g.label}</span>
+          <span className="truncate ui-text-14 font-semibold text-[#d6d6d6] large-text:line-clamp-2 large-text:min-w-0 large-text:basis-[70%] large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{g.label}</span>
           {g.on && <span className="shrink-0 font-mono ui-text-11 text-faint">on {g.on}</span>}
           {column?.prefix && <span className="shrink-0 font-mono ui-text-11.5 text-faint">{column.prefix}</span>}
           {folded && <ChevronRight size={12} className="shrink-0 text-faint" />}

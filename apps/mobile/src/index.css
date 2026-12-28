@@ -84,6 +84,11 @@ body,
 
 /* Text in bars, badges and other chrome: as moonlet.css's `ui-text-N`, but
    capped (lib/textScale.ts). */
+/* The strip over the chat composer keeps its content in view as it wraps. */
+[data-text-large] .agents-strip.above-input:not(.collapsed) {
+  height: auto;
+}
+
 @utility chrome-text-* {
   font-size: calc(--value(number) * 1px * var(--ui-scale-chrome, 1));
 }

@@ -46,7 +46,7 @@ function PostView({ host, p, archived, nameOf, run }: { host: string; p: Post; a
   const head = postHead(p, nameOf);
   if (p.kind === "system")
     return (
-      <div className="flex items-start gap-2 ui-text-13 text-muted">
+      <div className="flex items-start gap-2 ui-text-13 text-muted large-text:flex-wrap">
         <Moon size={14} className="mt-0.5 flex-none text-faint" />
         <span className="min-w-0 flex-1">{p.text}</span>
         <span className="flex-none text-faint">{time(p.at)}</span>
@@ -55,7 +55,7 @@ function PostView({ host, p, archived, nameOf, run }: { host: string; p: Post; a
   const outcome = postOutcome(p, nameOf, time);
   return (
     <article aria-label={head.label} className={cx("flex flex-col gap-1.5", head.type && "rounded-[12px] border border-border bg-panel px-3.5 py-3")}>
-      <div className="flex items-center gap-1.5 ui-text-13 text-muted">
+      <div className="flex items-center gap-1.5 ui-text-13 text-muted large-text:flex-wrap">
         {head.type && (
           <span className="flex flex-none items-center gap-1">
             {POST_ICON[p.kind]}
@@ -162,7 +162,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
     void sendBox(host, c);
   };
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col large-text:overflow-y-auto large-text:[&>*]:shrink-0">
       <header className="flex flex-none items-center gap-1 px-2 pb-1" style={{ paddingTop: "calc(var(--safe-top) + 6px)" }}>
         {back}
         <div className="flex min-w-0 flex-1 flex-col">
@@ -217,7 +217,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
           </button>
         ))}
       </div>
-      <div ref={feed} aria-label="Feed" className="scroll min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={(e) => at.current && (at.current.top = e.currentTarget.scrollTop)}>
+      <div ref={feed} aria-label="Feed" className="scroll min-h-0 flex-1 overflow-y-auto [overflow-anchor:none] large-text:min-h-[40%]" onScroll={(e) => at.current && (at.current.top = e.currentTarget.scrollTop)}>
         {posts.length === 0 && (
           <div className="flex flex-col gap-2 px-6 pt-16 text-center ui-text-14 text-muted">
             <span className="ui-text-16 font-semibold text-fg">No messages yet</span>
@@ -263,7 +263,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
             const who = p.teammate ? nameOf(p.teammate) : p.session_name;
             return (
               <article key={p.ask.id} aria-label={`Blocker by ${who}: ${p.session_name} awaits your approval`} className="flex flex-col gap-2 rounded-[12px] border border-error/40 bg-error/10 px-3.5 py-3">
-                <div className="flex items-center gap-1.5 ui-text-13 text-muted">
+                <div className="flex items-center gap-1.5 ui-text-13 text-muted large-text:flex-wrap">
                   <span className="flex flex-none items-center gap-1">
                     {POST_ICON.blocker}
                     Blocker
@@ -279,7 +279,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
             );
           })}
           {inChat.map((a) => (
-            <div key={a.id} role="status" className="flex min-h-11 items-center gap-2 rounded-[12px] border border-error/40 bg-error/10 px-3.5 ui-text-15">
+            <div key={a.id} role="status" className="flex min-h-11 items-center gap-2 large-text:flex-wrap rounded-[12px] border border-error/40 bg-error/10 px-3.5 ui-text-15">
               <span className="min-w-0 flex-1">{a.text}</span>
               <Btn tone="ghost" className="!px-1" onClick={() => showScreen({ kind: "agent", host, terminal: a.terminal })}>
                 Answer
@@ -287,7 +287,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
             </div>
           ))}
           {running && (
-            <div className="flex min-h-11 items-center gap-2 ui-text-13 text-muted">
+            <div className="flex min-h-11 items-center gap-2 ui-text-13 text-muted large-text:flex-wrap">
               <SquareTerminal size={15} className="flex-none text-faint" />
               <span className="min-w-0 flex-1">{running.text}</span>
               <Btn tone="ghost" className="!px-1" onClick={() => setSheet("sessions")}>
@@ -306,7 +306,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
         <div key={b.kind === "limit" ? b.teammate : b.kind} role="status" className="flex flex-none flex-col gap-2 border-t border-border bg-panel px-4 py-2.5 ui-text-13.5">
           <span>{b.text}</span>
           {b.kind === "runaway" && (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
               <Btn onClick={() => run(stopChannel(host, id))}>Stop</Btn>
               <Btn tone="primary" onClick={() => run(resumeChannel(host, id))}>
                 Let them continue
@@ -323,7 +323,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       {archived ? (
         <div role="status" className="flex-none border-t border-border px-4 pt-3 ui-text-13.5 text-muted" style={{ paddingBottom: "calc(var(--safe-bottom) + 12px)" }}>
           {archivedLine(c, (at) => new Date(at).toLocaleDateString([], { day: "numeric", month: "long" }))}
-          <div className="mt-2 grid grid-cols-2 gap-2">
+          <div className="mt-2 grid grid-cols-2 gap-2 large-text:grid-cols-1">
             <Btn disabled={!summaryPage} onClick={() => summaryPage && showScreen({ kind: "wiki", host, workspace: c.workspace, path: summaryPage, from: { kind: "channel", host, id } })}>
               Open summary
             </Btn>
@@ -348,13 +348,13 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
         <div className="flex-none border-t border-border px-3 pt-2" style={{ paddingBottom: "calc(var(--safe-bottom) + 8px)" }}>
           {members.length > 0 && <div className="one-line truncate px-1 pb-1.5 ui-text-12.5 text-muted">{members.map((m) => `${m.name} ${rowEnd(m.end).label.toLowerCase()}`).join(" · ")}</div>}
           <PickedFiles files={files} onRemove={(i) => channelBoxes.setFiles(key, files.filter((_, j) => j !== i))} />
-          <div className="flex items-end gap-1.5">
+          <div className="flex items-end gap-1.5 large-text:flex-wrap">
             <AttachFiles onPicked={(more) => channelBoxes.setFiles(key, picked(channelBoxes.of(key).files, more))} />
             <textarea ref={box} rows={1} aria-label="Message" onSelect={(e) => setCaret(e.currentTarget.selectionStart)} value={text} onChange={(e) => {
                 setText(e.target.value);
                 setCaret(e.target.selectionStart);
-              }} placeholder={`Message #${c.slug}`} className="max-h-32 min-h-11 flex-1 resize-none rounded-[20px] border border-border-strong bg-panel px-3.5 py-2.5 ui-text-15 outline-none" />
-            <button type="button" aria-label="Send" disabled={(!text.trim() && !files.some((f) => f.ok)) || sending} onClick={send} className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-fg text-bg disabled:opacity-30">
+              }} placeholder={`Message #${c.slug}`} className="max-h-32 min-h-11 flex-1 resize-none rounded-[20px] border border-border-strong bg-panel px-3.5 py-2.5 ui-text-15 outline-none large-text:-order-1 large-text:basis-full large-text:!min-h-[calc(2.9em+18px)] large-text:max-h-[40vh]" />
+            <button type="button" aria-label="Send" disabled={(!text.trim() && !files.some((f) => f.ok)) || sending} onClick={send} className="flex h-11 w-11 flex-none items-center justify-center rounded-full bg-fg text-bg disabled:opacity-30 large-text:ml-auto">
               <ArrowUp size={18} />
             </button>
           </div>

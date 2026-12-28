@@ -35,7 +35,7 @@ export function useBoardTasks(host: string, c: ChannelRow | undefined) {
 function Group({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
     <section aria-label={title} className="flex flex-col gap-2">
-      <h3 className="m-0 flex items-baseline gap-2 ui-text-13 font-semibold text-muted">
+      <h3 className="m-0 flex items-baseline gap-2 ui-text-13 font-semibold text-muted large-text:flex-wrap">
         {title}
         {note && <span className="font-normal text-faint">{note}</span>}
       </h3>
@@ -91,7 +91,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
               }}
             >
               <textarea autoFocus aria-label="Goal" rows={3} value={goal} onChange={(e) => setGoalText(e.target.value)} className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-15 outline-none" />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
                 <Btn onClick={() => setGoalText(null)}>Cancel</Btn>
                 <Btn type="submit" tone="primary" disabled={busy}>
                   Save
@@ -101,8 +101,8 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
           )}
           {alert(error)}
           {chip && (
-            <div className="flex min-h-11 items-center gap-3 ui-text-14">
-              <span className="min-w-0 flex-1">{chip.text}</span>
+            <div className="flex min-h-11 items-center gap-3 ui-text-14 large-text:flex-wrap">
+              <span className="min-w-0 flex-1 large-text:basis-full">{chip.text}</span>
               {chip.id && (
                 <Btn tone="ghost" className="!px-1" onClick={() => openOnBoard(chip.id!)}>
                   Open on board
@@ -128,7 +128,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
             const asked = pinned.open.find((p) => p.id === q.id);
             if (answering === q.id && asked) return <div key={q.id}>{post(asked)}</div>;
             return (
-              <div key={q.id} className="flex items-center gap-3">
+              <div key={q.id} className="flex items-center gap-3 large-text:flex-col large-text:items-start">
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="ui-text-15 leading-[1.45]">{q.text}</span>
                   <span className="ui-text-13 text-muted">{q.line}</span>
@@ -163,9 +163,9 @@ function Linked({ title, tasks, open }: { title: string; tasks: LinkedTask[]; op
   return (
     <Group title={title}>
       {tasks.map((t) => (
-        <button key={t.id} type="button" disabled={!t.open} onClick={() => open(t.id)} className="flex min-h-11 items-center gap-2.5 text-left ui-text-14.5">
+        <button key={t.id} type="button" disabled={!t.open} onClick={() => open(t.id)} className="flex min-h-11 items-center gap-2.5 text-left ui-text-14.5 large-text:flex-wrap">
           <span className="flex-none font-mono ui-text-12 text-muted">{t.key}</span>
-          <span className="min-w-0 flex-1 truncate">{t.title}</span>
+          <span className="min-w-0 flex-1 truncate large-text:basis-full">{t.title}</span>
           <span className="flex-none ui-text-13 text-muted">{t.state}</span>
         </button>
       ))}
@@ -209,7 +209,7 @@ export function ChannelTaskScreen({ host, id, task }: { host: string; id: string
         {t && (
           <>
             <h1 className="m-0 ui-text-22 leading-tight font-semibold">{t.title}</h1>
-            <dl className="m-0 grid grid-cols-[88px_1fr] gap-x-3 gap-y-2.5 ui-text-14.5">
+            <dl className="m-0 grid grid-cols-[88px_1fr] gap-x-3 gap-y-2.5 ui-text-14.5 large-text:grid-cols-1 large-text:gap-y-1">
               <dt className="text-muted">State</dt>
               <dd className="m-0">
                 {t.board && `${t.board} · `}
