@@ -373,7 +373,7 @@ export function TaskScreen({ board, task, created }: { board: string; task: stri
           <ChevronLeft size={22} />
         </button>
         <TrackerMark mark={t.mark} />
-        <span className="font-mono chrome-text-15 font-semibold whitespace-nowrap">{t.key}</span>
+        <span className="font-mono chrome-text-15 font-semibold large-text:whitespace-nowrap">{t.key}</span>
         <button type="button" aria-label={copied ? "Copied" : `Copy ${t.key}`} onClick={copy} className="flex h-9 w-9 items-center justify-center text-muted">
           {copied ? <Check size={15} /> : <Copy size={15} />}
         </button>
