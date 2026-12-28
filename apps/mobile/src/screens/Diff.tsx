@@ -147,7 +147,7 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
               <span className="min-w-0 flex-1 truncate font-mono ui-text-11.5 text-faint">{r.header}</span>
               {editable && (
                 <>
-                  <button type="button" disabled={busy || !diff} onClick={() => void act(() => rpc(host, M.gitApplyPatch, { path: session.path, patch: hunkPatch(diff!, r.index), cached: true }))} className="min-h-7 py-0.5 rounded-[7px] border border-border-strong px-2 ui-text-12">
+                  <button type="button" disabled={busy || !diff} onClick={() => void act(() => rpc(host, M.gitApplyPatch, { path: session.path, patch: hunkPatch(diff!, r.index), cached: true }))} className="h-7 scaled-text:h-auto scaled-text:min-h-7 scaled-text:py-0.5 rounded-[7px] border border-border-strong px-2 ui-text-12">
                     Stage hunk
                   </button>
                   <button

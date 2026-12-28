@@ -35,6 +35,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   document.documentElement.removeAttribute("style");
   document.documentElement.removeAttribute("data-text-large");
+  document.documentElement.removeAttribute("data-text-scaled");
 });
 
 describe("phoneScale", () => {
@@ -97,6 +98,19 @@ describe("applyTextScale", () => {
     body = "17px";
     applyTextScale();
     expect(large()).toBe(false);
+  });
+
+  it("marks text above the default size, so boxes may grow only then", () => {
+    const scaled = () => document.documentElement.hasAttribute("data-text-scaled");
+    onIos("17px");
+    applyTextScale();
+    expect(scaled()).toBe(false);
+    body = "19px";
+    applyTextScale();
+    expect(scaled()).toBe(true);
+    body = "14px";
+    applyTextScale();
+    expect(scaled()).toBe(false);
   });
 
   it("is 1 off iOS, whatever the probe reads", () => {

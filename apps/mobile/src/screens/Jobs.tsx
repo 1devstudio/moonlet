@@ -41,7 +41,7 @@ export function JobsTab({ host, session, jobs }: { host: string; session: Sessio
   const live = jobs.some(going);
   return (
     <div className="scroll h-full">
-      <div className="flex min-h-11 py-1 items-center border-b border-border px-4 ui-text-13 text-muted">
+      <div className="flex h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 items-center border-b border-border px-4 ui-text-13 text-muted">
         <span className="tabular-nums">{jobsSummary(jobs, now)}</span>
         {live && (
           <button type="button" className="ml-auto text-muted" onClick={() => void rpc(host, M.jobStopAll, { session: session.id }).catch(fail)}>

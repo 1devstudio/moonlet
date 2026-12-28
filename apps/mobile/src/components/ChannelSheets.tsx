@@ -19,13 +19,13 @@ import { Markdown } from "./Markdown";
 import { Sheet } from "./Sheet";
 import { Btn, cx } from "./ui";
 
-const field = "min-h-11 py-1 [.flex-col>&]:shrink-0 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
+const field = "h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:[.flex-col>&]:shrink-0 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
 const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
 function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" aria-pressed={on} onClick={onClick} className="flex min-h-11 items-center">
-      <span className={cx("flex min-h-8 py-0.5 items-center rounded-full border px-3 ui-text-13", on ? "border-fg bg-fg text-bg" : "border-border-strong")}>{children}</span>
+    <button type="button" aria-pressed={on} onClick={onClick} className="flex h-11 scaled-text:h-auto scaled-text:min-h-11 items-center">
+      <span className={cx("flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 items-center rounded-full border px-3 ui-text-13", on ? "border-fg bg-fg text-bg" : "border-border-strong")}>{children}</span>
     </button>
   );
 }

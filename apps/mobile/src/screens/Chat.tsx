@@ -70,7 +70,7 @@ function DockedAsk({ host, terminal, ask, asker }: { host: string; terminal: num
               Allow
             </Btn>
           </div>
-          <button type="button" onClick={() => setTelling(true)} className="flex min-h-9 py-1 items-center gap-2 ui-text-13.5 text-muted">
+          <button type="button" onClick={() => setTelling(true)} className="flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 items-center gap-2 ui-text-13.5 text-muted">
             <Plus size={16} /> Deny and tell Claude what to do…
           </button>
         </>
@@ -114,7 +114,7 @@ function DockedQuestion({ host, terminal, ask }: { host: string; terminal: numbe
             value={picks[qi].other}
             onChange={(e) => setPicks((p) => p.map((x, i) => (i === qi ? { ...x, other: e.target.value } : x)))}
             placeholder="Other…"
-            className="min-h-10 py-1 shrink-0 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-14 outline-none"
+            className="h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 scaled-text:shrink-0 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-14 outline-none"
           />
         </div>
       ))}
@@ -149,10 +149,10 @@ function QueuedView({ st, onSendNow, onAside, busy }: { st: ChatState; onSendNow
       ))}
       {actions && (
         <div className="flex items-center gap-2">
-          <button type="button" disabled={busy} onClick={() => onAside(actions.aside)} className="flex min-h-9 py-1 items-center gap-1.5 rounded-[8px] px-2.5 ui-text-13 text-muted disabled:opacity-40">
+          <button type="button" disabled={busy} onClick={() => onAside(actions.aside)} className="flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 items-center gap-1.5 rounded-[8px] px-2.5 ui-text-13 text-muted disabled:opacity-40">
             <MessageSquareDashed size={14} /> Ask aside
           </button>
-          <button type="button" disabled={busy} onClick={() => onSendNow(actions.params)} className="flex min-h-9 py-1 items-center gap-1.5 rounded-[8px] border border-border-strong bg-raised px-2.5 ui-text-13 disabled:opacity-40">
+          <button type="button" disabled={busy} onClick={() => onSendNow(actions.params)} className="flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 items-center gap-1.5 rounded-[8px] border border-border-strong bg-raised px-2.5 ui-text-13 disabled:opacity-40">
             <CornerDownLeft size={14} /> {actions.sendNow}
           </button>
         </div>
@@ -215,7 +215,7 @@ function HeldLine({ host, terminal, what, onTakeBack }: { host: string; terminal
           const h = cancelHeld(host, terminal, what);
           if (h) onTakeBack(h.params);
         }}
-        className="min-h-8 py-0.5 flex-none rounded-[8px] border border-border-strong px-2.5 ui-text-13 text-fg disabled:opacity-40"
+        className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 flex-none rounded-[8px] border border-border-strong px-2.5 ui-text-13 text-fg disabled:opacity-40"
       >
         Take back
       </button>
@@ -448,10 +448,10 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
         )}
         {footer.cost && <span>{footer.cost}</span>}
         <span className="flex-1" />
-        <button type="button" onClick={() => setPicker("model")} className="min-h-8 py-0.5 rounded-full border border-border-strong px-2.5">
+        <button type="button" onClick={() => setPicker("model")} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-full border border-border-strong px-2.5">
           {footer.model}
         </button>
-        <button type="button" onClick={() => setPicker("mode")} className="min-h-8 py-0.5 rounded-full border border-border-strong px-2.5">
+        <button type="button" onClick={() => setPicker("mode")} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-full border border-border-strong px-2.5">
           {footer.mode}
         </button>
       </footer>

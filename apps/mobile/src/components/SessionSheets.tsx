@@ -81,7 +81,7 @@ export function SessionSheet({ r, pr, onClose }: { r: SessionRow; pr: PullReques
       <Sheet label="Rename session" onClose={onClose}>
         <Header title="Rename" onBack={() => setPage("menu")} />
         <div className="flex flex-col gap-3 px-4 pb-2">
-          <input autoFocus aria-label="Session name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void act({ kind: "rename", name })} className="min-h-11 py-1 shrink-0 rounded-[10px] border border-border-strong bg-raised px-3 ui-text-15 outline-none" />
+          <input autoFocus aria-label="Session name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void act({ kind: "rename", name })} className="h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:shrink-0 rounded-[10px] border border-border-strong bg-raised px-3 ui-text-15 outline-none" />
           {error && <span className="ui-text-12.5 text-error">{error}</span>}
           <Btn tone="primary" disabled={busy || !name.trim()} onClick={() => void act({ kind: "rename", name })}>
             Rename

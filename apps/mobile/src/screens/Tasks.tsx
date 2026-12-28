@@ -139,7 +139,7 @@ function TaskCard({ c, b, failure }: { c: CardView; b: PhoneBoard; failure: stri
           <button
             type="button"
             onClick={() => startFromTask({ board: b.key, task: c.id, ...(c.card.orphans[0] && { worktree: { path: c.card.orphans[0].path, branch: c.card.orphans[0].branch ?? "", project: c.card.orphans[0].project } }) })}
-            className="flex min-h-9 py-1 items-center gap-1.5 rounded-[9px] border border-border-strong bg-raised px-3 ui-text-13.5"
+            className="flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 items-center gap-1.5 rounded-[9px] border border-border-strong bg-raised px-3 ui-text-13.5"
           >
             <Play size={12} />
             {c.card.orphans.length ? "Start session" : "Start"}
@@ -149,7 +149,7 @@ function TaskCard({ c, b, failure }: { c: CardView; b: PhoneBoard; failure: stri
       {c.drift && (
         <div className="flex items-center gap-2 rounded-[9px] border border-[rgba(217,119,87,0.4)] bg-[rgba(217,119,87,0.07)] py-1.5 pr-1.5 pl-2.5">
           <span className="min-w-0 flex-1 ui-text-12.5 text-accent-2">{c.drift.text}</span>
-          <button type="button" onClick={fix} className="min-h-8 py-0.5 rounded-[8px] bg-accent px-[11px] ui-text-12.5 font-semibold text-bg">
+          <button type="button" onClick={fix} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-[8px] bg-accent px-[11px] ui-text-12.5 font-semibold text-bg">
             {c.drift.fix}
           </button>
         </div>
@@ -182,7 +182,7 @@ function Switcher({ shown, onClose }: { shown: string | null; onClose: () => voi
           <X size={17} />
         </button>
       </div>
-      <label className="mx-4 flex min-h-11 py-1 shrink-0 items-center gap-2.5 rounded-[12px] border border-border-strong bg-raised px-3">
+      <label className="mx-4 flex h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:shrink-0 items-center gap-2.5 rounded-[12px] border border-border-strong bg-raised px-3">
         <Search size={17} className="text-faint" />
         <input aria-label="Find a board" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a board" className="min-w-0 flex-1 bg-transparent ui-text-15 outline-none" />
       </label>
@@ -224,13 +224,13 @@ function ColumnTabs({ columns, shown, onPick }: { columns: ColumnTab[]; shown: s
             role="tab"
             aria-selected={on}
             onClick={() => onPick(c.name)}
-            className={cx("flex min-h-[34px] py-0.5 flex-none items-center gap-1.5 rounded-[9px] border px-[11px] chrome-text-13", on ? "border-border-strong bg-border-strong font-semibold text-fg" : "border-border text-muted")}
+            className={cx("flex h-[34px] scaled-text:h-auto scaled-text:min-h-[34px] scaled-text:py-0.5 flex-none items-center gap-1.5 rounded-[9px] border px-[11px] chrome-text-13", on ? "border-border-strong bg-border-strong font-semibold text-fg" : "border-border text-muted")}
           >
             <CategoryGlyph category={c.category} />
             {c.name}
             <span className="font-normal text-faint">{c.wip ?? c.count}</span>
             {c.cleanUps > 0 && (
-              <span className="flex min-h-[15px] min-w-[15px] items-center justify-center rounded-full bg-error px-1 chrome-text-10 font-bold text-bg" aria-label={`${c.cleanUps} to clean up`}>
+              <span className="flex h-[15px] scaled-text:h-auto scaled-text:min-h-[15px] min-w-[15px] items-center justify-center rounded-full bg-error px-1 chrome-text-10 font-bold text-bg" aria-label={`${c.cleanUps} to clean up`}>
                 {c.cleanUps}
               </span>
             )}
@@ -297,7 +297,7 @@ export function TasksScreen() {
     <div className="relative flex h-full flex-col">
       <header className="flex flex-none flex-col gap-3 px-4" style={{ paddingTop: "calc(var(--safe-top) + 14px)" }}>
         {head}
-        {query !== null && <input autoFocus aria-label="Key or title" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Key or title" className="min-h-10 py-1 shrink-0 rounded-[10px] border border-border-strong bg-raised px-3 ui-text-15 outline-none" />}
+        {query !== null && <input autoFocus aria-label="Key or title" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Key or title" className="h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 scaled-text:shrink-0 rounded-[10px] border border-border-strong bg-raised px-3 ui-text-15 outline-none" />}
         <button type="button" aria-label="Switch board" onClick={() => setSwitching(true)} className={cx("pointer-hover flex items-center gap-2.5 rounded-[12px] border border-border bg-panel px-3 py-2.5 text-left", lanes && "w-full max-w-[520px]")}>
           <TrackerMark mark={mark} />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -310,12 +310,12 @@ export function TasksScreen() {
           <button
             type="button"
             onClick={() => updateSettings({ mine: { ...mineBoards, [current.key]: !mine } })}
-            className="flex min-h-8 py-0.5 items-center gap-1 rounded-full border border-border-strong px-[11px] chrome-text-12.5"
+            className="flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 items-center gap-1 rounded-full border border-border-strong px-[11px] chrome-text-12.5"
           >
             Assignee: {mine ? "me" : "anyone"} <ChevronDown size={12} className="text-muted" />
           </button>
           {screen.outOfSync > 0 && (
-            <span className="flex min-h-8 py-0.5 items-center gap-1.5 rounded-full bg-[rgba(217,119,87,0.12)] px-[11px] chrome-text-12.5 text-accent-2">
+            <span className="flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 items-center gap-1.5 rounded-full bg-[rgba(217,119,87,0.12)] px-[11px] chrome-text-12.5 text-accent-2">
               <span className="h-1.5 w-1.5 rounded-full bg-accent" />
               {screen.outOfSync} out of sync
             </span>
@@ -351,12 +351,12 @@ export function TasksScreen() {
               </section>
             ) : (
               <section key={c.name} aria-label={c.name} className="flex w-[300px] flex-none flex-col">
-                <div className="flex min-h-9 shrink-0 flex-none items-center gap-1.5 ui-text-13.5">
+                <div className="flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:shrink-0 flex-none items-center gap-1.5 ui-text-13.5">
                   <CategoryGlyph category={c.category} />
                   <span className="truncate font-semibold">{c.name}</span>
                   <span className="text-faint">{c.wip ?? c.count}</span>
                   {c.cleanUps > 0 && (
-                    <span className="flex min-h-[15px] min-w-[15px] items-center justify-center rounded-full bg-error px-1 ui-text-10 font-bold text-bg" aria-label={`${c.cleanUps} to clean up`}>
+                    <span className="flex h-[15px] scaled-text:h-auto scaled-text:min-h-[15px] min-w-[15px] items-center justify-center rounded-full bg-error px-1 ui-text-10 font-bold text-bg" aria-label={`${c.cleanUps} to clean up`}>
                       {c.cleanUps}
                     </span>
                   )}
@@ -391,7 +391,7 @@ export function TasksScreen() {
               <span>{column?.line}</span>
               <span className="flex-1" />
               {canCreate && (
-                <button type="button" onClick={() => setCreating(shownColumn)} className="flex min-h-8 py-0.5 items-center gap-1 rounded-[8px] border border-border-strong px-2.5 ui-text-12.5 text-fg">
+                <button type="button" onClick={() => setCreating(shownColumn)} className="flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 items-center gap-1 rounded-[8px] border border-border-strong px-2.5 ui-text-12.5 text-fg">
                   <Plus size={13} /> New issue
                 </button>
               )}

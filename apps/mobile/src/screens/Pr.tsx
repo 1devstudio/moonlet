@@ -47,7 +47,7 @@ function CreatePrForm({ host, session, onCreated }: { host: string; session: Ses
       <p className="m-0 ui-text-14 text-muted">
         No pull request for <span className="font-mono text-fg">{session.branch}</span> yet. Creating one pushes the branch and opens it against <span className="font-mono text-fg">{session.base}</span>.
       </p>
-      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="min-h-11 py-1 shrink-0 rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
+      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:shrink-0 rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
       <textarea rows={5} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Description (optional)" className="rounded-[10px] border border-border-strong bg-panel p-3 ui-text-15 outline-none" />
       <label className="flex items-center gap-2 ui-text-14">
         <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} /> Draft

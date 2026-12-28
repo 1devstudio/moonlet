@@ -2,7 +2,8 @@
 // `-apple-system-body` the size the Text Size setting chose, 17px by default,
 // so a hidden element in that font tells the app the setting. It becomes
 // `--ui-scale` (content) and `--ui-scale-chrome` (bars, badges, eyebrows).
-// Above xxxLarge the root also has `data-text-large`, where layouts change.
+// Above the default size the root also has `data-text-scaled`, where boxes may
+// grow, and above xxxLarge `data-text-large`, where layouts change.
 
 import { useSyncExternalStore } from "react";
 
@@ -34,6 +35,7 @@ export function applyTextScale(doc: Document = document): void {
   const scale = import.meta.env.TAURI_ENV_PLATFORM === "ios" ? phoneScale(bodySize(doc)) : 1;
   doc.documentElement.style.setProperty("--ui-scale", String(scale));
   doc.documentElement.style.setProperty("--ui-scale-chrome", String(Math.min(scale, CHROME_CAP)));
+  doc.documentElement.toggleAttribute("data-text-scaled", scale > 1);
   doc.documentElement.toggleAttribute("data-text-large", scale > LARGE_TEXT);
 }
 

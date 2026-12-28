@@ -47,7 +47,7 @@ function BaseChip({ host, project }: { host: string; project: Project }) {
         e.stopPropagation();
         void run(() => rpc(host, M.gitPullBase, { path: project.path, branch: project.base_branch }), reload);
       }}
-      className={cx("flex min-h-[26px] py-0.5 shrink-0 items-center gap-1 rounded-md border border-border-strong bg-panel-2 px-2 font-mono ui-text-11.5", CHIP_TONE[chip.kind])}
+      className={cx("flex h-[26px] scaled-text:h-auto scaled-text:min-h-[26px] scaled-text:py-0.5 shrink-0 items-center gap-1 rounded-md border border-border-strong bg-panel-2 px-2 font-mono ui-text-11.5", CHIP_TONE[chip.kind])}
     >
       {chip.kind === "behind" ? <ArrowDown size={12} strokeWidth={1.75} /> : chip.kind === "pulling" ? <Loader2 size={12} strokeWidth={1.75} className="animate-spin" /> : <ShieldAlert size={12} strokeWidth={1.75} />}
       <span>{chip.text}</span>
@@ -222,7 +222,7 @@ function Group({ g }: { g: ProjectGroup }) {
   return (
     <div className="mb-1 flex flex-col large-text:[&>div>div[title]:first-child]:h-auto large-text:[&>div>div[title]>span:last-child]:whitespace-normal">
       {g.heading === "project" && g.project && (
-        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex min-h-[44px] shrink-0 items-center gap-2 pl-4 pr-1.5 large-text:py-1">
+        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:shrink-0 items-center gap-2 pl-4 pr-1.5 large-text:py-1">
           <ProjectMarkView src={g.avatar} />
           <span className="truncate ui-text-14 font-semibold text-[#d6d6d6] large-text:line-clamp-2 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{g.label}</span>
           {g.on && <span className="shrink-0 font-mono ui-text-11 text-faint">on {g.on}</span>}
@@ -244,7 +244,7 @@ function Group({ g }: { g: ProjectGroup }) {
         </div>
       )}
       {g.heading === "label" && (
-        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex min-h-[38px] shrink-0 items-center gap-1.5 pl-4 pr-3 large-text:py-1">
+        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex h-[38px] scaled-text:h-auto scaled-text:min-h-[38px] scaled-text:shrink-0 items-center gap-1.5 pl-4 pr-3 large-text:py-1">
           <span className={cx("truncate ui-text-11.5 font-medium text-muted large-text:line-clamp-2 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]", g.kind === "status" && "uppercase tracking-[0.1em]")}>{g.label}</span>
           {folded && <ChevronRight size={12} className="shrink-0 text-faint" />}
         </div>
@@ -260,7 +260,7 @@ function SectionBlock({ s, groups }: { s: SessionSection; groups: ProjectGroup[]
   const [menu, setMenu] = useState(false);
   return (
     <div className="mb-3">
-      <div className="mx-2 flex min-h-[40px] items-center gap-1 rounded-lg bg-bg pl-2.5 pr-0.5 large-text:py-1">
+      <div className="mx-2 flex h-[40px] scaled-text:h-auto scaled-text:min-h-[40px] items-center gap-1 rounded-lg bg-bg pl-2.5 pr-0.5 large-text:py-1">
         <button type="button" aria-expanded={!folded} onClick={() => tapFold(s.foldKey)} className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch text-left">
           <span className="truncate ui-text-14 font-semibold text-muted large-text:line-clamp-2 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{s.name}</span>
           {s.where && <span className="truncate font-mono ui-text-11 text-faint">@{s.where}</span>}
@@ -306,7 +306,7 @@ function TeamSection() {
   if (rows.length === 0 && !canHire) return null;
   return (
     <section aria-label="Team" className="mb-3">
-      <div className="mx-2 flex min-h-[40px] items-center gap-1 pl-2.5 pr-0.5">
+      <div className="mx-2 flex h-[40px] scaled-text:h-auto scaled-text:min-h-[40px] items-center gap-1 pl-2.5 pr-0.5">
         <span className="flex-1 ui-text-14 font-semibold text-muted">Team</span>
         {canHire && (
           <button type="button" aria-label="Hire a teammate" onClick={() => setHiring(true)} className="flex h-10 w-10 items-center justify-center text-muted">
@@ -325,7 +325,7 @@ function TeamSection() {
             type="button"
             data-teammate={row.name}
             onClick={() => showScreen({ kind: "teammate", host, id: row.id, tab: "chat" })}
-            className={cx("mx-2 flex min-h-[44px] py-1 w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", "large-text:items-start large-text:py-2.5", open === row.id && "bg-selected")}
+            className={cx("mx-2 flex h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:py-1 w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", "large-text:items-start large-text:py-2.5", open === row.id && "bg-selected")}
           >
             <FirstLine className="large-text:h-[calc(22.5px*var(--ui-scale,1))]">
               <TeamMark name={row.name} color={row.color} size={22} />
@@ -353,7 +353,7 @@ function ChannelLine({ c, open }: { c: PhoneChannel; open: boolean }) {
       data-channel={c.slug}
       aria-label={c.label}
       onClick={() => showScreen({ kind: "channel", host: c.host, id: c.id })}
-      className={cx("mx-2 flex min-h-[44px] py-1 w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", "large-text:items-start large-text:py-2.5", open && "bg-selected", c.dimmed && "opacity-55")}
+      className={cx("mx-2 flex h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:py-1 w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg px-2.5 text-left", "large-text:items-start large-text:py-2.5", open && "bg-selected", c.dimmed && "opacity-55")}
     >
       <FirstLine className="large-text:h-[calc(22.5px*var(--ui-scale,1))]">
         <Hash size={18} className="flex-none text-muted" />
@@ -363,7 +363,7 @@ function ChannelLine({ c, open }: { c: PhoneChannel; open: boolean }) {
         <span className="contents large-text:flex large-text:flex-wrap large-text:items-center large-text:gap-x-2.5 large-text:gap-y-1">
           <span className="min-w-0 flex-1 truncate ui-text-13 text-faint large-text:flex-none large-text:max-w-full large-text:whitespace-normal large-text:empty:hidden">{[c.workspace, c.projects].filter(Boolean).join(" · ")}</span>
           {c.needsYou ? <HelpCircle size={16} className="flex-none text-blocked" /> : c.state && <span className="flex-none ui-text-12 text-faint">{c.state}</span>}
-          {c.unread > 0 && <span className="flex min-h-5 min-w-5 flex-none items-center justify-center rounded-full bg-raised px-1.5 ui-text-12">{c.unread}</span>}
+          {c.unread > 0 && <span className="flex h-5 scaled-text:h-auto scaled-text:min-h-5 min-w-5 flex-none items-center justify-center rounded-full bg-raised px-1.5 ui-text-12">{c.unread}</span>}
           {c.needsYou && <span className="h-2 w-2 flex-none rounded-full bg-blocked" />}
         </span>
       </span>
@@ -387,7 +387,7 @@ function ChannelsSection() {
   const line = (c: PhoneChannel) => <ChannelLine key={`${c.host}/${c.id}`} c={c} open={open?.host === c.host && open.id === c.id} />;
   return (
     <section aria-label="Channels" className="mt-3">
-      <div className="mx-2 flex min-h-[40px] items-center pl-2.5 pr-0.5">
+      <div className="mx-2 flex h-[40px] scaled-text:h-auto scaled-text:min-h-[40px] items-center pl-2.5 pr-0.5">
         <h2 className="m-0 flex-1 ui-text-14 font-semibold text-muted">Channels</h2>
         {home && (
           <button type="button" aria-label="New channel" onClick={() => setMaking(true)} className="flex h-10 w-10 items-center justify-center text-muted">
@@ -404,7 +404,7 @@ function ChannelsSection() {
         </Btn>
       )}
       {list.archived.length > 0 && (
-        <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className="flex min-h-[44px] py-1 w-full items-center gap-2 px-4.5 text-left ui-text-13.5 text-muted">
+        <button type="button" aria-expanded={unfolded} onClick={() => setUnfolded(!unfolded)} className="flex h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:py-1 w-full items-center gap-2 px-4.5 text-left ui-text-13.5 text-muted">
           {unfolded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
           Archived ({list.archived.length})
         </button>
@@ -475,7 +475,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
         )}
         {query !== null && (
           <div className="px-4 pt-3">
-            <input autoFocus={typing} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="min-h-10 py-1 w-full rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
+            <input autoFocus={typing} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 w-full rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
           </div>
         )}
         <div className="flex gap-2 overflow-x-auto px-4 pt-3 pb-3">
@@ -484,7 +484,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
               key={c.id}
               type="button"
               onClick={() => setChip(c.id)}
-              className={cx("flex min-h-8 py-0.5 flex-none items-center gap-1.5 rounded-full border px-3 ui-text-13", chip === c.id ? "border-fg bg-fg text-bg" : "border-border-strong bg-panel text-fg")}
+              className={cx("flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 flex-none items-center gap-1.5 rounded-full border px-3 ui-text-13", chip === c.id ? "border-fg bg-fg text-bg" : "border-border-strong bg-panel text-fg")}
             >
               {c.label} <span className={chip === c.id ? "text-[#555]" : "text-faint"}>{c.count}</span>
             </button>

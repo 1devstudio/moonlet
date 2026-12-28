@@ -59,7 +59,7 @@ export function HostsScreen() {
                 {(word === "offline" || !h.via) && (
                   <div className="mt-1.5 flex gap-2">
                     {word === "offline" && (
-                      <Btn className="min-h-9 rounded-[9px] chrome-text-13.5" onClick={() => void reconnect(h.id)}>
+                      <Btn className="h-9 scaled-text:h-auto scaled-text:min-h-9 rounded-[9px] chrome-text-13.5" onClick={() => void reconnect(h.id)}>
                         <RotateCw size={13} /> Reconnect
                       </Btn>
                     )}
@@ -139,7 +139,7 @@ const ABOUT = [
 function ForgetButton({ id, name }: { id: string; name: string }) {
   const [sure, setSure] = useState(false);
   return (
-    <Btn tone={sure ? "secondary" : "ghost"} className={cx("min-h-9 rounded-[9px] chrome-text-13.5", sure && "text-error")} onClick={() => (sure ? void forgetMac(id) : setSure(true))}>
+    <Btn tone={sure ? "secondary" : "ghost"} className={cx("h-9 scaled-text:h-auto scaled-text:min-h-9 rounded-[9px] chrome-text-13.5", sure && "text-error")} onClick={() => (sure ? void forgetMac(id) : setSure(true))}>
       {sure ? `Forget ${name}` : "Forget"}
     </Btn>
   );

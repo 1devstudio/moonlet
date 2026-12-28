@@ -226,7 +226,7 @@ export function SessionScreen({ host, id, tab }: { host: string; id: string; tab
           type="button"
           aria-current={on === t ? "page" : undefined}
           onClick={() => go(t)}
-          className={cx("pointer-hover flex min-h-9 py-1 min-w-0 items-center justify-center gap-1 rounded-[9px]", TAB_GRID[list.length].text, on === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}
+          className={cx("pointer-hover flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center justify-center gap-1 rounded-[9px]", TAB_GRID[list.length].text, on === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}
         >
           {TAB_LABEL[t]}
           {t === "chat" && on !== "chat" && sessionState(d, session) === "blocked" && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}

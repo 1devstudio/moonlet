@@ -35,7 +35,10 @@ body,
   font-size: calc(15px * var(--ui-scale, 1));
 }
 
-/* Above the xxxLarge text size (lib/textScale.ts). */
+/* Above the default text size (lib/textScale.ts). At the default, boxes keep
+   their fixed heights, which a sheet too tall for the screen may squash. */
+@custom-variant scaled-text (&:where([data-text-scaled] *));
+/* Above the xxxLarge text size; after scaled-text, so it wins over it. */
 @custom-variant large-text (&:where([data-text-large] *));
 
 /* Text in bars, badges and other chrome: as moonlet.css's `ui-text-N`, but

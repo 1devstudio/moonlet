@@ -40,7 +40,7 @@ const Heading = ({ title, hint }: { title: string; hint?: string }) => (
 );
 
 const Box = ({ children, label }: { children: ReactNode; label?: string }) => (
-  <div aria-label={label} className="flex flex-col overflow-hidden rounded-[12px] border border-border bg-panel [&>*+*]:border-t [&>*+*]:border-border">
+  <div aria-label={label} className="flex flex-col scaled-text:shrink-0 overflow-hidden rounded-[12px] border border-border bg-panel [&>*+*]:border-t [&>*+*]:border-border">
     {children}
   </div>
 );
@@ -55,7 +55,7 @@ function Picks({ label, hint, picks, onPick }: { label: string; hint: string; pi
       </div>
       <div role="radiogroup" aria-label={label} className="grid auto-cols-fr grid-flow-col rounded-[10px] border border-border bg-bg p-[3px]">
         {picks.map((p) => (
-          <button key={p.id} type="button" role="radio" aria-checked={p.on} onClick={() => onPick(p.id)} className={cx("min-h-9 py-1 rounded-[8px] chrome-text-13.5", p.on ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+          <button key={p.id} type="button" role="radio" aria-checked={p.on} onClick={() => onPick(p.id)} className={cx("h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 rounded-[8px] chrome-text-13.5", p.on ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
             {p.label}
           </button>
         ))}
@@ -148,7 +148,7 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
         <span aria-label="Work summary" className="min-w-0 flex-1 ui-text-13.5 text-muted">
           {work.summary}
         </span>
-        <Btn className="min-h-9" disabled={busy || targets.length === 0} onClick={() => void run(() => Promise.all(targets.map((id) => rpc(host, M.chatInterrupt, { id }))))}>
+        <Btn className="h-9 scaled-text:h-auto scaled-text:min-h-9" disabled={busy || targets.length === 0} onClick={() => void run(() => Promise.all(targets.map((id) => rpc(host, M.chatInterrupt, { id }))))}>
           Stop all
         </Btn>
       </div>
@@ -163,7 +163,7 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
                   <span className="truncate ui-text-14.5">{q.name}</span>
                   {q.sub && <span className="truncate ui-text-12.5 text-muted">{q.sub}</span>}
                 </span>
-                <Btn className="min-h-8 flex-none px-2.5 chrome-text-12.5" disabled={busy} onClick={() => void run(() => cancelQueued(host, q.id))}>
+                <Btn className="h-8 scaled-text:h-auto scaled-text:min-h-8 flex-none px-2.5 chrome-text-12.5" disabled={busy} onClick={() => void run(() => cancelQueued(host, q.id))}>
                   Cancel
                 </Btn>
               </div>
@@ -182,7 +182,7 @@ function WorkTab({ host, t }: { host: string; t: Teammate }) {
               </span>
               {s.needsYou && <span className="flex-none ui-text-12.5 font-medium text-blocked">needs you</span>}
             </button>
-            <Btn className="min-h-8 flex-none px-2.5 chrome-text-12.5" disabled={busy} title={`${t.name} stops following ${s.name}; it is yours.`} onClick={() => void run(() => takeOver(host, s.id))}>
+            <Btn className="h-8 scaled-text:h-auto scaled-text:min-h-8 flex-none px-2.5 chrome-text-12.5" disabled={busy} title={`${t.name} stops following ${s.name}; it is yours.`} onClick={() => void run(() => takeOver(host, s.id))}>
               Take over
             </Btn>
           </div>
@@ -217,7 +217,7 @@ const KINDS: { id: RoutineForm["kind"]; label: string }[] = [
   { id: "session", label: "A session changes" },
   { id: "schedule", label: "On a schedule" },
 ];
-const field = "min-h-11 py-1 [.flex-col>&]:shrink-0 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
+const field = "h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:[.flex-col>&]:shrink-0 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
 
 /** Adds a routine, or edits or removes one. */
 function RoutineSheet({ host, t, editing, onClose }: { host: string; t: Teammate; editing?: Routine; onClose: () => void }) {
@@ -237,9 +237,9 @@ function RoutineSheet({ host, t, editing, onClose }: { host: string; t: Teammate
       <div className="scroll flex flex-col gap-3 px-4 pb-2 *:shrink-0">
         <span className="chrome-text-16 font-semibold">{title}</span>
         <input aria-label="Name" value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Hand to QA" className={field} />
-        <div role="radiogroup" aria-label="When" className="flex flex-col overflow-hidden rounded-[10px] border border-border-strong">
+        <div role="radiogroup" aria-label="When" className="flex flex-col scaled-text:shrink-0 overflow-hidden rounded-[10px] border border-border-strong">
           {KINDS.map((k) => (
-            <button key={k.id} type="button" role="radio" aria-checked={form.kind === k.id} onClick={() => set({ kind: k.id })} className={cx("min-h-10 py-1 shrink-0 border-b border-border px-3 text-left ui-text-14.5 last:border-b-0", form.kind === k.id ? "bg-selected font-semibold" : "text-muted")}>
+            <button key={k.id} type="button" role="radio" aria-checked={form.kind === k.id} onClick={() => set({ kind: k.id })} className={cx("h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 scaled-text:shrink-0 border-b border-border px-3 text-left ui-text-14.5 last:border-b-0", form.kind === k.id ? "bg-selected font-semibold" : "text-muted")}>
               {k.label}
             </button>
           ))}
@@ -511,7 +511,7 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
                 </div>
               </Box>
               <div className="pt-2">
-                <Btn className="min-h-9" disabled={busy} onClick={() => void run(async () => setOverview(await restoreMemory(host, t.id, night)))}>
+                <Btn className="h-9 scaled-text:h-auto scaled-text:min-h-9" disabled={busy} onClick={() => void run(async () => setOverview(await restoreMemory(host, t.id, night)))}>
                   Undo
                 </Btn>
               </div>
@@ -559,7 +559,7 @@ function MemoryTab({ host, t }: { host: string; t: Teammate }) {
                 </span>
                 <button
                   type="button"
-                  className="flex min-h-11 py-1 shrink-0 items-center self-start bg-transparent p-0 ui-text-12 text-accent"
+                  className="flex h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:shrink-0 items-center self-start bg-transparent p-0 ui-text-12 text-accent"
                   onClick={() => {
                     hold();
                     if (editor?.theirs != null) setShowNew(!showing);
@@ -627,7 +627,7 @@ export function TeammateScreen({ host, id, tab }: { host: string; id: string; ta
       </header>
       <nav aria-label="Teammate" className="mx-4 mb-2 grid flex-none grid-cols-4 rounded-[12px] border border-border bg-panel p-[3px]">
         {TEAMMATE_TABS.map((x) => (
-          <button key={x.id} type="button" aria-current={tab === x.id ? "page" : undefined} onClick={() => showScreen({ kind: "teammate", host, id, tab: x.id })} className={cx("pointer-hover flex min-h-9 py-1 min-w-0 items-center justify-center gap-1.5 rounded-[9px] chrome-text-14", tab === x.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+          <button key={x.id} type="button" aria-current={tab === x.id ? "page" : undefined} onClick={() => showScreen({ kind: "teammate", host, id, tab: x.id })} className={cx("pointer-hover flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center justify-center gap-1.5 rounded-[9px] chrome-text-14", tab === x.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
             {x.label}
             {x.id === "chat" && tab !== "chat" && needs && <span className="h-[7px] w-[7px] rounded-full bg-blocked" />}
           </button>

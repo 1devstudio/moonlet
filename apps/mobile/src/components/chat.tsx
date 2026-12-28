@@ -189,7 +189,7 @@ function LaunchedCard({ tools, chat, onOpen }: { tools: ChatItem[]; chat: Agents
   const list = launchedRows(tools, rows);
   return (
     <div className="flex-none overflow-hidden rounded-[12px] border border-border bg-panel">
-      <div className="flex min-h-10 py-1 items-center border-b border-border px-3.5 ui-text-13.5 font-medium">Launched {agentCount(list.length)}</div>
+      <div className="flex h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 items-center border-b border-border px-3.5 ui-text-13.5 font-medium">Launched {agentCount(list.length)}</div>
       {list.map((r) => {
         const row = rows.find((x) => x.agent.tool_use_id === r.key);
         return (
@@ -219,12 +219,12 @@ export function AgentsStrip({ st, chat, onAgents, onRetry, onReview }: { st: Cha
         <AgentsStripSummary view={view} />
         <span className="ml-auto shrink-0 font-mono ui-text-12 text-faint tabular-nums">{view.clock}</span>
         {view.button === "review" && onReview && (
-          <button type="button" onClick={onReview} className="min-h-8 py-0.5 shrink-0 px-1 text-accent">
+          <button type="button" onClick={onReview} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 px-1 text-accent">
             Review changes
           </button>
         )}
         {view.button === "retry" && (
-          <button type="button" onClick={onRetry} className="min-h-8 py-0.5 shrink-0 px-1 text-accent">
+          <button type="button" onClick={onRetry} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 px-1 text-accent">
             Retry
           </button>
         )}
@@ -233,7 +233,7 @@ export function AgentsStrip({ st, chat, onAgents, onRetry, onReview }: { st: Cha
             <X size={15} />
           </button>
         ) : (
-          <button type="button" onClick={onAgents} className="flex min-h-8 py-0.5 shrink-0 items-center gap-0.5 pr-1 pl-2 text-muted">
+          <button type="button" onClick={onAgents} className="flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 items-center gap-0.5 pr-1 pl-2 text-muted">
             Agents
             <ChevronRight size={14} />
           </button>

@@ -16,8 +16,7 @@ export function Btn({ tone = "secondary", className, ...rest }: ButtonHTMLAttrib
       type="button"
       {...rest}
       className={cx(
-        "flex items-center justify-center gap-1.5 rounded-[10px] px-3 py-1 chrome-text-14.5 disabled:opacity-40 [.flex-col>&]:shrink-0",
-        !/(^|\s)h-/.test(className ?? "") && "min-h-11",
+        "flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-3 chrome-text-14.5 disabled:opacity-40 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:[.flex-col>&]:shrink-0",
         tone === "primary" && "bg-fg font-semibold text-bg",
         tone === "secondary" && "border border-border-strong bg-raised text-fg",
         tone === "ghost" && "bg-transparent text-muted",

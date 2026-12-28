@@ -67,7 +67,7 @@ export function WorkspacePill() {
 
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} className="flex min-h-9 py-1 min-w-0 items-center gap-[7px] rounded-[18px] border border-border-strong bg-panel px-3 chrome-text-13.5 whitespace-nowrap">
+      <button type="button" onClick={() => setOpen(true)} className="flex h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 min-w-0 items-center gap-[7px] rounded-[18px] border border-border-strong bg-panel px-3 chrome-text-13.5 whitespace-nowrap">
         <span className="h-2 w-2 rounded-full" style={{ background: current ? colorHex(current.color) : "var(--color-muted)" }} />
         {current?.name ?? "All workspaces"}
         {/* Two of one name in one account (X68): which one is chosen. */}
