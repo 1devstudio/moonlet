@@ -9,9 +9,10 @@ import { pinnedGroups } from "../lib/channelPinned";
 import { answerPermission, answerPost, channelsOf, setGoal, useChannels } from "../lib/channelStore";
 import { channelTaskDetail, channelTaskList, type ChannelTaskLine, type LinkedTask } from "../lib/channelTasks";
 import { channelSessions } from "../lib/channels";
+import { mateRow } from "../lib/channelWork";
 import { cx } from "../lib/cx";
 import { setMode } from "../lib/mode";
-import type { AgentState, ChannelPinned, Session, WorkState } from "../lib/protocol";
+import type { AgentState, ChannelPinned, ChannelRow, Session, WorkState } from "../lib/protocol";
 import { selectSession, sesKey, sessionState, useStore } from "../lib/store";
 import { placedTasks, useTasks } from "../lib/tasksStore";
 import { teamOf, useTeam } from "../lib/teamStore";
@@ -79,6 +80,22 @@ function SessionLine({ host, id, state, name, meta, end }: { host: string; id: s
 const badge = (text: string) => text && <span className="shrink-0 font-mono ui-text-11.5 text-muted">{text}</span>;
 const needsYou = <span className="shrink-0 ui-text-11.5 text-blocked">needs you</span>;
 
+/** A teammate's own chat in the channel; it opens in the panel. */
+function MateChatLine({ row, teammate, onOpen }: { row: ChannelRow; teammate: string; onOpen: () => void }) {
+  const chat = mateRow(row, teammate);
+  if (!chat) return <p className="px-2 pb-1 ui-text-12 text-faint">Not woken in this channel yet.</p>;
+  return (
+    <button aria-label="Open its session in the channel" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover" onClick={onOpen}>
+      <StateGlyph state={chat.state} size={15} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate ui-text-12.5 text-fg">In #{row.slug}</span>
+        <span className="truncate ui-text-11.5 text-muted">{chat.word}</span>
+      </span>
+      <ChevronRight size={13} className="shrink-0 text-faint" />
+    </button>
+  );
+}
+
 /** A task of the channel as its board draws one. */
 function TaskCard({ t, who, onOpen }: { t: ChannelTaskLine; who: Poster | null; onOpen: () => void }) {
   return (
@@ -111,7 +128,7 @@ const WORK_STATES: [WorkState, string, string][] = [
   ["canceled", "Canceled", "Canceled"],
 ];
 
-export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, setTab, task, setTask }: { host: string; id: string; pinned: ChannelPinned; nameOf: (id: string) => string; archived: boolean; chip: ReturnType<typeof taskChip> | null; tab: PanelTab; setTab: (t: PanelTab) => void; task: string | null; setTask: (id: string | null) => void }) {
+export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, setTab, task, setTask, openSession }: { host: string; id: string; pinned: ChannelPinned; nameOf: (id: string) => string; archived: boolean; chip: ReturnType<typeof taskChip> | null; tab: PanelTab; setTab: (t: PanelTab) => void; task: string | null; setTask: (id: string | null) => void; openSession: (teammate: string) => void }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [answering, setAnswering] = useState<Answering>(null);
   const [doneOpen, setDoneOpen] = useState(false);
@@ -339,6 +356,7 @@ export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, se
                   <span className="min-w-0 flex-1 truncate ui-text-11.5 text-faint">{a.role}</span>
                   <span className={cx("shrink-0 ui-text-11.5", a.state === "needs you" ? "text-blocked" : "text-muted")}>{a.state}</span>
                 </div>
+                {row && <MateChatLine row={row} teammate={a.id} onOpen={() => openSession(a.id)} />}
                 {a.sessions.map((s) => (
                   <SessionLine key={s.id} host={host} id={s.id} state={states[s.id] ?? null} name={s.name} meta={s.state} end={diffBadge(s.id)} />
                 ))}

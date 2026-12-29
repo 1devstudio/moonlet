@@ -133,12 +133,17 @@ describe("the channels the app keeps (X146)", () => {
     expect(await sendPost("local", "c1", "   ")).toBe(false);
     // A file alone is a post.
     expect(await sendPost("local", "c1", " ", [{ sha256: "ab12", name: "notes.md" }])).toBe(true);
+    // To a teammate at work: it stops what runs, or is asked aside (X150).
+    expect(await sendPost("local", "c1", "@Bob stop", [], "now")).toBe(true);
+    expect(await sendPost("local", "c1", "@Bob which port?", [], "aside")).toBe(true);
     await answerPost("local", "c1", "p7", { option: "Keep history in git" });
     await answerPost("local", "c1", "p8", { text: " Staging is up. " });
     await decidePost("local", "c1", "p9", false);
     expect(sent).toEqual([
       ["channel.post", { id: "c1", text: "@Bob build it" }],
       ["channel.post", { id: "c1", text: "", files: [{ sha256: "ab12", name: "notes.md" }] }],
+      ["channel.post", { id: "c1", text: "@Bob stop", delivery: "now" }],
+      ["channel.post", { id: "c1", text: "@Bob which port?", delivery: "aside" }],
       ["channel.answer", { id: "c1", post: "p7", option: "Keep history in git" }],
       ["channel.answer", { id: "c1", post: "p8", text: "Staging is up." }],
       ["channel.decide", { id: "c1", post: "p9", approve: false }],

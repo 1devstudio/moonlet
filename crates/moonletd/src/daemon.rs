@@ -10861,9 +10861,13 @@ impl Daemon {
                 ok(w.channel_read(r).map_err(internal)?)
             }
             m::CHANNEL_POST => {
-                let r: m::ChannelPost = params(p)?;
+                let r: m::ChannelSend = params(p)?;
                 let bin = moonlet_cli_path().map_err(internal)?;
-                ok(w.channel_post(r, &bin).map_err(internal)?)
+                ok(w.channel_send(r, &bin).map_err(internal)?)
+            }
+            m::CHANNEL_HISTORY => {
+                let r: m::ChannelHistory = params(p)?;
+                ok(m::SessionHistory { chats: w.channel_history(&r).map_err(internal)? }.within(m::CHAT_STATE_BYTES))
             }
             m::CHANNEL_ANSWER => {
                 let r: m::ChannelAnswer = params(p)?;

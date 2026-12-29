@@ -1350,8 +1350,24 @@ export interface Post {
   decision?: DecisionState | null;
   /** The files attached to it. */
   files?: ChannelFile[];
+  /** Asked aside, or the answer to such a message: the teammate's work went on. */
+  aside?: boolean;
+  /** Where in its chat in the channel a teammate wrote it. */
+  work?: PostWork | null;
   at: number;
 }
+
+/** The place in a teammate's chat in a channel a post was written at (X145). */
+export interface PostWork {
+  chat: number;
+  /** The chat's last item then. */
+  item: string;
+  /** When the turn it was written in started, ms. */
+  started_at?: number | null;
+}
+
+/** How the user's post reaches a teammate at work (X145): after its step, at once, or aside. */
+export type PostDelivery = "queue" | "now" | "aside";
 
 /** A file attached to a post, stored once by its SHA-256 (X145). */
 export interface ChannelFile {
@@ -1375,6 +1391,10 @@ export interface ChannelRow extends Channel {
   permissions?: ChannelPermission[];
   /** Its teammates' chats in it that work or wait for the user; those at rest, and all from an older daemon, are left out. */
   chats?: ChannelChatState[];
+  /** Every teammate's chat in it, at rest or not; absent from an older daemon. */
+  agent_chats?: { teammate: string; chat: number }[];
+  /** The teammates whose ended chats in it are kept, by id, for `channel.history`. */
+  kept_chats?: string[];
 }
 
 /** What a teammate's chat in a channel does now (X145). */
@@ -2223,6 +2243,7 @@ export const M = {
   channelAnswer: "channel.answer",
   channelDecide: "channel.decide",
   channelPinned: "channel.pinned",
+  channelHistory: "channel.history",
   channelStop: "channel.stop",
   channelResume: "channel.resume",
   channelDigest: "channel.digest",

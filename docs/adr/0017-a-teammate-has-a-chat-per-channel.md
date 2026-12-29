@@ -15,4 +15,5 @@ A teammate has a **channel chat** for each channel it is in. The chat starts at 
 
 - The X132 daily spend limit adds up all of a teammate's chats, and the sessions they started.
 - Pausing a teammate pauses its channel chats. Letting it go removes it from its channels, which each get a post saying so.
+- A channel chat that ends keeps its transcript, which the channel's posts link to ([X150](../specs/X150-a-teammates-session-in-a-channel.md)).
 - Each channel chat is a paid conversation. The runaway pause and the cap on posts per hour bound what channels spend.
