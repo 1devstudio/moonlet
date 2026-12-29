@@ -9,7 +9,7 @@ import { pinnedGroups } from "../lib/channelPinned";
 import { answerPermission, answerPost, channelsOf, setGoal, useChannels } from "../lib/channelStore";
 import { channelTaskDetail, channelTaskList, type ChannelTaskLine, type LinkedTask } from "../lib/channelTasks";
 import { channelSessions } from "../lib/channels";
-import { mateChat } from "../lib/channelWork";
+import { mateRow } from "../lib/channelWork";
 import { cx } from "../lib/cx";
 import { setMode } from "../lib/mode";
 import type { AgentState, ChannelPinned, ChannelRow, Session, WorkState } from "../lib/protocol";
@@ -82,15 +82,14 @@ const needsYou = <span className="shrink-0 ui-text-11.5 text-blocked">needs you<
 
 /** A teammate's own chat in the channel; it opens in the panel. */
 function MateChatLine({ row, teammate, onOpen }: { row: ChannelRow; teammate: string; onOpen: () => void }) {
-  const { live, kept } = mateChat(row, teammate);
-  const state = row.chats?.find((k) => k.teammate === teammate)?.state;
-  if (live === null && !kept) return <p className="px-2 pb-1 ui-text-12 text-faint">Not woken in this channel yet.</p>;
+  const chat = mateRow(row, teammate);
+  if (!chat) return <p className="px-2 pb-1 ui-text-12 text-faint">Not woken in this channel yet.</p>;
   return (
     <button aria-label="Open its session in the channel" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover" onClick={onOpen}>
-      <StateGlyph state={live !== null && state ? state : "idle"} size={15} />
+      <StateGlyph state={chat.state} size={15} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate ui-text-12.5 text-fg">In #{row.slug}</span>
-        <span className="truncate ui-text-11.5 text-muted">{live === null ? "ended" : state === "working" ? "working" : state === "blocked" ? "needs you" : "resting"}</span>
+        <span className="truncate ui-text-11.5 text-muted">{chat.word}</span>
       </span>
       <ChevronRight size={13} className="shrink-0 text-faint" />
     </button>

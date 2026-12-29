@@ -3,7 +3,7 @@
 // it, and how a message reaches one at work.
 
 import { elapsed } from "./chat";
-import type { ArchivedChat, ChannelRow, ChatItem, Post, PostDelivery, PostWork } from "./protocol";
+import type { ArchivedChat, ChannelChatState, ChannelRow, ChatItem, Post, PostDelivery, PostWork } from "./protocol";
 import { waitingOn } from "./queued";
 
 const VERB: Record<string, string> = { Read: "Reading", WebFetch: "Reading", Edit: "Editing", MultiEdit: "Editing", Write: "Writing", Bash: "Running", Grep: "Searching", Glob: "Searching", WebSearch: "Searching" };
@@ -72,6 +72,21 @@ export const mateChat = (c: Pick<ChannelRow, "agent_chats" | "kept_chats">, team
   kept: !!c.kept_chats?.includes(teammate),
 });
 
+/** The teammates whose chat in channel `c` works, each with that chat, as the thread shows them. */
+export const chatsAtWork = (c: Pick<ChannelRow, "chats" | "agent_chats">): { teammate: string; chat: number }[] =>
+  (c.chats ?? []).flatMap((k) => {
+    const chat = k.state === "working" ? mateChat(c, k.teammate).live : null;
+    return chat === null ? [] : [{ teammate: k.teammate, chat }];
+  });
+
+/** Teammate `teammate`'s chat in channel `c` as the Agents tab lists it; null when there is none to open. */
+export function mateRow(c: Pick<ChannelRow, "chats" | "agent_chats" | "kept_chats">, teammate: string): { state: ChannelChatState["state"] | "idle"; word: string } | null {
+  const { live, kept } = mateChat(c, teammate);
+  if (live === null) return kept ? { state: "idle", word: "ended" } : null;
+  const state = c.chats?.find((k) => k.teammate === teammate)?.state;
+  return { state: state ?? "idle", word: state === "working" ? "working" : state === "blocked" ? "needs you" : "resting" };
+}
+
 /** The link under a teammate's post to the work behind it; null when that is not there to show. */
 export function workLink(p: Pick<Post, "author" | "work" | "at">, c: Pick<ChannelRow, "agent_chats" | "kept_chats">): string | null {
   if (!p.work || p.author.kind !== "teammate") return null;
@@ -93,9 +108,9 @@ export type WorkAt = Pick<PostWork, "chat" | "item"> & { at: number };
 /** Whether `items` are of the chat `work` was done in. A chat's id and its items' start again with each daemon, so a later chat can have both: its item came after the post. */
 export const holds = (items: readonly ChatItem[], work: WorkAt): boolean => items.some((i) => i.id === work.item && i.ts <= work.at);
 
-/** The kept chat, of `chats` oldest first, that `work` is in, else the newest. */
+/** The kept chat, of `chats` oldest first, that `work` is in, or without `work` the newest; null when there is none. */
 export const keptChat = (chats: readonly ArchivedChat[], work: WorkAt | null): ArchivedChat | null =>
-  (work && (chats.findLast((c) => c.id === work.chat && holds(c.items, work)) ?? chats.find((c) => c.id === work.chat))) || chats[chats.length - 1] || null;
+  (work ? chats.findLast((c) => c.id === work.chat && holds(c.items, work)) : chats[chats.length - 1]) ?? null;
 
 /** Where to show `work`, whose chat has the live one's id: there, or in the kept chat that had the id before. `kept` is null until those were asked for. */
 export function workPlace(live: readonly ChatItem[] | undefined, kept: readonly ArchivedChat[] | null, work: WorkAt | null): "live" | ArchivedChat {

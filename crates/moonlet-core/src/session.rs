@@ -1246,8 +1246,9 @@ impl SessionManager {
         let answered = chats.aside(chat, &ask).await;
         // Paid for, whether or not it can still be posted.
         if let Ok(a) = &answered {
-            if let Err(e) = self.team.aside_spent(&t.id, channel, &crate::team::today(), a.cost_usd) {
-                tracing::warn!("what an aside cost was not kept: {e:#}");
+            match self.team.aside_spent(&t.id, channel, &crate::team::today(), a.cost_usd) {
+                Ok(()) => self.emit_team(),
+                Err(e) => tracing::warn!("what an aside cost was not kept: {e:#}"),
             }
         }
         // Gone meanwhile: nothing is posted for it.
@@ -9934,6 +9935,7 @@ done
         let spent = mgr.team.get(&bob.id).unwrap().spent_today;
         let before = chats.state(chat).unwrap();
 
+        let mut events = mgr.terminals.subscribe_events();
         let asked = mgr.channel_send(sent(&c.id, "@Bob which port?", PostDelivery::Aside), Path::new("/opt/moonlet")).unwrap();
         assert!(asked.aside);
         wait_until("no answer was posted", || posts_of(&mgr, &c.id).last().is_some_and(|p| p.id != asked.id)).await;
@@ -9942,6 +9944,8 @@ done
         assert_eq!(chats.state(chat).unwrap(), before);
         // The fake agent's aside costs $0.0015.
         assert!((mgr.team.get(&bob.id).unwrap().spent_today - spent - 0.0015).abs() < 1e-9);
+        // The apps are told, so what the teammate spent shows.
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|m| matches!(m, Message::Event { name, .. } if name == methods::EV_TEAM_CHANGED)));
         // The next reading of the chats adds nothing to it.
         mgr.sample_team_spend();
         assert!((mgr.team.get(&bob.id).unwrap().spent_today - spent - 0.0015).abs() < 1e-9);

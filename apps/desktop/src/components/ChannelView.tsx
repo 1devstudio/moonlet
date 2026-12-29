@@ -12,7 +12,7 @@ import { summaryBar } from "../lib/channelPinned";
 import { answerPost, channelBoxes, channelsOf, decidePost, inviteTeammate, loadEarlier, membersOf, pinnedOf, postsOf, renameChannel, reopenChannel, resumeChannel, sendBox, stopChannel, useChannels } from "../lib/channelStore";
 import { boardColumn } from "../lib/channelTasks";
 import { followUps, taskOwner, WAKE_HINT, wakeTargets } from "../lib/channelWakes";
-import { deliveryChoice, deliveryOf, mateChat, workLink } from "../lib/channelWork";
+import { chatsAtWork, deliveryChoice, deliveryOf, workLink } from "../lib/channelWork";
 import { channelBars, inviteMenu, named, runningLine } from "../lib/channels";
 import { cx } from "../lib/cx";
 import type { Post, PostDelivery, Session } from "../lib/protocol";
@@ -125,13 +125,15 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
     setSession({ teammate, work });
     setPanel(true);
   };
+  /** Under a teammate's post: the work behind it, when it can be shown. */
+  const workOf = (p: Post) => {
+    const by = p.author.kind === "teammate" ? p.author.id : null;
+    const link = workLink(p, c);
+    return by && p.work && link && <PostedWork host={host} c={c} teammate={by} posted={p} work={p.work} text={link} onOpen={(work) => openSession(by, work)} />;
+  };
   const choice = deliveryChoice(wakes.woken, c, held.length > 0, nameOf);
-  const atWork = (c.chats ?? []).flatMap((k) => {
-    const chat = k.state === "working" ? mateChat(c, k.teammate).live : null;
-    return chat === null ? [] : [{ teammate: k.teammate, chat }];
-  });
   // Those the thread shows at work are not named again over the composer.
-  const inThread = filter === "all" ? atWork : [];
+  const inThread = filter === "all" ? chatsAtWork(c) : [];
   const strip = agentsLine(members.filter((m) => !inThread.some((k) => k.teammate === m.id)), working, c.chats);
   const stripText = inThread.length > 0 && strip.text === "No one is working" ? "" : strip.text;
   const closing = () => useStore.setState({ dialog: { kind: "close-channel", host, id } });
@@ -337,6 +339,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                               <div className="min-w-0 flex-1">
                                 <Markdown text={p.text} kind="task" mentions={memberNames} />
                                 <PostFiles host={host} p={p} />
+                                {workOf(p)}
                               </div>
                             </div>
                           ))}
@@ -353,8 +356,6 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     </div>
                   );
                 const acts = postActions(p, archived);
-                const by = p.author.kind === "teammate" ? p.author.id : null;
-                const link = workLink(p, c);
                 const outcome = postOutcome(p, nameOf, time);
                 const who = poster(p);
                 const label = `${KIND[p.kind]?.label ?? "Message"} from ${who.name}`;
@@ -412,7 +413,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     )}
                     {acts.answer && answering?.post === p.id && <AnswerForm host={host} channel={id} answering={answering} setAnswering={setAnswering} />}
                     {outcome && <div className="ui-text-12 text-muted">{outcome}</div>}
-                    {by && p.work && link && <PostedWork host={host} c={c} teammate={by} posted={p} work={p.work} text={link} onOpen={(work) => openSession(by, work)} />}
+                    {workOf(p)}
                   </PostFrame>
                 );
               })}

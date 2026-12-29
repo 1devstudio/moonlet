@@ -22,8 +22,8 @@ export type SessionShown = { teammate: string; work: WorkAt | null };
 
 const NO_ITEMS: ChatItem[] = [];
 
-/** Teammate `teammate`'s ended chats in channel `c`, read while `on`: null until they came, and a text when they could not. */
-function useKept(host: string, c: ChannelRow, teammate: string, on: boolean): ArchivedChat[] | string | null {
+/** Teammate `teammate`'s ended chats in channel `c`, read while `on` and again for another `work`, as one may have ended since: null until they came, and a text when they could not. */
+function useKept(host: string, c: ChannelRow, teammate: string, work: WorkAt | null, on: boolean): ArchivedChat[] | string | null {
   const [history, setHistory] = useState<ArchivedChat[] | string | null>(null);
   useEffect(() => {
     if (!on) return;
@@ -36,7 +36,7 @@ function useKept(host: string, c: ChannelRow, teammate: string, on: boolean): Ar
     return () => {
       here = false;
     };
-  }, [host, c.id, teammate, on]);
+  }, [host, c.id, teammate, work, on]);
   return history;
 }
 
@@ -48,7 +48,7 @@ function usePlace(host: string, c: ChannelRow, teammate: string, work: WorkAt | 
   useChatOnScreen(host, same, same !== null);
   const items = useChat((s) => (same === null ? undefined : s.chats[chatKey(host, same)]?.items));
   // The live chat may only have an ended one's id.
-  const history = useKept(host, c, teammate, kept && (same === null || (!!work && !!items && !holds(items, work))));
+  const history = useKept(host, c, teammate, work, kept && (same === null || (!!work && !!items && !holds(items, work))));
   return { chat: workPlace(items, Array.isArray(history) ? history : null, work) === "live" ? same : null, history };
 }
 
@@ -274,7 +274,7 @@ export function ChannelSession({ host, c, shown, who, archived, onBack, onMentio
               visible
               userView={(text) => (chatMessage(text) ? <SentPosts text={text} slug={c.slug} /> : null)}
               toolNote={note}
-              follow={{ queuedText, onRevise: () => toast(`Say what to change on the plan in #${c.slug}`) }}
+              follow={{ queuedText, onRevise: () => toast(`Say what to change on the plan's card in #${c.slug}`) }}
             />
           ) : old ? (
             <KeptTranscript key={`${old.id} ${work?.item ?? ""}`} chat={old} slug={c.slug} note={note} />

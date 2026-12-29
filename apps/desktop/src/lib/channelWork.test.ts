@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatMessage, deliveryChoice, deliveryOf, keptChat, mateChat, queuedText, sentBy, sentPosts, stepLine, workItems, workLink, workPlace } from "./channelWork";
+import { chatMessage, chatsAtWork, deliveryChoice, deliveryOf, keptChat, mateChat, mateRow, queuedText, sentBy, sentPosts, stepLine, workItems, workLink, workPlace } from "./channelWork";
 import type { ArchivedChat, ChatItem, Post } from "./protocol";
 
 const tool = (id: string, name: string, summary: string, status: "running" | "ok") => ({ id, kind: "tool", text: "", ts: 1, tool: { name, summary, input: {}, status } }) as ChatItem;
@@ -75,11 +75,20 @@ describe("following a teammate's work in a channel (X150)", () => {
     expect(workLink({ author: { kind: "teammate", id: "bob" }, at: 1 }, row)).toBeNull();
   });
 
+  it("lists each teammate's chat in the Agents tab, and in the thread while it works", () => {
+    const c = { chats: [{ teammate: "bob", state: "working" as const }, { teammate: "noa", state: "blocked" as const }, { teammate: "old", state: "working" as const }], agent_chats: [{ teammate: "bob", chat: 7 }, { teammate: "noa", chat: 8 }, { teammate: "ida", chat: 9 }], kept_chats: ["zed"] };
+    expect(["bob", "noa", "ida", "zed", "new"].map((id) => mateRow(c, id))).toEqual([{ state: "working", word: "working" }, { state: "blocked", word: "needs you" }, { state: "idle", word: "resting" }, { state: "idle", word: "ended" }, null]);
+    // One whose chat the daemon does not name cannot be shown.
+    expect(chatsAtWork(c)).toEqual([{ teammate: "bob", chat: 7 }]);
+    expect(chatsAtWork({})).toEqual([]);
+  });
+
   it("finds the kept chat a post was written in", () => {
     const kept = (id: number, item: string) => ({ id, title: item, agent: "claude", items: [{ id: item, ts: 1 }] }) as unknown as ArchivedChat;
     const chats = [kept(3, "a"), kept(3, "b"), kept(5, "c")];
     expect(keptChat(chats, { chat: 3, item: "b", at: 2 })?.title).toBe("b");
-    expect(keptChat(chats, { chat: 3, item: "gone", at: 2 })?.title).toBe("a");
+    expect(keptChat(chats, { chat: 3, item: "gone", at: 2 })).toBeNull();
+    expect(keptChat(chats, { chat: 9, item: "a", at: 2 })).toBeNull();
     expect(keptChat(chats, null)?.title).toBe("c");
     expect(keptChat([], null)).toBeNull();
   });
