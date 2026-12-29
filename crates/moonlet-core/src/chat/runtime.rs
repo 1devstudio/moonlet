@@ -574,6 +574,14 @@ impl ChatManager {
         }))
     }
 
+    /// The chat's last item, and when its turn started, without copying its
+    /// items; none before it has an item.
+    pub fn place(&self, id: TerminalId) -> Option<(String, Option<u64>)> {
+        let chat = self.get(id).ok()?;
+        let inner = chat.inner.lock().unwrap();
+        Some((inner.state.items.last()?.id.clone(), inner.state.turn_started_at))
+    }
+
     /// What the chat waits for from the user, without copying its items.
     pub fn pending(&self, id: TerminalId) -> Result<Vec<moonlet_proto::types::PermissionAsk>> {
         Ok(self.get(id)?.inner.lock().unwrap().state.pending.clone())
@@ -1360,7 +1368,9 @@ impl ChatManager {
             self.save(&chat, &mut inner);
         }
         self.chats.lock().unwrap().remove(&id);
-        let moved = crate::paths::ensure_private_dir(&to).and_then(|_| Ok(std::fs::rename(self.file(id), to.join(format!("{id}.json")))?));
+        // A folder kept over several daemons may have a chat of this id.
+        let free = |to: &Path| (1..).map(|n| to.join(if n == 1 { format!("{id}.json") } else { format!("{id}-{n}.json") })).find(|p| !p.exists()).expect("a free name");
+        let moved = crate::paths::ensure_private_dir(&to).and_then(|_| Ok(std::fs::rename(self.file(id), free(&to))?));
         if let Err(e) = moved {
             tracing::warn!(chat = id, "keeping an archived chat failed: {e:#}");
         }
@@ -1386,6 +1396,14 @@ impl ChatManager {
             .into_iter()
             .map(|(_, s)| ArchivedChat { id: s.info.id, title: s.info.title, agent: s.cfg.agent, items: s.state.items, left_out: 0 })
             .collect()
+    }
+
+    /// The names under which chats are kept that start with `prefix`.
+    pub fn archived_names(&self, prefix: &str) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.dir.join("archived")) else { return Vec::new() };
+        let mut names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.starts_with(prefix)).collect();
+        names.sort();
+        names
     }
 
     /// Brings back session `session`'s kept chats as it is restored (X86),

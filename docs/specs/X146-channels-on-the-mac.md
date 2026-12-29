@@ -40,6 +40,8 @@ The Mac app shows the channels of X145: a Channels section in the sidebar, a cha
 - [ ] The Agents strip above the composer shows which of the channel's teammates work, need the user, are paused or at the limit. A teammate answering a message in the channel works, as one with a session of the channel at work does, though its own chat rests; the Agents tab and the `@` menu say the same. (`lib/channelPanel.test.ts`, `lib/channelMention.test.ts`)
 - [ ] The feed, its filters and the composer fill the pane's width, with a session chat's sides (X94): 28 px for the feed, 16 px for the composer. (by screenshot)
 
+A teammate's live reply and the work under its posts, its session in the panel and the choice for a message to one at work are X150's.
+
 **The right panel**
 
 - [ ] Above it **Open on board** (when a task is linked) and **Close channel**. Tabs **Channel**, **Sessions** (with a count), **Agents**, **Changes**. (`channels.e2e.ts`)

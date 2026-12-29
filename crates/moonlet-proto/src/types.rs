@@ -1719,7 +1719,45 @@ pub struct Post {
     /// The files attached to it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ChannelFile>,
+    /// The user asked it aside, or it answers such a message: the
+    /// teammate's work went on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aside: bool,
+    /// Where in its channel chat a teammate wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<PostWork>,
     pub at: u64,
+}
+
+/// The place in a teammate's channel chat a post was written at (X145).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostWork {
+    pub chat: TerminalId,
+    /// The chat's last item then.
+    pub item: String,
+    /// When the turn it was written in started, ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+}
+
+/// How the user's post reaches a teammate at work (X145).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostDelivery {
+    /// It waits until the teammate's running step ends.
+    #[default]
+    Queue,
+    /// What runs is stopped for it.
+    Now,
+    /// It is answered from the conversation, and the work goes on.
+    Aside,
+}
+
+/// A teammate's chat in a channel (X145), at work or at rest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelAgentChat {
+    pub teammate: String,
+    pub chat: TerminalId,
 }
 
 /// The word a channel's row shows (X145).
@@ -1774,6 +1812,13 @@ pub struct ChannelRow {
     /// rest is left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<ChannelChatState>,
+    /// Every teammate's chat in it, for the apps to show, at rest or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_chats: Vec<ChannelAgentChat>,
+    /// The teammates, by id, whose ended chats in it are kept: see
+    /// `channel.history`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_chats: Vec<String>,
 }
 
 /// What a teammate's channel chat does now (X145): `working` or `blocked`.

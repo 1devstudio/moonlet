@@ -84,7 +84,7 @@ export function PostFiles({ host, p }: { host: string; p: Post }) {
 }
 
 /** A Blocker for what a channel's session, or a teammate's chat in the channel, asks, answered in the chat that asks. */
-export function ChannelAsk({ host, p, team }: { host: string; p: ChannelPermission; team: readonly Teammate[] }) {
+export function ChannelAsk({ host, p, team, onOpen }: { host: string; p: ChannelPermission; team: readonly Teammate[]; /** Opens the session of a teammate's chat in the channel, where that shows. */ onOpen?: (teammate: string) => void }) {
   const who: Poster = p.teammate ? posterOf(team, p.teammate) : { name: "Your session" };
   const question = p.ask.tool === "AskUserQuestion";
   const plan = planOf(p.ask)?.plan;
@@ -95,8 +95,8 @@ export function ChannelAsk({ host, p, team }: { host: string; p: ChannelPermissi
       at={p.ask.asked_at ?? undefined}
       label={`Blocker from ${who.name}`}
       end={
-        p.session && (
-          <Button size="sm" variant="ghost" onClick={() => selectSession(host, p.session)}>
+        (p.session || (onOpen && p.teammate)) && (
+          <Button size="sm" variant="ghost" onClick={() => (p.session ? selectSession(host, p.session) : onOpen?.(p.teammate!))}>
             Open session
           </Button>
         )

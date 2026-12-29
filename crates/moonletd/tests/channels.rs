@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::Daemon;
+use common::agent::{Agent, CALLER, stand_in};
 use moonlet_proto::methods;
 use moonlet_proto::types::{Channel, ChannelPinned, ChannelRow, Post, Project, Teammate, Workspace};
 use moonlet_proto::{Frame, Message};
@@ -351,4 +352,39 @@ async fn closing_writes_each_projects_wiki_and_archives_the_channel() {
     assert_eq!(back.state, moonlet_proto::types::ChannelState::Active);
     assert_eq!(last().await, (moonlet, "You reopened #board-search.".to_string()));
     let _: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "One more thing"})).await;
+}
+
+/// X150: the app opens a teammate's chat in a channel by its id, a post
+/// leads to where it was written, and the transcript outlives the channel.
+#[tokio::test]
+async fn a_teammates_chat_in_a_channel_is_opened_and_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let env = stand_in(home.path(), CALLER);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let d = Daemon::start(home, &env).await;
+    let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
+    let bob: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Bob", "role": "Senior engineer"})).await;
+    let c: Channel = d.call(methods::CHANNEL_CREATE, json!({"workspace": ws[0].id, "name": "Board search", "projects": [], "teammates": [bob.id]})).await;
+
+    let _: Post = d.call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob build it", "delivery": "now"})).await;
+    let err = d.try_call(methods::CHANNEL_POST, json!({"id": c.id, "text": "@Bob build it", "delivery": "later"})).await.unwrap_err();
+    assert!(err.contains("later"), "{err}");
+    let row = d.call::<Vec<ChannelRow>>(methods::CHANNEL_LIST, json!({})).await.remove(0);
+    assert_eq!(row.agent_chats.len(), 1);
+    let chat = row.agent_chats[0].chat;
+    let agent = Agent::of(d.home.path(), chat.into()).await;
+    // The stand-in answers "hello" before it posts.
+    common::within(Duration::from_secs(10), "Bob answered", || async {
+        d.call::<Value>(methods::CHAT_STATE, json!({"id": chat})).await["items"].as_array().unwrap().iter().any(|i| i["text"] == "hello")
+    })
+    .await;
+    let said = agent.calls(methods::CHANNEL_TEAMMATE_POST, json!({"terminal": chat, "token": agent.token, "channel": "board-search", "text": "It is built."})).await.unwrap();
+    assert_eq!(said["work"]["chat"], json!(chat));
+
+    let of_bob = json!({"id": c.id, "teammate": bob.id});
+    assert_eq!(d.call::<Value>(methods::CHANNEL_HISTORY, of_bob.clone()).await["chats"], json!([]));
+    let _: Value = d.call(methods::CHANNEL_CLOSE, json!({"id": c.id, "summary": "Done."})).await;
+    let kept: Value = d.call(methods::CHANNEL_HISTORY, of_bob).await;
+    assert_eq!(kept["chats"][0]["id"], json!(chat));
+    assert!(kept["chats"][0]["items"].as_array().unwrap().iter().any(|i| i["id"] == said["work"]["item"] && i["text"] == "hello"));
 }
