@@ -80,3 +80,12 @@ export function filterBoard(board: Board, f: BoardFilters): Board {
   const keep = (c: Board["todo"][number]) => keepCard(c, f);
   return { todo: board.todo.filter(keep), in_progress: board.in_progress.filter(keep), in_review: board.in_review.filter(keep), done: board.done.filter(keep) };
 }
+
+/** The task detail's narrowest width in px: a long key wraps in its header, and nothing is cut off. */
+export const TASK_DETAIL_MIN = 300;
+/** The most of Tasks mode's width the task detail takes, so the board stays beside it. */
+export const TASK_DETAIL_SHARE = 0.6;
+
+/** The task detail's width (X45), dragged by the gap at its left, in a Tasks
+ *  mode `room` px wide. */
+export const clampTaskDetailWidth = (w: number, room: number) => Math.max(TASK_DETAIL_MIN, Math.min(720, room * TASK_DETAIL_SHARE, w));

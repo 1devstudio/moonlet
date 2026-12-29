@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Task } from "./tasks";
 import { type Board, type BoardSession, tasksBoard } from "./tasksBoard";
-import { filterBoard, modeSwitch, sessionTaskLines, syncedLabel } from "./tasksView";
+import { clampTaskDetailWidth, filterBoard, modeSwitch, sessionTaskLines, syncedLabel } from "./tasksView";
 
 const task = (key: string, column: Task["column"]): Task => ({
   connection: "github:github.com",
@@ -100,5 +100,32 @@ describe("filterBoard (X45 header filters)", () => {
   it("Assignee: me keeps someone else's task you have a session on", () => {
     const yours = { todo: [card(t("ENG-6", "todo", false), 1)], in_progress: [], in_review: [], done: [] } as Board;
     expect(keys(filterBoard(yours, { mine: true, hideEmptyDone: false }))).toEqual(["ENG-6"]);
+  });
+});
+
+describe("the task detail's width (X45)", () => {
+  it("is dragged between 300px and 720px", () => {
+    expect(clampTaskDetailWidth(200, 2000)).toBe(300);
+    expect(clampTaskDetailWidth(360, 2000)).toBe(360);
+    expect(clampTaskDetailWidth(512, 2000)).toBe(512);
+    expect(clampTaskDetailWidth(900, 2000)).toBe(720);
+  });
+
+  it("takes at most 60% of Tasks mode, so the board stays beside it, but never under 300px", () => {
+    expect(clampTaskDetailWidth(700, 1000)).toBe(600);
+    expect(clampTaskDetailWidth(360, 450)).toBe(300);
+  });
+
+  it("is 360px at first, and is remembered across restarts", async () => {
+    /** A fresh app reading what the last one saved: the store lives on `globalThis`. */
+    const restart = async () => {
+      delete (globalThis as { __moonletStore?: unknown }).__moonletStore;
+      vi.resetModules();
+      return (await import("./store")).useStore;
+    };
+    const first = await restart();
+    expect(first.getState().taskDetailWidth).toBe(360);
+    first.setState({ taskDetailWidth: 480 });
+    expect((await restart()).getState().taskDetailWidth).toBe(480);
   });
 });

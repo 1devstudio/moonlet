@@ -66,6 +66,7 @@ A task is out of sync when the work and the tracker disagree. Each case has an O
 
 ### Detail panel
 
+- [x] The detail is 360 px wide at first. Dragging the 6 px gap at its left (X94) resizes it from 300 px to 720 px, and to at most 60% of Tasks mode, so the board stays beside it. The app keeps the width with its other column widths, across tasks and restarts. (`tasksView.test.ts` the task detail's width, `tasks-mode.e2e.ts` "resizes the task detail by dragging the gap at its left")
 - [x] Header: key, copy key, `Open in <tracker>` naming the task's own tracker, close. (`tasks.test.ts` trackerName, `tasks-mode.e2e.ts`)
 - [x] Title, then State (a menu: Todo, In Progress, In Review and Done for a tracker issue, Open and Closed for a GitHub issue; picking one moves it), Assignee, Priority (with the cycle when there is one), Labels, and the whole description, its Markdown rendered as the session's Task tab renders it (X46). A move that fails shows on the task with Retry and as an error toast. (`taskDetails.test.ts` stateOptions, `tasksStore.test.ts` moveTask and a failed action shows on its task with Retry, `tasks-mode.e2e.ts` "shows the whole description in the detail, its Markdown rendered", the cycle in `task-trackers.e2e.ts` shows the team's issues in Tasks mode)
 - [x] An out-of-sync block shows the chip's text with the fix and **Not now**. (`tasksStore.test.ts` chip's fix, `keepInStep.test.ts` withoutPutOff)

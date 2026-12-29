@@ -1,7 +1,7 @@
 // Tasks mode (X45, X50): the sidebar's boards and the shown board of the workspace's tasks.
 
 import { Bot, ChevronDown, ChevronRight, ChevronUp, Copy, ExternalLink, GitBranch, MoreHorizontal, PenTool, Plus, RotateCw, Settings, SquareTerminal, Trash2, X } from "lucide-react";
-import { type DragEvent, useEffect, useMemo, useState } from "react";
+import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { errorToast, selectSession, shownWorkspace, toast, useStore, designHostOf } from "../../lib/store";
 import { rpc } from "../../lib/daemon";
@@ -11,6 +11,7 @@ import { createLockOn, createsIn, createTarget, firstCreateColumn } from "../../
 import { type Column, type Task, taskId, trackerName, trackerOf } from "../../lib/tasks";
 import { enterOpensFirst, sessionCard, stateOptions } from "../../lib/taskDetails";
 import { TaskGlyph } from "../SessionRowView";
+import { Splitter } from "../Splitter";
 import { type BoardWorktree, type Card, type CardRow, isDimmed, outOfSync } from "../../lib/tasksBoard";
 import {
   activityOf,
@@ -46,7 +47,7 @@ import {
 import { boardListGroups, cleanUps, listRow } from "../../lib/tasksList";
 import { removeWorktreeAsk } from "../../lib/keepInStep";
 import { effectiveKeys, keyLabel } from "../../lib/runActions";
-import { keepCard, modeSwitch } from "../../lib/tasksView";
+import { clampTaskDetailWidth, keepCard, modeSwitch, TASK_DETAIL_MIN, TASK_DETAIL_SHARE } from "../../lib/tasksView";
 import { applyFilters, arrange, filtersAtPick, countLine, filterFields, panelKey, type TaskFilter } from "../../lib/taskFilters";
 import { FilterBar, HeaderTools, type Panel } from "./BoardFilters";
 import { modeOf, setMode } from "../../lib/mode";
@@ -321,6 +322,13 @@ function TaskCard({ host, workspaceId, card, fields, estimate, sessions, selecte
 function TaskDetail({ host, workspaceId, card }: { host: string; workspaceId: string; card: Card }) {
   const failure = useTasks(() => failureOf(card.task));
   const now = useNow(true);
+  const width = useStore((s) => s.taskDetailWidth);
+  const aside = useRef<HTMLElement>(null);
+  // From the width shown: a narrow window shows less than the kept one.
+  const resize = (delta: number) => {
+    const room = aside.current?.parentElement?.clientWidth ?? Infinity;
+    useStore.setState((st) => ({ taskDetailWidth: clampTaskDetailWidth(clampTaskDetailWidth(st.taskDetailWidth, room) - delta, room) }));
+  };
   // ↵ opens the first session (X45).
   const first = card.rows[0]?.session.id;
   const firstHost = card.rows[0]?.session.host ?? host;
@@ -338,7 +346,9 @@ function TaskDetail({ host, workspaceId, card }: { host: string; workspaceId: st
     return () => window.removeEventListener("keydown", onKey);
   }, [host, first, firstHost]);
   return (
-    <aside aria-label="Task detail" className="ml-[6px] mt-ui-44 flex w-[360px] shrink-0 flex-col overflow-hidden rounded-[10px] bg-bg">
+    <>
+    <Splitter dir="row" gap onDrag={resize} />
+    <aside ref={aside} aria-label="Task detail" style={{ width, minWidth: TASK_DETAIL_MIN, maxWidth: `${TASK_DETAIL_SHARE * 100}%` }} className="mt-ui-44 flex shrink-0 flex-col overflow-hidden rounded-[10px] bg-bg">
       <ScrollArea className="flex flex-col">
       <div className="flex items-center gap-2 border-b border-border px-4 py-2.5">
         <span className="font-mono ui-text-12 text-muted">{card.task.key}</span>
@@ -454,6 +464,7 @@ function TaskDetail({ host, workspaceId, card }: { host: string; workspaceId: st
       </div>
     </ScrollArea>
     </aside>
+    </>
   );
 }
 

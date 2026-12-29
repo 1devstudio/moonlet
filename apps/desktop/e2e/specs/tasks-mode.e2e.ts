@@ -686,6 +686,32 @@ describe("Tasks mode", () => {
     await expect($(sel.text("Copied acme/storefront#19"))).toBeDisplayed({ wait: 5_000 });
   });
 
+  it("resizes the task detail by dragging the gap at its left (X45)", async () => {
+    const detail = $('//aside[@aria-label="Task detail"]');
+    if (!(await detail.isExisting())) await card("acme/storefront#19", "Open").$('//button[normalize-space()="Saved carts"]').click();
+    await expect(detail).toBeDisplayed();
+    const width = () => browser.execute(() => Math.round(document.querySelector('aside[aria-label="Task detail"]')!.getBoundingClientRect().width));
+    // The embedded driver's pointer actions send no pointer events: they are sent here.
+    const drag = (by: number) =>
+      browser.execute((dx: number) => {
+        const el = document.querySelector('aside[aria-label="Task detail"]')!.previousElementSibling!;
+        // WebKit captures no pointer that is not really down, so the capture is stood in for.
+        let held = false;
+        Object.assign(el, { setPointerCapture: () => (held = true), hasPointerCapture: () => held, releasePointerCapture: () => (held = false) });
+        const r = el.getBoundingClientRect();
+        const at = (x: number) => ({ bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: "mouse", isPrimary: true, clientX: r.left + r.width / 2 + x, clientY: r.top + r.height / 2 });
+        el.dispatchEvent(new PointerEvent("pointerdown", at(0)));
+        el.dispatchEvent(new PointerEvent("pointermove", at(dx / 2)));
+        el.dispatchEvent(new PointerEvent("pointermove", at(dx)));
+        el.dispatchEvent(new PointerEvent("pointerup", at(dx)));
+      }, by);
+    expect(await width()).toBe(360);
+    await drag(-40);
+    await browser.waitUntil(async () => (await width()) === 400, { timeoutMsg: "the detail did not get 40px wider" });
+    await drag(40);
+    await browser.waitUntil(async () => (await width()) === 360, { timeoutMsg: "the detail did not get back to 360px" });
+  });
+
   it("says the board shown could not be read, with gh's error, and the footer that the sync failed (X50)", async () => {
     const banner = '//div[@role="alert"][starts-with(normalize-space(), "moonlet could not read acme/storefront: ")]';
     writeFileSync(ghFails, "");
