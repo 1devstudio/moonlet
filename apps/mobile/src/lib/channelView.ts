@@ -85,14 +85,14 @@ export function postHead(p: Post, nameOf: (id: string) => string): { type: strin
 }
 
 /** The row under the nav bar that opens the pinned sheet. */
-export function summaryRow(p: Pick<ChannelPinned, "goal" | "decisions" | "open" | "tasks">): string {
+export function summaryRow(p: Pick<ChannelPinned, "goal" | "decisions" | "open" | "tasks">, archived: boolean): string {
   const n = p.decisions.length;
   const tasks = p.tasks ?? [];
-  const waiting = p.open.filter(asksTheUser).length;
+  const asked = archived ? 0 : p.open.filter(asksTheUser).length;
   return [
     "Goal",
     n === 0 ? "no decisions" : `${n} ${n === 1 ? "decision" : "decisions"}`,
-    waiting > 0 && `${waiting} for you`,
+    asked > 0 && `${asked} for you`,
     tasks.length ? `${tasks.filter((t) => t.state === "completed").length}/${tasks.length} tasks` : "no tasks yet",
   ]
     .filter(Boolean)

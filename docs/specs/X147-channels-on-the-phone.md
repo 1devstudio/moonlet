@@ -33,7 +33,7 @@ The phone shows the channels of X145 with the same abilities as the Mac (X146), 
 **The channel screen**
 
 - [ ] The nav bar: Back, `#slug`, its projects, the task chip ("Task SAN-3 · In progress", when linked), the stacked marks (opening the teammates sheet), and a menu with Sessions, Rename, Close channel. (`lib/channelView.test.ts` › header)
-- [ ] The summary row "Goal · <n> decisions · <n> for you · <done>/<all> tasks" opens the pinned sheet; "for you" counts the open Asks and Blockers put to the user and is left out at none. With nothing yet: "Goal · no decisions · no tasks yet". (`summary row text`)
+- [ ] The summary row "Goal · <n> decisions · <n> for you · <done>/<all> tasks" opens the pinned sheet; "for you" counts the open Asks and Blockers put to the user and is left out at none and once the channel is closed. With nothing yet: "Goal · no decisions · no tasks yet". (`summary row text`)
 - [ ] Filter chips All, Decisions, Asks, Blockers: 32 px, with a 44 pt hit area.
 - [ ] The feed, as on the Mac: typed posts with label, icon and text (never colour alone), VoiceOver "<Type> by <name>: <text>"; side talk folded into "<n> messages between <A> and <B>", opening read only; attachments open on tap in a sheet with **Share…** (images and text show there; an image up to 2 MB shows in the feed); system posts (sessions running with **Show sessions**, runaway pause with **Stop** / **Let them continue**, daily limit with **Raise today's limit**, created, closed, left). (`side talk folds`, `voiceover labels`) It opens at its end, stays where the user reads as posts come, and **Show earlier posts** reads the 100 before. (`lib/channelData.test.ts`)
 - [ ] Actions in the feed: an Ask's options and **Answer**; a Blocker's options; a session permission's **Approve** / **Reject** and a proposed Decision's **Approve** / **Reject**, behind Face ID when "Require Face ID to allow" is on. Each target is 44 pt. (`lib/cards.test.ts` › face id for channel approvals)
@@ -44,7 +44,7 @@ The phone shows the channels of X145 with the same abilities as the Mac (X146), 
 
 **Sheets and screens**
 
-- [ ] Pinned sheet: Goal (edit), the task chip with **Open on board**, spend today; Decisions; Waiting for you (the open Asks and Blockers put to the user) with **Answer**; Tasks with key, owner, board state, opening the task screen.
+- [ ] Pinned sheet: Goal (edit), the task chip with **Open on board**, spend today; Decisions; Questions for you (the open Asks and Blockers put to the user, none once the channel is closed) with **Answer**; Tasks with key, owner, board state, opening the task screen.
 - [ ] Teammates sheet: the workspace's teammates, the channel's checked; uncheck removes, check adds; one that may work in none of the projects says "Can't work in <projects>" and can be added all the same; **Hire a teammate…** opens Hire. (`lib/channelView.test.ts` › who can be invited)
 - [ ] Sessions sheet: by project, each with teammate, agent and model, task key and an open arrow; opening one pushes the session, Back returns to the channel.
 - [ ] Task screen: key, "#<slug> · <project> board", title, board state and work state, owner, depends on and blocks, "Blocked: awaiting your approval" with the command and **Approve** / **Reject**, description, **Open on board**.

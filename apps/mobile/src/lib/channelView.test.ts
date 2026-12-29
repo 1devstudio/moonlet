@@ -61,9 +61,11 @@ describe("the summary row (X147)", () => {
   const task = (state: "completed" | "ready") => ({ id: state, key: "SAN-1", title: "", state });
 
   it("summary row text", () => {
-    expect(summaryRow({ goal: "g", decisions: [p({}), p({}), p({})], open: [asked({}), asked({ kind: "blocker" }), asked({ to: ["noa"] }), asked({ author: { kind: "user" } })], tasks: [task("completed"), task("completed"), task("ready")] })).toBe("Goal · 3 decisions · 2 for you · 2/3 tasks");
-    expect(summaryRow({ goal: "", decisions: [], open: [] })).toBe("Goal · no decisions · no tasks yet");
-    expect(summaryRow({ goal: "", decisions: [p({})], open: [], tasks: [] })).toBe("Goal · 1 decision · no tasks yet");
+    expect(summaryRow({ goal: "g", decisions: [p({}), p({}), p({})], open: [asked({}), asked({ kind: "blocker" }), asked({ to: ["noa"] }), asked({ author: { kind: "user" } })], tasks: [task("completed"), task("completed"), task("ready")] }, false)).toBe("Goal · 3 decisions · 2 for you · 2/3 tasks");
+    expect(summaryRow({ goal: "", decisions: [], open: [] }, false)).toBe("Goal · no decisions · no tasks yet");
+    expect(summaryRow({ goal: "", decisions: [p({})], open: [], tasks: [] }, false)).toBe("Goal · 1 decision · no tasks yet");
+    // A closed channel waits for nobody.
+    expect(summaryRow({ goal: "", decisions: [p({})], open: [asked({})], tasks: [] }, true)).toBe("Goal · 1 decision · no tasks yet");
   });
 });
 

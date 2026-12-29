@@ -144,7 +144,7 @@ export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, se
   const states = useStore(useShallow((s) => Object.fromEntries(all.map((x) => [x.id, sessionState(s, host, x.id)]))));
   const sessions = channelSessions(all, id, projects, nameOf, (sid) => states[sid] ?? null);
   const count = sessions.groups.reduce((n, g) => n + g.rows.length, 0);
-  const g = pinnedGroups(pinned, nameOf, when);
+  const g = pinnedGroups(pinned, nameOf, when, archived);
   const gits = useStore(useShallow((s) => Object.fromEntries(all.filter((x) => x.channel === id).map((x) => [x.id, s.git[sesKey(host, x.id)]]))));
   const team = useTeam((s) => teamOf(s, host));
   const changes = channelChanges(all, id, projects, (sid) => gits[sid]);
@@ -424,8 +424,8 @@ export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, se
                 </div>
               ))}
             </Pin>
-            <Pin title="Waiting for you" count={g.open.length} needs>
-              {g.open.length === 0 && <None>No questions for you.</None>}
+            <Pin title="Questions for you" count={g.open.length} needs>
+              {g.open.length === 0 && <None>None now.</None>}
               <div className="flex flex-col gap-1">
                 {g.open.map((q) => {
                   const post = pinned.open.find((p) => p.id === q.id);

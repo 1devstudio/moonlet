@@ -55,10 +55,10 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
         {text}
       </p>
     );
-  const g = pinnedGroups(pinned, nameOf, (at) => new Date(at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }));
+  const archived = c.state === "archived";
+  const g = pinnedGroups(pinned, nameOf, (at) => new Date(at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }), archived);
   const list = channelTaskList(pinned.tasks ?? [], tasks, nameOf);
   const chip = pinned.task ? taskChip(pinned.task, tasks) : null;
-  const archived = c.state === "archived";
   return (
     <Sheet label="Pinned" onClose={onClose}>
       <div className="flex flex-none items-center px-4 pb-2">
@@ -121,9 +121,9 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
             </div>
           ))}
         </Group>
-        <Group title="Waiting for you" note={g.open.length ? String(g.open.length) : undefined}>
+        <Group title="Questions for you" note={g.open.length ? String(g.open.length) : undefined}>
           {alert(failed)}
-          {g.open.length === 0 && <span className="text-[14px] text-muted">No questions for you.</span>}
+          {g.open.length === 0 && <span className="text-[14px] text-muted">None now.</span>}
           {g.open.map((q) => {
             const asked = pinned.open.find((p) => p.id === q.id);
             if (answering === q.id && asked) return <div key={q.id}>{post(asked)}</div>;
@@ -133,7 +133,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
                   <span className="text-[15px] leading-[1.45]">{q.text}</span>
                   <span className="text-[13px] text-muted">{q.line}</span>
                 </div>
-                {!archived && <Btn onClick={() => setAnswering(q.id)}>Answer</Btn>}
+                <Btn onClick={() => setAnswering(q.id)}>Answer</Btn>
               </div>
             );
           })}
