@@ -23,12 +23,16 @@ export interface SentPost {
   seq: number;
   /** "the user", or "your teammate Bob (Engineer)". */
   who: string;
+  /** "answered your Ask", for a word on a post of the reader's. */
+  did?: string;
   text: string;
+  /** Its options and its files, a line each. */
+  extra?: string[];
 }
 
-// The daemon's `post_message` (channels.rs). What a post says is quoted, so
+// The daemon's `post_message`, `answer_message` and `decided_message` (channels.rs). What a post says is quoted, so
 // no line of it starts like this.
-const HEAD = /^#[^\s·]+ · post (\d+) · (the user|your teammate .+? \([^\n]*?\)|moonlet)(?=[,.:])[^\n]*:$/;
+const HEAD = /^#[^\s·]+ · post (\d+) · (the user|your teammate .+? \([^\n]*?\)|a former teammate \([^)\n]*\)|moonlet)(?: ((?:answered|approved|rejected) your \w+))?(?=[,.:])[^\n]*:$/;
 
 /** The channel's posts in message `text` of a teammate's chat, oldest first. */
 export function sentPosts(text: string): SentPost[] {
@@ -39,8 +43,10 @@ export function sentPosts(text: string): SentPost[] {
     if (!head) continue;
     const said: string[] = [];
     for (i += lines[i + 1] === "" ? 2 : 1; i < lines.length && lines[i].startsWith(">"); i++) said.push(lines[i].replace(/^> ?/, ""));
+    const extra: string[] = [];
+    for (; lines[i] === "" && /^(Options|Files): /.test(lines[i + 1] ?? ""); i += 2) extra.push(lines[i + 1]);
     i--;
-    posts.push({ seq: Number(head[1]), who: head[2], text: said.join("\n") });
+    posts.push({ seq: Number(head[1]), who: head[2], ...(head[3] && { did: head[3] }), text: said.join("\n"), ...(extra.length > 0 && { extra }) });
   }
   return posts;
 }
@@ -55,7 +61,7 @@ export function chatMessage(text: string): { briefing: string | null; posts: Sen
 }
 
 /** Who a sent post is from, as the user reads it. */
-export const sentBy = (who: string): string => (who === "the user" ? "You" : who.replace(/^your teammate (.+) \(.*\)$/, "$1"));
+export const sentBy = (who: string): string => (who === "the user" ? "You" : who.startsWith("a former teammate") ? "A former teammate" : who.replace(/^your teammate (.+) \(.*\)$/, "$1"));
 
 /** A queued message as its posts say it. */
 export const queuedText = (text: string): string => chatMessage(text)?.posts.map((p) => p.text).join("\n\n") || text;
@@ -81,13 +87,26 @@ export function workItems(items: readonly ChatItem[], at: string | null): ChatIt
   return items.slice(items.slice(0, end + 1).findLastIndex((i) => i.kind === "user") + 1, end + 1);
 }
 
-/** The kept chat `work` is in, else the newest. Two may have one id, as ids can start again. */
-export const keptChat = (chats: readonly ArchivedChat[], work: PostWork | null): ArchivedChat | null =>
-  (work && (chats.find((c) => c.id === work.chat && c.items.some((i) => i.id === work.item)) ?? chats.find((c) => c.id === work.chat))) || chats[chats.length - 1] || null;
+/** The work behind a post, and when that was posted. */
+export type WorkAt = Pick<PostWork, "chat" | "item"> & { at: number };
+
+/** Whether `items` are of the chat `work` was done in. A chat's id and its items' start again with each daemon, so a later chat can have both: its item came after the post. */
+export const holds = (items: readonly ChatItem[], work: WorkAt): boolean => items.some((i) => i.id === work.item && i.ts <= work.at);
+
+/** The kept chat, of `chats` oldest first, that `work` is in, else the newest. */
+export const keptChat = (chats: readonly ArchivedChat[], work: WorkAt | null): ArchivedChat | null =>
+  (work && (chats.findLast((c) => c.id === work.chat && holds(c.items, work)) ?? chats.find((c) => c.id === work.chat))) || chats[chats.length - 1] || null;
+
+/** Where to show `work`, whose chat has the live one's id: there, or in the kept chat that had the id before. `kept` is null until those were asked for. */
+export function workPlace(live: readonly ChatItem[] | undefined, kept: readonly ArchivedChat[] | null, work: WorkAt | null): "live" | ArchivedChat {
+  if (!work || !live || holds(live, work)) return "live";
+  return kept?.findLast((c) => c.id === work.chat && holds(c.items, work)) ?? "live";
+}
 
 /** The choices for a message that wakes `woken`, when some of them are at work in the channel: null when none is. A file cannot be asked aside: an aside opens nothing. */
-export function deliveryChoice(woken: readonly string[], c: Pick<ChannelRow, "chats">, files: boolean, nameOf: (id: string) => string): { line: string; options: { id: PostDelivery; label: string; hint: string }[] } | null {
-  const busy = woken.flatMap((id) => c.chats?.find((k) => k.teammate === id) ?? []);
+export function deliveryChoice(woken: readonly string[], c: Pick<ChannelRow, "chats" | "agent_chats">, files: boolean, nameOf: (id: string) => string): { line: string; options: { id: PostDelivery; label: string; hint: string }[] } | null {
+  // A daemon from before X150 names no chat, and would only queue the message.
+  const busy = woken.flatMap((id) => (mateChat(c, id).live === null ? [] : (c.chats?.find((k) => k.teammate === id) ?? [])));
   if (busy.length === 0) return null;
   const names = busy.map((k) => nameOf(k.teammate));
   const who = names.length < 2 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;

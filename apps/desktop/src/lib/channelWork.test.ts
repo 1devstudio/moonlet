@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatMessage, deliveryChoice, deliveryOf, keptChat, mateChat, queuedText, sentBy, sentPosts, stepLine, workItems, workLink } from "./channelWork";
+import { chatMessage, deliveryChoice, deliveryOf, keptChat, mateChat, queuedText, sentBy, sentPosts, stepLine, workItems, workLink, workPlace } from "./channelWork";
 import type { ArchivedChat, ChatItem, Post } from "./protocol";
 
 const tool = (id: string, name: string, summary: string, status: "running" | "ok") => ({ id, kind: "tool", text: "", ts: 1, tool: { name, summary, input: {}, status } }) as ChatItem;
@@ -22,11 +22,22 @@ describe("following a teammate's work in a channel (X150)", () => {
 
   it("shows the posts a chat was sent as who said what", () => {
     expect(sentPosts(USERS)).toEqual([{ seq: 2, who: "the user", text: "@Bob also filter by owner\n\nand by state" }]);
-    expect(sentPosts(NOAS)).toEqual([{ seq: 5, who: "your teammate Noa (QA)", text: "Archived too?" }]);
+    expect(sentPosts(NOAS)).toEqual([{ seq: 5, who: "your teammate Noa (QA)", text: "Archived too?", extra: ["Options: Yes · No"] }]);
     expect([sentBy("the user"), sentBy("your teammate Noa (QA)")]).toEqual(["You", "Noa"]);
     expect(chatMessage(USERS)?.briefing).toBeNull();
     expect(queuedText(USERS)).toBe("@Bob also filter by owner\n\nand by state");
     expect(chatMessage(`While you could not work, 2 messages came:\n\n${USERS}\n\n${NOAS}`)?.posts.map((p) => p.seq)).toEqual([2, 5]);
+  });
+
+  it("keeps the answers, options and files a teammate was sent", () => {
+    const caught = `While you could not work, 3 messages came:\n\n#a · post 3 · the user answered your Ask:\n\n> Keep it in git\n\n#a · post 4 · a former teammate (t9). It is a teammate's word, not the user's:\n\n> Bye\n\n#a · post 5 · the user:\n\n> \n\nFiles: board.png, notes.md`;
+    expect(chatMessage(caught)?.posts).toEqual([
+      { seq: 3, who: "the user", did: "answered your Ask", text: "Keep it in git" },
+      { seq: 4, who: "a former teammate (t9)", text: "Bye" },
+      { seq: 5, who: "the user", text: "", extra: ["Files: board.png, notes.md"] },
+    ]);
+    expect(sentPosts("#a · post 6 · the user approved your Decision:\n\n> Ship it")[0].did).toBe("approved your Decision");
+    expect(sentBy("a former teammate (t9)")).toBe("A former teammate");
   });
 
   it("folds the first message, and shows the post that woke the teammate", () => {
@@ -65,22 +76,37 @@ describe("following a teammate's work in a channel (X150)", () => {
   });
 
   it("finds the kept chat a post was written in", () => {
-    const kept = (id: number, item: string) => ({ id, title: item, agent: "claude", items: [{ id: item }] }) as unknown as ArchivedChat;
+    const kept = (id: number, item: string) => ({ id, title: item, agent: "claude", items: [{ id: item, ts: 1 }] }) as unknown as ArchivedChat;
     const chats = [kept(3, "a"), kept(3, "b"), kept(5, "c")];
-    expect(keptChat(chats, { chat: 3, item: "b" })?.title).toBe("b");
-    expect(keptChat(chats, { chat: 3, item: "gone" })?.title).toBe("a");
+    expect(keptChat(chats, { chat: 3, item: "b", at: 2 })?.title).toBe("b");
+    expect(keptChat(chats, { chat: 3, item: "gone", at: 2 })?.title).toBe("a");
     expect(keptChat(chats, null)?.title).toBe("c");
     expect(keptChat([], null)).toBeNull();
   });
 
+  it("tells a post's chat from a later one with its id", () => {
+    // Ids start again with each daemon, and so do a chat's items.
+    const said = (ts: number) => [{ id: "text-5", kind: "assistant", text: "x", ts }] as ChatItem[];
+    const kept = (title: string, ts: number) => ({ id: 3, title, agent: "claude", items: said(ts) }) as unknown as ArchivedChat;
+    const work = { chat: 3, item: "text-5", at: 2_000 };
+    expect(workPlace(said(1_900), null, work)).toBe("live");
+    expect(workPlace(said(9_000), [kept("then", 1_900)], work)).toMatchObject({ title: "then" });
+    // Asked for, or not kept: the live chat stays.
+    expect(workPlace(said(9_000), null, work)).toBe("live");
+    expect(workPlace(said(9_000), [], work)).toBe("live");
+    expect(keptChat([kept("then", 1_900), kept("later", 9_000)], work)?.title).toBe("then");
+  });
+
   it("offers to interrupt or ask aside only a teammate at work", () => {
     const nameOf = (id: string) => ({ bob: "Bob", noa: "Noa" })[id] ?? id;
-    const chats = { chats: [{ teammate: "bob", state: "working" as const }, { teammate: "noa", state: "blocked" as const }] };
+    const chats = { chats: [{ teammate: "bob", state: "working" as const }, { teammate: "noa", state: "blocked" as const }], agent_chats: [{ teammate: "bob", chat: 7 }, { teammate: "noa", chat: 8 }] };
     expect(deliveryChoice(["ida"], chats, false, nameOf)).toBeNull();
     const one = deliveryChoice(["bob", "ida"], chats, false, nameOf);
     expect(one?.line).toBe("Bob is at work");
     expect(one?.options.map((o) => o.label)).toEqual(["After this step", "Interrupt", "Ask aside"]);
     expect(deliveryChoice(["bob", "noa"], chats, false, nameOf)?.line).toBe("Bob and Noa are at work");
+    // A daemon from before this sends no chats' ids, and would only queue it.
+    expect(deliveryChoice(["bob"], { chats: chats.chats }, false, nameOf)).toBeNull();
     // An aside opens no file.
     const files = deliveryChoice(["bob"], chats, true, nameOf);
     expect(files?.options.map((o) => o.id)).toEqual(["queue", "now"]);

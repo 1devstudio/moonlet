@@ -5,7 +5,7 @@
 
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { $, browser, expect } from "@wdio/globals";
+import { $, expect } from "@wdio/globals";
 import { fill, projectId, rpc, sel, world } from "../fixtures";
 
 const w = world();

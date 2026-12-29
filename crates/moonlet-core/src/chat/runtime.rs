@@ -2485,6 +2485,8 @@ pub(crate) mod tests {
 echo "$*" >> claude-args
 echo "${CLAUDE_CONFIG_DIR:-default}" >> claude-env
 case "$*" in
+  *--fork-session*'fail slowly'*) sleep 1; echo 'overloaded' >&2; exit 1 ;;
+  *--fork-session*'answer slowly'*) sleep 1; echo '{"type":"result","subtype":"success","is_error":false,"result":"Port 4000.","duration_ms":1200,"total_cost_usd":0.0015}'; exit 0 ;;
   *--fork-session*) echo '{"type":"result","subtype":"success","is_error":false,"result":"Port 4000.","duration_ms":1200,"total_cost_usd":0.0015}'; exit 0 ;;
 esac
 while IFS= read -r line; do

@@ -15,6 +15,9 @@ export interface FeedAt {
   mine: boolean;
 }
 
+/** Where the feed is once the user scrolled it: what is in it may have grown since, as work opened in it does. */
+export const feedScrolled = (was: FeedAt, el: { scrollTop: number; scrollHeight: number; clientHeight: number }): FeedAt => ({ ...was, top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight });
+
 /** How near its end a feed counts as read to the end, in px. */
 const NEAR = 80;
 

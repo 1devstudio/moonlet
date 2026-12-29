@@ -462,6 +462,13 @@ const CHANNEL_PAGE_MAX: usize = 200;
 /// The most bytes of the summary closing a channel saves (X145).
 const CHANNEL_SUMMARY_MAX: usize = 64 * 1024;
 
+/// Ended chats, oldest first by their last item: a chat's id says nothing of
+/// when it ran, as ids start again with each daemon.
+fn as_they_ran(mut chats: Vec<moonlet_proto::types::ArchivedChat>) -> Vec<moonlet_proto::types::ArchivedChat> {
+    chats.sort_by_key(|k| k.items.last().map_or(0, |i| i.ts));
+    chats
+}
+
 /// How the names start under which ended channel chats are kept (X145), so
 /// none is a session's.
 const KEPT_CHANNEL_CHATS: &str = "channel_";
@@ -974,7 +981,7 @@ impl SessionManager {
     /// oldest first (X145).
     pub fn channel_history(&self, req: &methods::ChannelHistory) -> Result<Vec<moonlet_proto::types::ArchivedChat>> {
         let c = self.channel(&req.id)?;
-        Ok(self.chats.get().map(|chats| chats.archived(&kept_channel_chats(&c.id, &req.teammate))).unwrap_or_default())
+        Ok(self.chats.get().map(|chats| as_they_ran(chats.archived(&kept_channel_chats(&c.id, &req.teammate)))).unwrap_or_default())
     }
 
     /// The channel chats that work or wait for the user, by channel (X145).
@@ -1237,21 +1244,28 @@ impl SessionManager {
         let Some(chats) = self.chats.get() else { return };
         let ask = format!("{message}\n\nThis is asked aside, while your work goes on. Answer it here from what you know: your reply is posted in the channel as yours.");
         let answered = chats.aside(chat, &ask).await;
+        // Paid for, whether or not it can still be posted.
+        if let Ok(a) = &answered {
+            if let Err(e) = self.team.aside_spent(&t.id, channel, &crate::team::today(), a.cost_usd) {
+                tracing::warn!("what an aside cost was not kept: {e:#}");
+            }
+        }
         // Gone meanwhile: nothing is posted for it.
         let Ok(c) = self.channel(channel) else { return };
+        // As it is now: the user may have paused it while the aside ran.
+        let Some(t) = &self.team.get(&t.id) else { return };
         if !c.teammates.contains(&t.id) || matches!(c.state, moonlet_proto::types::ChannelState::Archived { .. }) {
             return;
         }
         let posted = answered.and_then(|a| {
-            if let Err(e) = self.team.aside_spent(&t.id, &c.id, &crate::team::today(), a.cost_usd) {
-                tracing::warn!("what an aside cost was not kept: {e:#}");
-            }
             let said = methods::ChannelPost { id: c.id.clone(), text: crate::channels::within_post(&a.text), kind: None, to: vec![], options: vec![], files: vec![] };
             let origin = crate::channels::Origin { aside: true, work: None };
             self.channels.post_from(&c.id, moonlet_proto::types::Author::Teammate { id: t.id.clone() }, said, &self.channel_names(&c), vec![], new_id(), now_ms(), origin)
         });
         match posted {
             Ok(post) => self.emit_post(&c, &post),
+            // As any message in a channel that is stopped or paused.
+            Err(e) if c.paused.is_some() => self.channel_notice(&c.id, &format!("{} could not answer aside: {e:#}.", t.name)),
             Err(e) => {
                 self.channel_notice(&c.id, &format!("{} could not answer aside: {e:#}. The message waits for its next step.", t.name));
                 if let Some(says) = self.wake_or_wait(t, &c, || message, None, bin) {
@@ -1283,11 +1297,11 @@ impl SessionManager {
     }
 
     /// Teammate `t`'s chat in channel `c` while it works or waits for the
-    /// user.
+    /// user, as its row says: its background subagents' work counts.
     fn busy_channel_chat(&self, t: &Teammate, c: &str) -> Option<TerminalId> {
         let chat = self.team.channel_chats().into_iter().find(|k| k.teammate == t.id && k.channel == c)?.chat;
         let st = self.chats.get()?.state(chat).ok()?;
-        matches!(st.status.as_str(), "working" | "blocked").then_some(chat)
+        matches!(crate::chat::shown_status(&st), "working" | "blocked").then_some(chat)
     }
 
     /// Wakes the teammates post `post` of channel `c` names, each in its
@@ -9943,6 +9957,75 @@ done
         wait_until("Bob never rested", || mgr.channel_list(None)[0].chats.is_empty()).await;
         mgr.channel_send(sent(&c.id, "@Bob which port?", PostDelivery::Aside), Path::new("/opt/moonlet")).unwrap();
         wait_until("Bob never read it", || chats.state(chat).unwrap().items.iter().any(|i| i.kind == "user" && i.text.contains("which port?"))).await;
+    }
+
+    /// X150: an aside that fails wakes nobody the user paused or stopped
+    /// while it ran.
+    #[tokio::test]
+    async fn a_failed_aside_wakes_no_teammate_paused_or_stopped_meanwhile() {
+        for stop in [false, true] {
+            let (repo, _home, mgr, chats) = structured().await;
+            let (bob, c, chat) = bob_at_work(&mgr, &chats, &repo).await;
+            let bin = Path::new("/opt/moonlet");
+            mgr.channel_send(sent(&c.id, "@Bob fail slowly", PostDelivery::Aside), bin).unwrap();
+            // The aside runs by now, for a second.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            if stop {
+                mgr.channel_stop(&c.id).unwrap();
+            } else {
+                mgr.update_teammate(TeamUpdate { id: bob.id.clone(), paused: Some(true), ..Default::default() }, bin).unwrap();
+            }
+            wait_until("the channel never heard of it", || posts_of(&mgr, &c.id).iter().any(|p| p.text.contains("could not answer aside"))).await;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let got = chats.state(chat).map(|st| st.items.into_iter().filter(|i| i.kind == "user").map(|i| i.text).chain(st.queued.into_iter().map(|q| q.text)).filter(|t| t.contains("fail slowly")).count());
+            assert_eq!(got.unwrap_or(0), 0, "stopped: {stop}");
+        }
+    }
+
+    /// X150: what an aside cost counts though its teammate left meanwhile.
+    #[tokio::test]
+    async fn an_asides_cost_counts_though_its_teammate_left_the_channel() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let (bob, c, _chat) = bob_at_work(&mgr, &chats, &repo).await;
+        mgr.sample_team_spend();
+        let spent = mgr.team.get(&bob.id).unwrap().spent_today;
+        mgr.channel_send(sent(&c.id, "@Bob answer slowly", PostDelivery::Aside), Path::new("/opt/moonlet")).unwrap();
+        // The aside runs by now, for a second.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        mgr.channel_update(serde_json::from_value(serde_json::json!({"id": c.id, "teammates": []})).unwrap()).unwrap();
+        wait_until("the aside was never counted", || (mgr.team.get(&bob.id).unwrap().spent_today - spent - 0.0015).abs() < 1e-9).await;
+        assert!(!posts_of(&mgr, &c.id).iter().any(|p| p.text == "Port 4000."));
+    }
+
+    /// X150: a chat whose background subagents run is at work, so a message
+    /// asked aside is answered aside.
+    #[tokio::test]
+    async fn a_message_is_asked_aside_while_only_subagents_run() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Engineer".into(), ..Default::default() }).unwrap();
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws, name: "Board search".into(), projects: vec![r.id], goal: String::new(), teammates: vec![bob.id], task: None }).unwrap();
+        mgr.channel_send(sent(&c.id, "@Bob launch an agent", PostDelivery::Queue), Path::new("/opt/moonlet")).unwrap();
+        let chat = mgr.channel_list(None)[0].agent_chats[0].chat;
+        wait_until("the turn never ended", || chats.state(chat).is_ok_and(|s| s.status == "done" && s.subagents.first().is_some_and(|a| a.status == "running"))).await;
+        mgr.channel_send(sent(&c.id, "@Bob which port?", PostDelivery::Aside), Path::new("/opt/moonlet")).unwrap();
+        wait_until("no aside answer was posted", || posts_of(&mgr, &c.id).last().is_some_and(|p| p.aside && p.text == "Port 4000.")).await;
+        assert!(!chats.state(chat).unwrap().items.iter().any(|i| i.text.contains("which port?")));
+    }
+
+    /// X150: ids start again with each daemon, so ended chats go by when
+    /// they ran.
+    #[test]
+    fn ended_channel_chats_are_listed_by_when_they_ran() {
+        let kept = |id: TerminalId, ts: u64| moonlet_proto::types::ArchivedChat {
+            id,
+            title: String::new(),
+            agent: "claude".into(),
+            items: vec![serde_json::from_value(serde_json::json!({"id": "text-1", "kind": "assistant", "text": "hi", "ts": ts})).unwrap()],
+            left_out: 0,
+        };
+        assert_eq!(as_they_ran(vec![kept(4, 2_000), kept(12, 1_000)]).iter().map(|k| k.id).collect::<Vec<_>>(), [12, 4]);
     }
 
     /// X150: an aside opens nothing, so a file sent with one would go unread.

@@ -4,10 +4,10 @@
 import { AtSign, ChevronLeft, ChevronRight, Hash, Square } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { claudeModelLabel } from "../lib/agents";
-import { chatMessage, keptChat, mateChat, queuedText, sentBy, stepLine, workItems } from "../lib/channelWork";
+import { chatMessage, holds, keptChat, mateChat, queuedText, sentBy, stepLine, type WorkAt, workItems, workPlace } from "../lib/channelWork";
 import { chatBlocks, chatKey, revealInChat, turnRunning, useChat, useChatOnScreen } from "../lib/chat";
 import { rpc } from "../lib/daemon";
-import { type ArchivedChat, type ChannelRow, type ChatItem, M, type PostWork, type SessionHistory } from "../lib/protocol";
+import { type ArchivedChat, type ChannelRow, type ChatItem, M, type Post, type PostWork, type SessionHistory } from "../lib/protocol";
 import { leftOutNote } from "../lib/archivedSession";
 import { errorMessage, errorToast, toast, useStore } from "../lib/store";
 import { clock } from "../lib/subagents";
@@ -18,7 +18,7 @@ import { ScrollArea } from "./ScrollArea";
 import { Button, Empty, Pane } from "./ui";
 
 /** Whose session the panel shows, and the post's place in it when one led there. */
-export type SessionShown = { teammate: string; work: PostWork | null };
+export type SessionShown = { teammate: string; work: WorkAt | null };
 
 const NO_ITEMS: ChatItem[] = [];
 
@@ -40,11 +40,17 @@ function useKept(host: string, c: ChannelRow, teammate: string, on: boolean): Ar
   return history;
 }
 
-/** The chat `work` was done in when it still runs, or the teammate's one now. */
-const liveChat = (c: ChannelRow, teammate: string, work: PostWork | null): number | null => {
-  const { live } = mateChat(c, teammate);
-  return live !== null && (!work || work.chat === live) ? live : null;
-};
+/** Where teammate `teammate`'s session shows, at `work` when given: the live chat's id, or its ended ones, read when needed. */
+function usePlace(host: string, c: ChannelRow, teammate: string, work: WorkAt | null): { chat: number | null; history: ArchivedChat[] | string | null } {
+  const { live, kept } = mateChat(c, teammate);
+  // A post of an ended chat leads there, though the teammate has a new one.
+  const same = live !== null && (!work || work.chat === live) ? live : null;
+  useChatOnScreen(host, same, same !== null);
+  const items = useChat((s) => (same === null ? undefined : s.chats[chatKey(host, same)]?.items));
+  // The live chat may only have an ended one's id.
+  const history = useKept(host, c, teammate, kept && (same === null || (!!work && !!items && !holds(items, work))));
+  return { chat: workPlace(items, Array.isArray(history) ? history : null, work) === "live" ? same : null, history };
+}
 
 /** The items `items` as a session's chat draws them; `grouped`: each run of tool calls as "3 tool calls", whatever the setting. */
 function Blocks({ items, slug, grouped, note }: { items: readonly ChatItem[]; slug: string; grouped?: boolean; note?: (tool: ChatItem) => ReactNode | null }) {
@@ -69,11 +75,9 @@ function Blocks({ items, slug, grouped, note }: { items: readonly ChatItem[]; sl
 }
 
 /** Everything teammate `teammate` did for one reply, opened in the thread: up to its post at `work`, or live without one. */
-export function ReplyWork({ host, c, teammate, work, onOpen }: { host: string; c: ChannelRow; teammate: string; work: PostWork | null; /** Opens the whole session in the panel. */ onOpen: () => void }) {
-  const chat = liveChat(c, teammate, work);
-  useChatOnScreen(host, chat, chat !== null);
+export function ReplyWork({ host, c, teammate, work, onOpen }: { host: string; c: ChannelRow; teammate: string; work: WorkAt | null; /** Opens the whole session in the panel. */ onOpen: () => void }) {
+  const { chat, history } = usePlace(host, c, teammate, work);
   const st = useChat((s) => (chat === null ? undefined : s.chats[chatKey(host, chat)]));
-  const history = useKept(host, c, teammate, chat === null);
   const all = chat !== null ? st?.items : Array.isArray(history) ? (keptChat(history, work)?.items ?? NO_ITEMS) : undefined;
   const items = useMemo(() => all && workItems(all, work?.item ?? null), [all, work]);
   // It follows the newest step, until the user scrolls up to read.
@@ -135,15 +139,17 @@ export function LiveReply({ host, c, teammate, chat, who, onOpen }: { host: stri
 }
 
 /** Under a teammate's post: the work behind it, folded. */
-export function PostedWork({ host, c, teammate, work, text, onOpen }: { host: string; c: ChannelRow; teammate: string; work: PostWork; text: string; onOpen: () => void }) {
+export function PostedWork({ host, c, teammate, posted, work, text, onOpen }: { host: string; c: ChannelRow; teammate: string; posted: Post; work: PostWork; text: string; onOpen: (work: WorkAt) => void }) {
   const [open, setOpen] = useState(false);
+  const { chat, item } = work;
+  const at = useMemo(() => ({ chat, item, at: posted.at }), [chat, item, posted.at]);
   return (
     <>
       <button aria-expanded={open} className="flex items-center gap-1 self-start ui-text-12 text-faint hover:text-fg" onClick={() => setOpen(!open)}>
         <ChevronRight size={12} className={open ? "rotate-90" : undefined} />
         {open ? text.replace("Show work", "Hide work") : text}
       </button>
-      {open && <ReplyWork host={host} c={c} teammate={teammate} work={work} onOpen={onOpen} />}
+      {open && <ReplyWork host={host} c={c} teammate={teammate} work={at} onOpen={() => onOpen(at)} />}
     </>
   );
 }
@@ -171,10 +177,15 @@ function SentPosts({ text, slug }: { text: string; slug: string }) {
       {m.posts.map((p) => (
         <div key={p.seq} className="flex flex-col items-end gap-1">
           <span className="ui-text-11.5 text-faint">
-            {sentBy(p.who)} in #{slug}
+            {sentBy(p.who)} {p.did && `${p.did.replace(" your ", " its ")} `}in #{slug}
           </span>
           <div className="min-w-0 max-w-[85%] break-words rounded-2xl rounded-br-md bg-raised px-3.5 py-2">
-            <Markdown text={p.text} kind="user" />
+            {p.text && <Markdown text={p.text} kind="user" />}
+            {p.extra?.map((line) => (
+              <div key={line} className="ui-text-12 text-muted">
+                {line}
+              </div>
+            ))}
           </div>
         </div>
       ))}
@@ -211,13 +222,11 @@ function KeptTranscript({ chat, slug, note }: { chat: ArchivedChat; slug: string
 export function ChannelSession({ host, c, shown, who, archived, onBack, onMention }: { host: string; c: ChannelRow; shown: SessionShown; who: Poster; archived: boolean; onBack: () => void; /** Absent when it cannot be written to. */ onMention?: () => void }) {
   const { teammate, work } = shown;
   const { kept } = mateChat(c, teammate);
-  // A post of an ended chat leads there, though the teammate has a new one.
-  const chat = liveChat(c, teammate, work);
+  const { chat, history } = usePlace(host, c, teammate, work);
   const known = useStore((s) => chat !== null && !!s.terminals[host]?.[chat]);
   const st = useChat((s) => (chat === null ? undefined : s.chats[chatKey(host, chat)]));
   const running = turnRunning(st?.status);
   const now = useNow(running);
-  const history = useKept(host, c, teammate, chat === null && kept);
   useEffect(() => {
     if (chat !== null && work) revealInChat(host, chat, (i) => i.id === work.item);
   }, [host, chat, work]);

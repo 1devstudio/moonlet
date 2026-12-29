@@ -36,10 +36,10 @@ A channel (X145, X146) says that a teammate works, and not what it does. The tea
 
 **A message to a teammate at work**
 
-- [ ] The composer offers the choice only when the message wakes a teammate that works or waits in this channel. It starts at **After this step** for each message. (`index--mention-working.html` m257; `lib/channelWork.test.ts`)
+- [ ] The composer offers the choice only when the message wakes a teammate that works or waits in this channel. It starts at **After this step** for each message. A host whose daemon is older than this offers no choice. (`index--mention-working.html` m257; `lib/channelWork.test.ts`)
 - [ ] **After this step** queues the message in its chat; **Interrupt** stops what runs and sends it. (`a_message_interrupts_a_teammate_at_work_only_when_the_user_says_so`, `channel-session.e2e.ts`)
 - [ ] **Ask aside** (also ⌥↵) asks a fork without tools (X49) and posts its answer as the teammate's, marked "Aside · its work went on"; the chat is left as it was and the cost counts toward the teammate's day. (`index--aside.html` m237; `a_message_asked_aside_is_answered_in_the_channel_while_the_work_goes_on`, `channel-session.e2e.ts`)
-- [ ] An aside that fails says so in the channel, and the message is delivered as an ordinary one. Asked of a teammate at rest, it is an ordinary message. (`a_message_asked_aside_of_a_teammate_at_rest_wakes_it`)
+- [ ] An aside that fails says so in the channel, and the message is delivered as an ordinary one. Asked of a teammate at rest, it is an ordinary message. One the user paused, or whose channel they stopped, while the aside ran is not woken by it. What an aside cost counts though its teammate left meanwhile. (`a_message_asked_aside_of_a_teammate_at_rest_wakes_it`, `a_failed_aside_wakes_no_teammate_paused_or_stopped_meanwhile`, `an_asides_cost_counts_though_its_teammate_left_the_channel`)
 - [ ] A message with files cannot be asked aside. (`a_file_cannot_be_asked_aside`, `lib/channelWork.test.ts`)
 
 **Kept sessions**

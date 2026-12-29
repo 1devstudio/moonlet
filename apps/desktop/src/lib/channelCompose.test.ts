@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { feedScroll, putBack } from "./channelCompose";
+import { feedScroll, feedScrolled, putBack } from "./channelCompose";
 
 describe("a channel's composer and feed (X146, X147)", () => {
   it("a message that was not sent goes back before what was typed since", () => {
@@ -20,6 +20,12 @@ describe("a channel's composer and feed (X146, X147)", () => {
     expect(feedScroll({ ...reading, top: 3480 }, more)).toBe(4060);
     // Another filter starts at its end.
     expect(feedScroll(reading, { ...reading, view: "c1 asks", height: 900 })).toBe(900);
+  });
+
+  it("stays where the user reads once work opened in the feed made it taller", () => {
+    const at = { top: 1200, height: 2000, client: 800, view: "c1 all", first: 1, last: 9, mine: false };
+    const read = feedScrolled(at, { scrollTop: 1250, scrollHeight: 2500, clientHeight: 800 });
+    expect(feedScroll(read, { ...at, top: 1250, height: 2500 })).toBeNull();
   });
 
   it("earlier posts leave the one being read in place", () => {

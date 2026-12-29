@@ -4,7 +4,7 @@ import { Archive, ArrowLeftRight, ChevronDown, ChevronRight, CircleAlert, Corner
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { attachable, fileSize } from "../lib/channelAttach";
-import { type FeedAt, feedScroll } from "../lib/channelCompose";
+import { type FeedAt, feedScroll, feedScrolled } from "../lib/channelCompose";
 import { type FeedFilter, feedItems, foldLabel, handoffLine, justCreated, postActions, postOutcome } from "../lib/channelFeed";
 import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { agentsLine, taskChip } from "../lib/channelPanel";
@@ -142,6 +142,8 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   /** Nobody has said anything yet: only moonlet's own lines. */
   const fresh = !archived && filter === "all" && justCreated(c.last_seq, posts);
   const send = (how: PostDelivery = delivery) => {
+    // Nothing goes, so how it would have gone is not kept for the next one.
+    if (!canSend) return;
     setRefused([]);
     setDelivery("queue");
     // One not sent comes back, with how it was to go.
@@ -293,7 +295,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
             <Segmented label="Show in feed" value={filter} options={FILTERS} onChange={setFilter} />
             <span className="truncate ui-text-12 text-faint">Side talk is folded</span>
           </div>
-          <div ref={feed} aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={(e) => at.current && (at.current.top = e.currentTarget.scrollTop)}>
+          <div ref={feed} aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={(e) => at.current && (at.current = feedScrolled(at.current, e.currentTarget))}>
             <div className="flex flex-col gap-4 px-7 pb-6 pt-2">
               {(posts[0]?.seq ?? 1) > 1 && (
                 <Button size="sm" variant="ghost" className="self-center" onClick={() => void loadEarlier(host, id)}>
@@ -410,7 +412,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     )}
                     {acts.answer && answering?.post === p.id && <AnswerForm host={host} channel={id} answering={answering} setAnswering={setAnswering} />}
                     {outcome && <div className="ui-text-12 text-muted">{outcome}</div>}
-                    {by && p.work && link && <PostedWork host={host} c={c} teammate={by} work={p.work} text={link} onOpen={() => openSession(by, p.work)} />}
+                    {by && p.work && link && <PostedWork host={host} c={c} teammate={by} posted={p} work={p.work} text={link} onOpen={(work) => openSession(by, work)} />}
                   </PostFrame>
                 );
               })}
