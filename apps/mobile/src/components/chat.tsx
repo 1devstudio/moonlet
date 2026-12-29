@@ -21,8 +21,9 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { askInput } from "@desktop/lib/askText";
 import { type ChatBlock, diffStat, planOf, thinkingPreview, toolCommand, toolGroupLabel, toolGroupStatus } from "@desktop/lib/chat";
-import type { ChatItem, ChatState, ToolCall } from "@desktop/lib/protocol";
+import type { ChatItem, ChatState, PermissionAsk, ToolCall } from "@desktop/lib/protocol";
 import { useNow } from "../lib/now";
 import { AGENT_STATE, type AgentRow, agentCount, agentKey, agentRows, isActive, launchedRows, modelLabel } from "@desktop/lib/subagents";
 import { useStripView } from "@desktop/lib/useStripView";
@@ -71,6 +72,17 @@ export function DiffLines({ diff }: { diff: string }) {
         </div>
       ))}
     </pre>
+  );
+}
+
+/** What an ask's one line leaves out: the change to a file, or a connected tool's arguments. */
+export function AskDetail({ ask }: { ask: PermissionAsk }) {
+  const input = askInput(ask);
+  return (
+    <>
+      {ask.diff && <DiffLines diff={ask.diff} />}
+      {input && <pre className="selectable scroll m-0 max-h-[320px] rounded-[8px] bg-panel px-2 py-1.5 font-mono text-[11.5px] leading-[1.5] break-all whitespace-pre-wrap text-muted">{input}</pre>}
+    </>
   );
 }
 

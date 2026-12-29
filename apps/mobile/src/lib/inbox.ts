@@ -2,6 +2,7 @@
 
 import { agentPlace } from "@desktop/lib/alerts";
 import { digestLines, digestSpend, inboxGroups } from "@desktop/lib/channelInbox";
+import { askText } from "@desktop/lib/askText";
 import { planOf } from "@desktop/lib/chat";
 import { askerName } from "@desktop/lib/subagents";
 import type { AgentState, BoardAsk, ChannelDigest, ChannelRow, DesignTag, HostStatus, PermissionAsk, Post, ReadRequest, Session, Teammate } from "@desktop/lib/protocol";
@@ -37,6 +38,8 @@ export interface InboxCard {
   agent: string | null;
   askedAt: number | null;
   ask?: PermissionAsk;
+  /** What `ask` wants to run, whole. */
+  command?: string;
   /** The subagent that asks (X42); null for the main agent. */
   asker?: string | null;
   read?: ReadRequest;
@@ -153,7 +156,7 @@ export function buildInbox(hosts: Record<string, InboxHost>, data: Record<string
       if (mate && !mateShown(mate)) continue;
       for (const ask of st.pending) {
         if (onChannel.has(`${h.id}:${t}:${ask.id}`)) continue;
-        needs.push({ ...base(t, s), kind: kindOf(ask), key: `${h.id}:${t}:${ask.id}`, askedAt: ask.asked_at ?? null, ask, asker: askerName(ask, st.subagents ?? []) });
+        needs.push({ ...base(t, s), kind: kindOf(ask), key: `${h.id}:${t}:${ask.id}`, askedAt: ask.asked_at ?? null, ask, command: askText(ask), asker: askerName(ask, st.subagents ?? []) });
       }
     }
     for (const r of d.reads) {

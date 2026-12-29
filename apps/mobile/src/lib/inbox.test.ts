@@ -42,6 +42,12 @@ describe("buildInbox", () => {
     expect(inbox.needs[2].read?.request_id).toBe(7);
   });
 
+  it("shows the whole command an agent asks to run, not its first line", () => {
+    const w = world();
+    w.data.mac.chats[10] = chat([ask("a1", "Bash", { summary: "pnpm test", input: { command: "pnpm test\nrm -rf build" }, asked_at: NOW })]);
+    expect(buildInbox(w.hosts, w.data, null).needs[0].command).toBe("pnpm test\nrm -rf build");
+  });
+
   it("calls an AskUserQuestion a question", () => {
     const w = world();
     w.data.mac.chats[10] = chat([ask("q1", "AskUserQuestion", { asked_at: NOW })]);
