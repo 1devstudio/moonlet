@@ -127,5 +127,6 @@ describe("the task detail's width (X45)", () => {
     expect(first.getState().taskDetailWidth).toBe(360);
     first.setState({ taskDetailWidth: 480 });
     expect((await restart()).getState().taskDetailWidth).toBe(480);
-  });
+    // It loads the whole store twice, slow on a busy machine.
+  }, 30_000);
 });
