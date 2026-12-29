@@ -4,7 +4,7 @@ import { Archive, ArrowLeftRight, ChevronDown, ChevronRight, CircleAlert, Corner
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { attachable, fileSize } from "../lib/channelAttach";
-import { type FeedAt, feedScroll } from "../lib/channelCompose";
+import { type FeedAt, feedScroll, feedScrolled } from "../lib/channelCompose";
 import { type FeedFilter, feedItems, foldLabel, handoffLine, justCreated, postActions, postOutcome } from "../lib/channelFeed";
 import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { agentsLine, taskChip } from "../lib/channelPanel";
@@ -12,9 +12,10 @@ import { summaryBar } from "../lib/channelPinned";
 import { answerPost, channelBoxes, channelsOf, decidePost, inviteTeammate, loadEarlier, membersOf, pinnedOf, postsOf, renameChannel, reopenChannel, resumeChannel, sendBox, stopChannel, useChannels } from "../lib/channelStore";
 import { boardColumn } from "../lib/channelTasks";
 import { followUps, taskOwner, WAKE_HINT, wakeTargets } from "../lib/channelWakes";
-import { channelBars, inviteMenu, named, runningLine, replyPicks } from "../lib/channels";
+import { chatsAtWork, deliveryChoice, deliveryOf, workLink } from "../lib/channelWork";
+import { channelBars, inviteMenu, named, replyPicks, runningLine } from "../lib/channels";
 import { cx } from "../lib/cx";
-import type { Post, Session } from "../lib/protocol";
+import type { Post, PostDelivery, Session } from "../lib/protocol";
 import { selectSession, sessionState, useStore } from "../lib/store";
 import { placedTasks, useTasks } from "../lib/tasksStore";
 import { dollars, teamRows } from "../lib/team";
@@ -22,6 +23,7 @@ import { openWiki, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { Markdown } from "./AgentView";
 import { ChannelPanel, openOnBoard, type PanelTab } from "./ChannelPanel";
 import { type Answering, AnswerForm, ChannelAsk, KIND, Mark, mateItems, posterOf, PostFiles, PostFrame, PostType, time } from "./ChannelPost";
+import { ChannelSession, LiveReply, PostedWork, type SessionShown } from "./ChannelSession";
 import { MentionMenu } from "./MentionMenu";
 import { Menu, type MenuItem } from "./Menu";
 import { TaskGlyph } from "./SessionRowView";
@@ -62,6 +64,8 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   const [panelPick, setPanel] = useState<boolean | null>(null);
   const [tab, setTab] = useState<PanelTab>("channel");
   const [task, setTask] = useState<string | null>(null);
+  const [session, setSession] = useState<SessionShown | null>(null);
+  const [delivery, setDelivery] = useState<PostDelivery>("queue");
   const [refused, setRefused] = useState<{ file: File; why: string }[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -108,14 +112,30 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
     return end === "paused" ? "paused" : end === "limit" ? "limit" : null;
   }, followUps(text, held.length > 0, c.follow_up, team.filter((t) => t.workspace === c.workspace && !c.teammates.includes(t.id)).map((t): [string, string] => [t.id, t.name])));
   const poster = (p: Post) => (p.author.kind === "teammate" ? posterOf(team, p.author.id) : { name: p.author.kind === "user" ? "You" : "moonlet" });
-  const strip = agentsLine(members, working, c.chats);
   const summary = pinned ? summaryBar(pinned) : null;
   const projectNames = c.projects.flatMap((p) => projects.find((x) => x.id === p)?.name ?? []);
   const show = (to: PanelTab) => {
     setTask(null);
+    setSession(null);
     setTab(to);
     setPanel(true);
   };
+  /** A teammate's session in the channel, at the work behind a post when one leads there. */
+  const openSession = (teammate: string, work: SessionShown["work"] = null) => {
+    setSession({ teammate, work });
+    setPanel(true);
+  };
+  /** Under a teammate's post: the work behind it, when it can be shown. */
+  const workOf = (p: Post) => {
+    const by = p.author.kind === "teammate" ? p.author.id : null;
+    const link = workLink(p, c);
+    return by && p.work && link && <PostedWork host={host} c={c} teammate={by} posted={p} work={p.work} text={link} onOpen={(work) => openSession(by, work)} />;
+  };
+  const choice = deliveryChoice(wakes.woken, c, held.length > 0, nameOf);
+  // Those the thread shows at work are not named again over the composer.
+  const inThread = filter === "all" ? chatsAtWork(c) : [];
+  const strip = agentsLine(members.filter((m) => !inThread.some((k) => k.teammate === m.id)), working, c.chats);
+  const stripText = inThread.length > 0 && strip.text === "No one is working" ? "" : strip.text;
   const closing = () => useStore.setState({ dialog: { kind: "close-channel", host, id } });
   const actions: MenuItem[] = [
     { label: "Rename", icon: <Pencil size={14} />, onSelect: () => setRenaming(true) },
@@ -123,9 +143,19 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
   ];
   /** Nobody has said anything yet: only moonlet's own lines. */
   const fresh = !archived && filter === "all" && justCreated(c.last_seq, posts);
-  const send = () => {
+  const send = (how: PostDelivery = delivery) => {
+    // Nothing goes, so how it would have gone is not kept for the next one.
+    if (!canSend) return;
     setRefused([]);
-    void sendBox(host, c);
+    setDelivery("queue");
+    // One not sent comes back, with how it was to go.
+    void sendBox(host, c, deliveryOf(choice, how)).then((sent) => !sent && setDelivery(how));
+  };
+  /** Starts a message to `name`, after what is written already. */
+  const writeTo = (id: string) => {
+    const name = nameOf(id);
+    if (!wakes.woken.includes(id)) setText(text.trim() ? `${text.trimEnd()} @${name} ` : `@${name} `);
+    requestAnimationFrame(() => box.current?.focus());
   };
   // They wait now, whenever they were asked: after the posts.
   const asks = filter === "all" || filter === "blockers" ? (c.permissions ?? []) : [];
@@ -267,7 +297,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
             <Segmented label="Show in feed" value={filter} options={FILTERS} onChange={setFilter} />
             <span className="truncate ui-text-12 text-faint">Side talk is folded</span>
           </div>
-          <div ref={feed} aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={(e) => at.current && (at.current.top = e.currentTarget.scrollTop)}>
+          <div ref={feed} aria-label="Feed" className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" onScroll={(e) => at.current && (at.current = feedScrolled(at.current, e.currentTarget))}>
             <div className="flex flex-col gap-4 px-7 pb-6 pt-2">
               {(posts[0]?.seq ?? 1) > 1 && (
                 <Button size="sm" variant="ghost" className="self-center" onClick={() => void loadEarlier(host, id)}>
@@ -309,6 +339,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                               <div className="min-w-0 flex-1">
                                 <Markdown text={p.text} kind="task" mentions={memberNames} />
                                 <PostFiles host={host} p={p} />
+                                {workOf(p)}
                               </div>
                             </div>
                           ))}
@@ -333,6 +364,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                   return (
                     <article key={p.id} aria-label={label} title={time(p.at)} className="flex flex-col items-end gap-1">
                       <PostType kind={p.kind} />
+                      {p.aside && <span className="ui-text-11.5 text-faint">Asked aside</span>}
                       {p.text && (
                         <div className="min-w-0 max-w-[85%] break-words rounded-2xl rounded-br-md bg-raised px-3.5 py-2">
                           <Markdown text={p.text} kind="user" mentions={memberNames} />
@@ -343,7 +375,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     </article>
                   );
                 return (
-                  <PostFrame key={p.id} who={who} kind={p.kind} at={p.at} label={label}>
+                  <PostFrame key={p.id} who={who} kind={p.kind} at={p.at} label={label} end={p.aside && <span>Aside · its work went on</span>}>
                     <div className="ui-text-14 text-fg">
                       <Markdown text={p.text} mentions={memberNames} />
                     </div>
@@ -381,6 +413,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     )}
                     {acts.answer && answering?.post === p.id && <AnswerForm host={host} channel={id} answering={answering} setAnswering={setAnswering} />}
                     {outcome && <div className="ui-text-12 text-muted">{outcome}</div>}
+                    {workOf(p)}
                   </PostFrame>
                 );
               })}
@@ -430,8 +463,9 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                 </section>
               )}
               {asks.map((p) => (
-                <ChannelAsk key={`${p.terminal}:${p.ask.id}`} host={host} p={p} team={team} />
+                <ChannelAsk key={`${p.terminal}:${p.ask.id}`} host={host} p={p} team={team} onOpen={openSession} />
               ))}
+              {inThread.map((k) => <LiveReply key={k.teammate} host={host} c={c} teammate={k.teammate} chat={k.chat} who={posterOf(team, k.teammate)} onOpen={() => openSession(k.teammate)} />)}
               {channelBars(c, team).map((b) =>
                 b.kind === "stopped" ? (
                   <div key={b.kind} role="status" aria-label="Paused" className="text-center ui-text-12 text-muted">
@@ -490,7 +524,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                           ))}
                         </span>
                       )}
-                      <span className="min-w-0 truncate text-muted">{strip.text}</span>
+                      <span className="min-w-0 truncate text-muted">{stripText}</span>
                       <button className="ml-auto flex h-6 shrink-0 items-center gap-0.5 rounded-md pl-2 pr-1.5 text-muted hover:bg-hover hover:text-fg" onClick={() => show("agents")}>
                         Agents
                         <ChevronRight size={13} />
@@ -558,7 +592,8 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     }
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
-                      send();
+                      // As in a chat (X49).
+                      send(e.altKey ? "aside" : delivery);
                     }
                   }}
                 />
@@ -588,6 +623,13 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                 </div>
                 </div>
               </div>
+              {choice && (
+                <div role="group" aria-label="How it reaches them" className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 ui-text-12 text-muted">
+                  <span className="text-fg">{choice.line}</span>
+                  <Segmented label="How it reaches them" value={deliveryOf(choice, delivery)} options={choice.options} onChange={setDelivery} />
+                  <span className="min-w-0 truncate">{choice.options.find((o) => o.id === deliveryOf(choice, delivery))?.hint}</span>
+                </div>
+              )}
               <div className="flex min-h-6 items-center gap-3 pt-2 ui-text-12 text-muted">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <ZapOff size={12} className="shrink-0" />
@@ -621,7 +663,11 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
         <>
           <Splitter dir="row" gap onDrag={(d) => useStore.setState((st) => ({ rightWidth: Math.max(320, Math.min(window.innerWidth * 0.6, st.rightWidth - d)) }))} />
           <div style={{ width: rightWidth }} className="shrink-0">
-            <ChannelPanel host={host} id={id} pinned={pinned} nameOf={nameOf} archived={archived} chip={chip} tab={tab} setTab={setTab} task={task} setTask={setTask} />
+            {session ? (
+              <ChannelSession host={host} c={c} shown={session} who={posterOf(team, session.teammate)} archived={archived} onBack={() => setSession(null)} onMention={!archived && c.teammates.includes(session.teammate) ? () => writeTo(session.teammate) : undefined} />
+            ) : (
+              <ChannelPanel host={host} id={id} pinned={pinned} nameOf={nameOf} archived={archived} chip={chip} tab={tab} setTab={setTab} task={task} setTask={setTask} openSession={openSession} />
+            )}
           </div>
         </>
       )}

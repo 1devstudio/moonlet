@@ -29,6 +29,27 @@ const HOUR_MS: u64 = 3_600_000;
 /// The most characters of a channel's name.
 pub const NAME_MAX: usize = 60;
 
+/// Where a post comes from, beside its author.
+#[derive(Default)]
+pub struct Origin {
+    /// Asked, or answered, aside.
+    pub aside: bool,
+    /// The place in the teammate's channel chat.
+    pub work: Option<moonlet_proto::types::PostWork>,
+}
+
+/// `text` cut to what a post holds.
+pub fn within_post(text: &str) -> String {
+    if text.len() <= POST_MAX {
+        return text.to_string();
+    }
+    let mut end = POST_MAX - '…'.len_utf8();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
 /// One channel and its posts, oldest first.
 struct Held {
     channel: Channel,
@@ -164,6 +185,12 @@ impl Channels {
 
     /// Adds a post to channel `id` and gives it the next sequence number.
     pub fn post(&self, id: &str, author: Author, req: ChannelPost, names: &[(String, String)], files: Vec<ChannelFile>, post_id: String, now: u64) -> Result<Post> {
+        self.post_from(id, author, req, names, files, post_id, now, Origin::default())
+    }
+
+    /// [`Self::post`], with where the post comes from.
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_from(&self, id: &str, author: Author, req: ChannelPost, names: &[(String, String)], files: Vec<ChannelFile>, post_id: String, now: u64, origin: Origin) -> Result<Post> {
         // With its options: a page of posts goes in one frame.
         if req.text.len() + req.options.iter().map(String::len).sum::<usize>() > POST_MAX {
             bail!("a post is at most 16 KiB");
@@ -215,6 +242,8 @@ impl Channels {
             answer: None,
             decision,
             files,
+            aside: origin.aside,
+            work: origin.work,
             at: now,
         };
         // The post first: a crash before the channel's file is written
@@ -373,6 +402,8 @@ impl Channels {
             answer: None,
             decision: None,
             files: Vec::new(),
+            aside: false,
+            work: None,
             at: now,
         };
         append_line(&self.dir(&h.channel).join(POSTS_FILE), &serde_json::to_vec(&Line::Post(post.clone()))?)?;
@@ -537,7 +568,7 @@ impl Channels {
                     ChannelState::Active => None,
                 };
                 let unread = h.posts.iter().filter(|p| p.seq > h.read && p.author != Author::User).count() as u64;
-                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, follow_up: if h.channel.state == ChannelState::Active { follow_up(&h.channel) } else { vec![] }, permissions: vec![], chats: vec![] }
+                ChannelRow { channel: h.channel.clone(), state_word, needs_you, unread, follow_up: if h.channel.state == ChannelState::Active { follow_up(&h.channel) } else { vec![] }, permissions: vec![], chats: vec![], agent_chats: vec![], kept_chats: vec![] }
             })
             .collect()
     }
@@ -1286,6 +1317,8 @@ mod tests {
                 answer: None,
                 decision: None,
                 files: vec![],
+                aside: false,
+                work: None,
                 at: 10
             }
         );
@@ -1450,6 +1483,8 @@ mod tests {
             answer: None,
             decision: None,
             files: vec![],
+            aside: false,
+            work: None,
             at: 1,
         }
     }

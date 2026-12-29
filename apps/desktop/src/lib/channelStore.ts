@@ -6,7 +6,7 @@ import { create } from "zustand";
 import { composers } from "./channelComposer";
 import { fetchFile, sendFile } from "./channelTransfer";
 import { onDaemonEvent, openAttachedFile, rpc } from "./daemon";
-import { EV, M, type ChannelDigest, type ChannelPinned, type ChannelRow, type Post } from "./protocol";
+import { EV, M, type ChannelDigest, type ChannelPinned, type ChannelRow, type Post, type PostDelivery } from "./protocol";
 import { errorToast, toast, useStore } from "./store";
 import { useTeam } from "./teamStore";
 
@@ -189,12 +189,12 @@ export async function markChannelRead(host: string, c: { id: string; last_seq: n
   await rpc(host, M.channelMarkRead, { id: c.id, seq: c.last_seq }).catch(errorToast);
 }
 
-/** Posts message `text` in channel `id`; whether it was sent. */
-export async function sendPost(host: string, id: string, text: string, files: { sha256: string; name: string }[] = []): Promise<boolean> {
+/** Posts message `text` in channel `id`, reaching a teammate at work as `delivery` says; whether it was sent. */
+export async function sendPost(host: string, id: string, text: string, files: { sha256: string; name: string }[] = [], delivery: PostDelivery = "queue"): Promise<boolean> {
   const trimmed = text.trim();
   if (!trimmed && files.length === 0) return false;
   try {
-    await rpc(host, M.channelPost, { id, text: trimmed, ...(files.length > 0 && { files }) });
+    await rpc(host, M.channelPost, { id, text: trimmed, ...(files.length > 0 && { files }), ...(delivery !== "queue" && { delivery }) });
     return true;
   } catch (e) {
     errorToast(e);
@@ -240,7 +240,7 @@ const b = globalThis as { __moonletChannelBoxes?: ReturnType<typeof makeBoxes> }
 export const channelBoxes = (b.__moonletChannelBoxes ??= makeBoxes());
 
 /** Sends what is written in channel `c`, its files first; one that fails goes back to its composer. */
-export const sendBox = (host: string, c: { id: string; workspace: string }): Promise<boolean> => {
+export const sendBox = (host: string, c: { id: string; workspace: string }, delivery: PostDelivery = "queue"): Promise<boolean> => {
   const key = `${host}:${c.id}`;
   return channelBoxes.send(key, channelBoxes.of(key).files, async (text, files) => {
     const refs = [];
@@ -249,7 +249,7 @@ export const sendBox = (host: string, c: { id: string; workspace: string }): Pro
       if (!ref) return false;
       refs.push(ref);
     }
-    return sendPost(host, c.id, text, refs);
+    return sendPost(host, c.id, text, refs, delivery);
   });
 };
 
@@ -286,9 +286,20 @@ export async function setGoal(host: string, id: string, goal: string): Promise<b
   }
 }
 
-/** Sets how many replies between its teammates pause channel `id`; 0 is no limit. */
-export async function setPauseAfter(host: string, id: string, replies: number) {
-  await rpc(host, M.channelUpdate, { id, pause_after: replies }).catch(errorToast);
+/** The last change of when a channel pauses, by channel. */
+const pausing = new Map<string, Promise<void>>();
+
+/** Sets how many replies between its teammates pause channel `id`; 0 is no limit. Each change waits for the one before it: a host may answer two at once in either order. */
+export function setPauseAfter(host: string, id: string, replies: number): Promise<void> {
+  const key = `${host}:${id}`;
+  const change: Promise<void> = (pausing.get(key) ?? Promise.resolve())
+    .then(() => rpc(host, M.channelUpdate, { id, pause_after: replies }))
+    .then(() => undefined, errorToast)
+    .then(() => {
+      if (pausing.get(key) === change) pausing.delete(key);
+    });
+  pausing.set(key, change);
+  return change;
 }
 
 /** The last change of who is in a channel, by channel, while one is on its way. */

@@ -37,8 +37,10 @@ The Mac app shows the channels of X145: a Channels section in the sidebar, a cha
 - [ ] Filter chips All, Decisions, Asks, Blockers; with "Side talk is folded" beside them; they stay in view as the feed scrolls. (`filters`)
 - [ ] System posts: "N sessions running for this channel" with live rows and **Show in panel**; the runaway pause with **Stop**, **Let them continue** and **Change limit**, which opens the Agents tab; "<name> is at its daily limit" with **Raise today's limit**; created, closed, reopened, left.
 - [ ] The composer: `@` opens the menu of the channel's teammates with each one's state ("working on 2 sessions", "resting"); a task key is accepted after a name. Under it, "Wakes <names>" lists whom the message wakes, worked out as X145 does, or "Wakes nobody" with the hint "Without an @mention, a message goes to whom you last talked with." Attach adds files (25 MB each, 10 a post). (`lib/channelWakes.test.ts`, `mentions`) What is typed stays with the channel until it is sent, and a message that could not be sent comes back. (`channels.e2e.ts` › keeps a message that is not sent while the Inbox is looked at, `lib/channelCompose.test.ts`)
-- [ ] The Agents strip above the composer shows which of the channel's teammates work, need the user, are paused or at the limit. A teammate answering a message in the channel works, as one with a session of the channel at work does, though its own chat rests; the Agents tab and the `@` menu say the same. (`lib/channelPanel.test.ts`, `lib/channelMention.test.ts`)
+- [ ] The Agents strip above the composer shows which of the channel's teammates work, need the user, are paused or at the limit. A teammate answering a message in the channel works, as one with a session of the channel at work does, though its own chat rests; one the thread shows at work (X150) is not named again; the Agents tab and the `@` menu say the same. (`lib/channelPanel.test.ts`, `lib/channelMention.test.ts`)
 - [ ] The feed, its filters and the composer fill the pane's width, with a session chat's sides (X94): 28 px for the feed, 16 px for the composer. (by screenshot)
+
+A teammate's live reply and the work under its posts, its session in the panel and the choice for a message to one at work are X150's.
 
 **The right panel**
 

@@ -221,6 +221,9 @@ pub const CHANNEL_RESUME: &str = "channel.resume";
 /// `{workspace}` → `ChannelDigest` or null: the workspace's latest daily
 /// digest of its channels (X145).
 pub const CHANNEL_DIGEST: &str = "channel.digest";
+/// [`ChannelHistory`] → [`SessionHistory`]: the ended chats a teammate had
+/// in a channel, oldest first (X145).
+pub const CHANNEL_HISTORY: &str = "channel.history";
 /// `{id}` → `ChannelPinned` (X145).
 pub const CHANNEL_PINNED: &str = "channel.pinned";
 /// [`ChannelMarkRead`] → `{}`: the user read a channel up to a post (X145).
@@ -2475,6 +2478,23 @@ pub struct ChannelPost {
     /// Stored files, by hash, with the name the post shows.
     #[serde(default)]
     pub files: Vec<ChannelFileRef>,
+}
+
+/// `channel.post` params: the post, and how it reaches a teammate at work.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelSend {
+    #[serde(flatten)]
+    pub post: ChannelPost,
+    #[serde(default)]
+    pub delivery: crate::types::PostDelivery,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelHistory {
+    /// The channel's id.
+    pub id: String,
+    /// The teammate's id.
+    pub teammate: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

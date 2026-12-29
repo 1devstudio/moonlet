@@ -424,6 +424,23 @@ impl Team {
         Ok(grew)
     }
 
+    /// Adds what an aside asked of teammate `id` in channel `channel` cost
+    /// to both (X145): it runs beside the chat, whose own total leaves it out.
+    pub fn aside_spent(&self, id: &str, channel: &str, today: &str, usd: f64) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        let s = saved.channel_spend.entry(channel.to_string()).or_default();
+        // The first of a new day, as in a sample.
+        if s.now.day != today && s.now.usd > 0.0 {
+            s.before = Some((s.now.day.clone(), s.now.usd));
+        }
+        s.now.add(today, usd);
+        s.total += usd;
+        if position(&saved.teammates, id).is_ok() {
+            saved.spend.entry(id.to_string()).or_default().add(today, usd);
+        }
+        self.save(&saved)
+    }
+
     /// Takes what `costs` say as counted already for channel `channel`: chats
     /// that come back with what they cost before.
     pub fn channel_spend_seen(&self, channel: &str, costs: Vec<(String, f64)>) -> Result<()> {

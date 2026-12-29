@@ -350,6 +350,13 @@ impl Spend {
         changed || self.seen.len() != before
     }
 
+    /// Adds `usd` spent beside the chats [`Self::sample`] reads.
+    pub fn add(&mut self, today: &str, usd: f64) {
+        let costs: Vec<(String, f64)> = self.seen.iter().map(|(chat, cost)| (chat.clone(), *cost)).collect();
+        self.sample(today, &costs);
+        self.usd += usd;
+    }
+
     /// The limit that counts on `today`: the raised one, else `daily`.
     pub fn limit(&self, today: &str, daily: Option<f64>) -> Option<f64> {
         match &self.raised {

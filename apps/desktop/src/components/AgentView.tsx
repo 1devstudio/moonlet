@@ -852,7 +852,8 @@ function QueuedArea({
   queued: QueuedMessage[];
   running: Running | null;
   onSendNow: () => void;
-  onAside: () => void;
+  /** Absent where an aside has no place to show. */
+  onAside?: () => void;
   onRing: (ring: boolean) => void;
 }) {
   const [hover, setHover] = useState(false);
@@ -879,9 +880,11 @@ function QueuedArea({
               <CornerDownLeft size={12} /> {sendNowLabel(queued)}
             </Button>
           </span>
-          <Button size="sm" variant="ghost" title="Answer on the side without touching the running turn" onClick={onAside}>
-            <MessageSquareDashed size={12} /> Ask aside
-          </Button>
+          {onAside && (
+            <Button size="sm" variant="ghost" title="Answer on the side without touching the running turn" onClick={onAside}>
+              <MessageSquareDashed size={12} /> Ask aside
+            </Button>
+          )}
         </div>
       )}
     </section>
@@ -1479,7 +1482,10 @@ async function openInTerminal(host: string, info: TerminalInfo, st: ChatState) {
  *  a session's chat, /moonlet-design's forms in the slash menu, with the
  *  design system it will use once known (X65); `profileWsId`: the workspace
  *  whose Claude profile the agent uses when it has no session, such as a
- *  teammate's chat (X127), for Sign in… on a failed login (X33). */
+ *  teammate's chat (X127), for Sign in… on a failed login (X33);
+ *  `follow`: the chat is followed, not written in, as a teammate's in a
+ *  channel is (X150): no input, its asks still answered; `queuedText` is
+ *  what a queued message shows, `onRevise` says where a plan is sent back. */
 export function AgentView({
   host,
   id,
@@ -1493,6 +1499,7 @@ export function AgentView({
   toolNote,
   designSlash = null,
   profileWsId,
+  follow,
 }: {
   host: string;
   id: number;
@@ -1503,9 +1510,10 @@ export function AgentView({
   userText?: (text: string, first: boolean) => string | null;
   userView?: (text: string) => ReactNode | null;
   sendText?: (text: string, images: ChatImage[]) => Promise<unknown>;
-  toolNote?: (tool: ChatItem) => ReactNode | null;
+  toolNote?: (item: ChatItem) => ReactNode | null;
   designSlash?: { footer: string | null } | null;
   profileWsId?: string;
+  follow?: { queuedText: (text: string) => string; onRevise: () => void };
 }) {
   const info = useStore((s) => s.terminals[host]?.[id]);
   // A copy whose member is away is read only (X88).
@@ -1580,6 +1588,7 @@ export function AgentView({
   const choosePlan = (choice: PlanChoice) => {
     if (!plan?.askId) return;
     if (choice === "keepPlanning") {
+      if (follow) return follow.onRevise();
       setRevise(plan.askId);
       setFocusSignal((n) => n + 1);
       return;
@@ -1855,7 +1864,7 @@ export function AgentView({
               {lead}
               {!st ? (
                 <div className="py-10 text-center ui-text-13 text-faint">Loading conversation…</div>
-              ) : chatIsNew(st) ? (
+              ) : chatIsNew(st) && !follow ? (
                 <NewChat host={host} sessionId={wsId} self={id} cwd={cwd} visible={visible} onMention={(m) => editor.current?.mention(m)} />
               ) : (
                 [
@@ -1886,7 +1895,7 @@ export function AgentView({
                     const ids = b.kind === "item" ? [b.item.id] : b.tools.map((t) => t.id);
                     const hasPlan = plan?.itemId && ids.includes(plan.itemId);
                     const after = (placed.after[b.kind === "item" ? b.item.id : b.id] ?? []).map((n, i) => <AgentNoteView key={`${b.kind === "item" ? b.item.id : b.id}-note-${i}`} note={n} />);
-                    const notes = b.kind === "item" || !toolNote ? [] : b.tools.flatMap((t) => {
+                    const notes = !toolNote ? [] : (b.kind === "item" ? [b.item] : b.tools).flatMap((t) => {
                       const note = toolNote(t);
                       return note ? [<Fragment key={`${t.id}-tool-note`}>{note}</Fragment>] : [];
                     });
@@ -1909,13 +1918,13 @@ export function AgentView({
               {planCardBelow(plan, renderedIds) && planCard}
               {queued.length > 0 && (
                 <QueuedArea
-                  queued={queued}
+                  queued={follow ? queued.map((q) => ({ ...q, text: follow.queuedText(q.text) })) : queued}
                   running={running}
                   onSendNow={() => {
                     stick.current = true;
                     void call(M.chatSendNow, sendNowParams(queued));
                   }}
-                  onAside={asideLast}
+                  onAside={follow ? undefined : asideLast}
                   onRing={setRing}
                 />
               )}
@@ -1949,7 +1958,7 @@ export function AgentView({
         </FileLinks.Provider>
       </ScrollArea>
       {/* 4 px above the composer, 14 below (X94). */}
-      <section ref={column} aria-label="Chat input" className={cx("w-full shrink-0 pb-[4px] pt-[4px]", PAD_X[layout.padX])}>
+      {!follow && <section ref={column} aria-label="Chat input" className={cx("w-full shrink-0 pb-[4px] pt-[4px]", PAD_X[layout.padX])}>
         {st?.status === "working" ? (
           <StatusLine inset={layout.insetX} className="text-muted" onStop={stop}>
             <Loader2 size={12} className="spin shrink-0 text-accent" />
@@ -2053,7 +2062,7 @@ export function AgentView({
             />
           </div>
         </div>
-      </section>
+      </section>}
     </div>
   );
 }
