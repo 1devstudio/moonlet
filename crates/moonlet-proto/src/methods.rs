@@ -210,7 +210,7 @@ pub const CHANNEL_CLOSE: &str = "channel.close";
 /// `{id}` → `Channel`: the user makes an archived channel active again (X145).
 pub const CHANNEL_REOPEN: &str = "channel.reopen";
 /// [`ChannelUpdate`] → `Channel`: the user renames a channel, which changes
-/// its slug, or edits its goal (X145).
+/// its slug, or edits its goal, its teammates or when it pauses (X145).
 pub const CHANNEL_UPDATE: &str = "channel.update";
 /// `{id}` → `Channel`: the user stops a channel; it wakes nobody until the
 /// user posts (X145).
@@ -2664,6 +2664,10 @@ pub struct ChannelUpdate {
     /// Every teammate the channel has from now on, by id.
     #[serde(default)]
     pub teammates: Option<Vec<String>>,
+    /// How many posts its teammates make in a row without the user before it
+    /// pauses; 0 is no limit.
+    #[serde(default)]
+    pub pause_after: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

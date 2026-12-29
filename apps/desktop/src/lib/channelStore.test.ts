@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { openAttachedFile, rpc } from "./daemon";
 import { errorToast, toast } from "./store";
-import { answerPermission, answerPost, channelBoxes, channelPageShown, channelsOf, inviteTeammate, membersOf, createChannel, decidePost, loadChannels, loadEarlier, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendBox, sendPost, setGoal, startChannels, useChannels, waitingOf } from "./channelStore";
+import { answerPermission, answerPost, channelBoxes, channelPageShown, channelsOf, inviteTeammate, membersOf, createChannel, decidePost, loadChannels, loadEarlier, markChannelRead, openAttachment, openChannel, openInbox, pinnedOf, postsOf, renameChannel, sendBox, sendPost, setGoal, setPauseAfter, startChannels, useChannels, waitingOf } from "./channelStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, (params: unknown) => unknown>);
@@ -93,6 +93,13 @@ describe("the channels the app keeps (X146)", () => {
     // An empty name sends nothing.
     await renameChannel("local", "c1", "   ");
     expect(vi.mocked(rpc).mock.calls.filter((c) => c[1] === "channel.update")).toHaveLength(1);
+  });
+
+  it("sets how many replies pause a channel", async () => {
+    const sent: unknown[] = [];
+    answers["channel.update"] = (params) => sent.push(params);
+    await setPauseAfter("local", "c1", 0);
+    expect(sent).toEqual([{ id: "c1", pause_after: 0 }]);
   });
 
   it("marks a channel read up to its last post", async () => {

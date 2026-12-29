@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use moonlet_proto::methods::{ChannelCreate, ChannelPost};
-use moonlet_proto::types::{Answer, Author, Channel, ChannelDigest, ChannelDigestLine, ChannelFile, ChannelPause, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, Post, PostKind};
+use moonlet_proto::types::{Answer, Author, Channel, ChannelDigest, ChannelDigestLine, ChannelFile, ChannelPause, ChannelPinned, ChannelRow, ChannelState, ChannelStateWord, DecisionState, PAUSE_AFTER, Post, PostKind};
 
 /// The most files of a post.
 pub const FILES_PER_POST: usize = 10;
@@ -24,8 +24,6 @@ pub const POSTS_PER_HOUR: usize = 30;
 pub const DIGEST_HOUR: i64 = 8;
 const DIGEST_FILE: &str = "digest.json";
 
-/// Teammate posts in a row without the user that pause a channel (X145).
-pub const RUNAWAY_REPLIES: usize = 12;
 const HOUR_MS: u64 = 3_600_000;
 
 /// The most characters of a channel's name.
@@ -106,6 +104,7 @@ impl Channels {
             last_seq: 0,
             paused: None,
             run_from: 0,
+            pause_after: PAUSE_AFTER,
             talking_with: vec![],
         };
         self.save(&channel)?;
@@ -113,9 +112,9 @@ impl Channels {
         Ok(channel)
     }
 
-    /// Renames channel `id`, which changes its slug, sets its goal, and sets
-    /// its teammates; what is none stays.
-    pub fn update(&self, id: &str, name: Option<&str>, goal: Option<&str>, teammates: Option<Vec<String>>) -> Result<Channel> {
+    /// Renames channel `id`, which changes its slug, sets its goal, its
+    /// teammates and how many replies pause it; what is none stays.
+    pub fn update(&self, id: &str, name: Option<&str>, goal: Option<&str>, teammates: Option<Vec<String>>, pause_after: Option<u32>) -> Result<Channel> {
         let named = name.map(named).transpose()?;
         let mut held = self.held.lock().unwrap();
         let at = held.iter().position(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
@@ -134,6 +133,9 @@ impl Channels {
             let mut seen = std::collections::HashSet::new();
             teammates.retain(|t| seen.insert(t.clone()));
             changed.teammates = teammates;
+        }
+        if let Some(n) = pause_after {
+            changed.pause_after = n;
         }
         self.save(&changed)?;
         held[at].channel = changed.clone();
@@ -311,9 +313,9 @@ impl Channels {
         }
     }
 
-    /// Pauses channel `id` when its teammates posted [`RUNAWAY_REPLIES`]
-    /// times in a row without the user, with a post from moonlet naming
-    /// them (`names`: id and name); returns that post.
+    /// Pauses channel `id` when its teammates posted as often in a row
+    /// without the user as its `pause_after` says, with a post from moonlet
+    /// naming them (`names`: id and name); returns that post.
     pub fn pause_if_runaway(&self, id: &str, names: &[(String, String)], now: u64) -> Result<Option<Post>> {
         let mut held = self.held.lock().unwrap();
         let h = held.iter_mut().find(|h| h.channel.id == id).with_context(|| format!("no channel {id}"))?;
@@ -329,7 +331,8 @@ impl Channels {
                 _ => None,
             })
             .collect();
-        if run.len() < RUNAWAY_REPLIES {
+        let (traded, limit) = (run.len(), h.channel.pause_after as usize);
+        if limit == 0 || traded < limit {
             return Ok(None);
         }
         let mut who: Vec<&str> = Vec::new();
@@ -339,7 +342,7 @@ impl Channels {
                 who.push(name);
             }
         }
-        let text = format!("{} traded {RUNAWAY_REPLIES} replies without you. Paused.", and_list(&who));
+        let text = format!("{} traded {traded} replies without you. Paused.", and_list(&who));
         self.system(h, text, Some(ChannelPause::Runaway), now).map(Some)
     }
 
@@ -1192,6 +1195,7 @@ mod tests {
             last_seq: 0,
             paused: None,
             run_from: 0,
+            pause_after: 12,
             talking_with: vec![],
         };
         assert_eq!(c, want);
@@ -1199,6 +1203,17 @@ mod tests {
         let again = Channels::load(dir.path().to_path_buf());
         assert_eq!(again.list(Some("ws1")), vec![want]);
         assert_eq!(again.list(Some("ws2")), vec![]);
+    }
+
+    /// A channel saved before the user could set it pauses after 12.
+    #[test]
+    fn a_channel_from_before_the_limit_could_be_set_has_12() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("ws1").join("c1");
+        std::fs::create_dir_all(&at).unwrap();
+        let old = r#"{"id":"c1","workspace":"ws1","name":"Board search","slug":"board-search","projects":[],"goal":"","teammates":[],"created_by":{"kind":"user"},"created_at":1,"state":"active","last_seq":0,"run_from":0}"#;
+        std::fs::write(at.join("channel.json"), old).unwrap();
+        assert_eq!(Channels::load(dir.path().to_path_buf()).list(None)[0].pause_after, 12);
     }
 
     #[test]
@@ -1220,13 +1235,13 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         channels.create(made("Wiki sync"), Author::User, "c2".into(), 2).unwrap();
-        let c = channels.update("c1", Some("Board search v2"), None, None).unwrap();
+        let c = channels.update("c1", Some("Board search v2"), None, None, None).unwrap();
         assert_eq!((c.name.as_str(), c.slug.as_str(), c.goal.as_str()), ("Board search v2", "board-search-v2", "Filter board search by state and owner."));
         // The same slug again is the same channel's, not a clash.
-        assert_eq!(channels.update("c1", Some("Board Search V2!"), None, None).unwrap().slug, "board-search-v2");
-        assert_eq!(channels.update("c1", Some("wiki SYNC"), None, None).unwrap_err().to_string(), "#wiki-sync already exists");
-        assert_eq!(channels.update("c1", Some(" !? "), None, None).unwrap_err().to_string(), "a channel's name needs a letter or a digit");
-        let c = channels.update("c1", None, Some("  Find tasks by key.  "), None).unwrap();
+        assert_eq!(channels.update("c1", Some("Board Search V2!"), None, None, None).unwrap().slug, "board-search-v2");
+        assert_eq!(channels.update("c1", Some("wiki SYNC"), None, None, None).unwrap_err().to_string(), "#wiki-sync already exists");
+        assert_eq!(channels.update("c1", Some(" !? "), None, None, None).unwrap_err().to_string(), "a channel's name needs a letter or a digit");
+        let c = channels.update("c1", None, Some("  Find tasks by key.  "), None, None).unwrap();
         assert_eq!((c.slug.as_str(), c.goal.as_str()), ("board-search-v2", "Find tasks by key."));
         // It outlives the daemon.
         let again = Channels::load(dir.path().to_path_buf());
@@ -1674,7 +1689,7 @@ mod tests {
         let channels = Channels::load(dir.path().to_path_buf());
         channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
         channels.close("c1", 2, vec!["projects/jaunt/board-search.md".into()]).unwrap();
-        channels.update("c1", Some("Search v1"), None, None).unwrap();
+        channels.update("c1", Some("Search v1"), None, None, None).unwrap();
         let again = Channels::load(dir.path().to_path_buf());
         let c = again.list(None).remove(0);
         assert_eq!((c.slug.as_str(), c.summary_pages), ("search-v1", vec!["projects/jaunt/board-search.md".to_string()]));

@@ -286,6 +286,11 @@ export async function setGoal(host: string, id: string, goal: string): Promise<b
   }
 }
 
+/** Sets how many replies between its teammates pause channel `id`; 0 is no limit. */
+export async function setPauseAfter(host: string, id: string, replies: number) {
+  await rpc(host, M.channelUpdate, { id, pause_after: replies }).catch(errorToast);
+}
+
 /** The last change of who is in a channel, by channel, while one is on its way. */
 const changing = new Map<string, Promise<void>>();
 

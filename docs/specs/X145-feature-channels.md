@@ -65,7 +65,8 @@ A channel is a workspace-level conversation about one feature, between the user 
 
 **Runaway pause**
 
-- [ ] After 12 teammate posts in a row in a channel without a post or answer by the user, the channel pauses: a system post "<names> traded 12 replies without you. Paused.", and nobody is woken. System posts are moonlet's (author `moonlet`), shown as notices. (`twelve_teammate_posts_pause_the_channel`)
+- [ ] After 12 teammate posts in a row, or as many as the user set, in a channel without a post or answer by the user, the channel pauses: a system post "<names> traded <n> replies without you. Paused.", and nobody is woken. System posts are moonlet's (author `moonlet`), shown as notices. (`twelve_teammate_posts_pause_the_channel`)
+- [ ] The user sets how many posts pause a channel (`channel.update` `pause_after`, 12 until set); 0 is no limit. A change leaves a pause under way as it is, and a limit lowered below what was traded already pauses the channel at the next teammate post. A phone does not set it. (`the_user_sets_how_many_replies_pause_a_channel`, `a_channel_from_before_the_limit_could_be_set_has_12`, `a_phone_takes_part_in_channels_but_does_not_move_them`)
 - [ ] `channel.resume` (**Let them continue**) and any post by the user end the pause and restart the count. `channel.stop` (**Stop**) interrupts every channel chat of the channel and keeps it paused until the user posts. An answer by the user restarts the count without ending a pause; `channel.resume` after a Stop is refused with "#<slug> was stopped: post to start it again". (`twelve_teammate_posts_pause_the_channel`)
 
 **Sessions and tasks**
@@ -117,7 +118,7 @@ X146 (Mac) and X147 (phone).
 | `channel.read {id, before?, kinds?, waiting?}` | app, phone | posts, paged; with `waiting`, every one that waits for the user (`what_waits_is_read_however_much_was_settled_since`) |
 | `channel.pinned {id}` | app, phone | pinned state |
 | `channel.create {workspace, name, projects?, goal, teammates, task?}` | app, phone, teammate | the channel |
-| `channel.update {id, name?, goal?, teammates?}` | app, phone | a phone may not change projects |
+| `channel.update {id, name?, goal?, teammates?, pause_after?}` | app, phone | a phone may not change projects or `pause_after` |
 | `channel.post {id, text, kind?, to?, options?, files?: [{sha256, name}]}` | app, phone | the post |
 | `channel.answer {id, post, option? \| text?}` | app, phone | |
 | `channel.teammate_post {terminal, token, channel, text, kind?, to?, options?, files?}` | teammate's chat (`moonlet channel post <slug>`) | the post; `channel` is the slug, `to` names |

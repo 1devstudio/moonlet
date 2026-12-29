@@ -1791,7 +1791,8 @@ impl SessionManager {
         Ok(c)
     }
 
-    /// The user renames channel `req.id` or edits its goal (X145). A new
+    /// The user renames channel `req.id`, or edits its goal, its teammates or
+    /// how many replies pause it (X145). A new
     /// slug is posted in the feed, for its teammates to post by.
     pub fn channel_update(&self, req: methods::ChannelUpdate) -> Result<moonlet_proto::types::Channel> {
         let was = self.channel(&req.id)?;
@@ -1807,7 +1808,7 @@ impl SessionManager {
         };
         let starts = self.chat_starts.lock().unwrap_or_else(|e| e.into_inner());
         // Saved first: an edit that is refused ends nothing.
-        let c = self.channels.update(&req.id, req.name.as_deref(), req.goal.as_deref(), req.teammates.clone())?;
+        let c = self.channels.update(&req.id, req.name.as_deref(), req.goal.as_deref(), req.teammates.clone(), req.pause_after)?;
         self.end_chats(self.team.channel_chats().into_iter().filter(removed).map(|k| k.chat));
         self.team.end_channel_chats(removed);
         drop(starts);
@@ -8976,7 +8977,7 @@ done
             if closed {
                 mgr.channels.close(&c.id, 1, vec![]).unwrap();
             } else {
-                mgr.channels.update(&c.id, None, None, Some(vec![])).unwrap();
+                mgr.channels.update(&c.id, None, None, Some(vec![]), None).unwrap();
             }
             let (mgr, chats, restored) = started_again(home.path(), mgr, chats, false).await;
             assert_eq!((restored, chat_titles(&mgr)), (2, vec!["Bob".to_string()]), "closed: {closed}");
@@ -9581,7 +9582,7 @@ done
         assert!(!heard(noas, "Tests stay under a minute."));
 
         // Out of the channel, Noa is not talked with; Bob was before.
-        mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone()]) }).unwrap();
+        mgr.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone()]) }).unwrap();
         assert_eq!(next(&c.id), [bob.id.clone()]);
 
         // The only teammate of a channel is who a first message is for.
@@ -9642,7 +9643,7 @@ done
         let (bob, noa, dieter) = (hire("Bob"), hire("Noa"), hire("Dieter"));
         let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![noa.clone()], task: None }).unwrap();
         let user = |text: &str| mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: text.into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
-        let members = |ids: &[&String]| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) }).unwrap();
+        let members = |ids: &[&String]| mgr.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) }).unwrap();
         let next = || mgr.channel_list(None).remove(0).follow_up;
 
         user("What is left to do?");
@@ -10228,6 +10229,53 @@ done
         assert!(got(bobs, "> @Bob carry on"));
     }
 
+    /// X145: the user sets how many posts pause a channel, or that none do;
+    /// what is set outlives other edits.
+    #[tokio::test]
+    async fn the_user_sets_how_many_replies_pause_a_channel() {
+        use moonlet_proto::types::ChannelPause;
+        let (_repo, _home, mgr, _chats) = structured().await;
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Senior engineer".into(), ..Default::default() }).unwrap();
+        let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![], goal: String::new(), teammates: vec![bob.id.clone()], task: None }).unwrap();
+        assert_eq!(c.pause_after, 12);
+        mgr.channel_post(methods::ChannelPost { id: c.id.clone(), text: "@Bob go".into(), kind: None, to: vec![], options: vec![], files: vec![] }, bin).unwrap();
+        let chat = mgr.terminals.list().into_iter().find(|i| i.chat).unwrap().id;
+        let token = mgr.team.token(&bob.id).unwrap();
+        let say = |times: usize| {
+            for _ in 0..times {
+                let req = methods::ChannelTeammatePost { terminal: chat, token: String::new(), channel: "board-search".into(), text: "Update".into(), kind: None, to: vec![], options: vec![], files: vec![] };
+                mgr.channel_teammate_post(chat, &token, req, bin).unwrap();
+            }
+        };
+        let set = |pause_after: Option<u32>, goal: Option<&str>| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: goal.map(Into::into), teammates: None, pause_after }).unwrap();
+        let paused = || mgr.channel_list(None)[0].channel.paused;
+        let last = || mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], waiting: false, limit: Some(1) }).unwrap().remove(0).text;
+
+        assert_eq!(set(Some(3), None).pause_after, 3);
+        assert_eq!(set(None, Some("Find any task.")).pause_after, 3);
+        say(2);
+        assert_eq!(paused(), None);
+        say(1);
+        assert_eq!(paused(), Some(ChannelPause::Runaway));
+        assert_eq!(last(), "Bob traded 3 replies without you. Paused.");
+
+        // No limit: more than the usual 12 go by.
+        mgr.channel_resume(&c.id).unwrap();
+        set(Some(0), None);
+        say(14);
+        assert_eq!(paused(), None);
+
+        // Lowered below what was traded already: the next post pauses it, and
+        // the notice gives the number there were.
+        set(Some(6), None);
+        assert_eq!(paused(), None);
+        say(1);
+        assert_eq!(paused(), Some(ChannelPause::Runaway));
+        assert_eq!(last(), "Bob traded 15 replies without you. Paused.");
+    }
+
     /// X145: what a channel's session asks to use shows on its channel, which
     /// then waits on the user, until it is answered; it is answered once.
     #[tokio::test]
@@ -10788,13 +10836,13 @@ done
             let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
             let (m, id) = (mgr.clone(), c.id.clone());
             let left = comes_during(&bob.workspace, LocalWrite::Wake, move || {
-                m.channel_update(methods::ChannelUpdate { id, name: None, goal: None, teammates: Some(vec![]) }).unwrap();
+                m.channel_update(methods::ChannelUpdate { pause_after: None, id, name: None, goal: None, teammates: Some(vec![]) }).unwrap();
             });
             post(&mgr, &c.id, text);
             left.lock().unwrap().take().unwrap().join().unwrap();
             assert_eq!(chat_titles(&mgr), Vec::<String>::new());
 
-            mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone()]) }).unwrap();
+            mgr.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone()]) }).unwrap();
             let (m, id) = (mgr.clone(), c.id.clone());
             let closed = comes_during(&bob.workspace, LocalWrite::Wake, move || {
                 m.channel_close(methods::ChannelClose { id, summary: "Done.".into() }).unwrap();
@@ -10817,7 +10865,7 @@ done
             let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
             let hire = |name: &str| mgr.hire_teammate(TeamHire { workspace: bob.workspace.clone(), name: name.into(), role: "QA".into(), ..Default::default() }).unwrap().id;
             let (noa, dieter) = (hire("Noa"), hire("Dieter"));
-            let members = |ids: &[&String]| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) }).unwrap();
+            let members = |ids: &[&String]| mgr.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) }).unwrap();
             let row = || mgr.channel_list(None).into_iter().find(|r| r.channel.id == c.id).unwrap();
             members(&[&bob.id, &noa, &dieter]);
             // The fake agent answers "queue this" with nothing: its turn goes on.
@@ -10889,7 +10937,7 @@ done
         let bin = Path::new("/opt/moonlet");
         let (bob, c) = bob_and_his_channel(repo.path(), &mgr).await;
         let noa = mgr.hire_teammate(TeamHire { workspace: bob.workspace.clone(), name: "Noa".into(), role: "QA".into(), ..Default::default() }).unwrap();
-        mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone(), noa.id.clone()]) }).unwrap();
+        mgr.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(vec![bob.id.clone(), noa.id.clone()]) }).unwrap();
         let chat = || mgr.terminals.list().into_iter().filter(|i| i.chat).map(|i| i.id).collect::<Vec<_>>();
         let said = |id: TerminalId, text: &str| chats.state(id).unwrap().items.iter().filter(|i| i.kind == "user" && i.text.contains(text)).count();
         let done = |id: TerminalId| chats.state(id).is_ok_and(|st| st.status == "done" && st.queued.is_empty());
@@ -10936,7 +10984,7 @@ done
         post(&mgr, &c.id, "@Bob build it");
         assert_eq!(chat_titles(&mgr), ["Bob · #board-search"]);
 
-        let refused = mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: Some("wiki sync".into()), goal: None, teammates: Some(vec![]) });
+        let refused = mgr.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: Some("wiki sync".into()), goal: None, teammates: Some(vec![]) });
         assert_eq!(refused.unwrap_err().to_string(), "#wiki-sync already exists");
         assert_eq!(mgr.channel(&c.id).unwrap().teammates, [bob.id]);
         assert_eq!(chat_titles(&mgr), ["Bob · #board-search"]);
@@ -10953,7 +11001,7 @@ done
         let bin = Path::new("/opt/moonlet");
         let bob = mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: "Bob".into(), role: "Engineer".into(), ..Default::default() }).unwrap();
         let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None }).unwrap();
-        let update = |name: Option<&str>, goal: Option<&str>| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: name.map(Into::into), goal: goal.map(Into::into), teammates: None });
+        let update = |name: Option<&str>, goal: Option<&str>| mgr.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: name.map(Into::into), goal: goal.map(Into::into), teammates: None });
         let last = || mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], waiting: false, limit: Some(1) }).unwrap();
 
         assert_eq!(update(Some("Board search v2"), None).unwrap().slug, "board-search-v2");
@@ -10982,7 +11030,7 @@ done
         let hire = |name: &str, all: Option<bool>| mgr.hire_teammate(TeamHire { workspace: ws.clone(), name: name.into(), role: "Engineer".into(), all_projects: all, ..Default::default() }).unwrap();
         let (bob, noa, ida) = (hire("Bob", None), hire("Noa", None), hire("Ida", Some(false)));
         let c = mgr.channel_create(methods::ChannelCreate { workspace: ws.clone(), name: "Board search".into(), projects: vec![r.id.clone()], goal: String::new(), teammates: vec![bob.id.clone()], task: None }).unwrap();
-        let members = |ids: &[&str]| mgr.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) });
+        let members = |ids: &[&str]| mgr.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(ids.iter().map(|i| i.to_string()).collect()) });
         let texts = || mgr.channel_read(methods::ChannelRead { id: c.id.clone(), before: None, kinds: vec![], waiting: false, limit: None }).unwrap().into_iter().filter(|p| p.author == Author::Moonlet).map(|p| p.text).collect::<Vec<_>>();
 
         // Ida may work in no project, and is in the channel all the same.

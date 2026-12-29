@@ -12,7 +12,7 @@ import { summaryBar } from "../lib/channelPinned";
 import { answerPost, channelBoxes, channelsOf, decidePost, inviteTeammate, loadEarlier, membersOf, pinnedOf, postsOf, renameChannel, reopenChannel, resumeChannel, sendBox, stopChannel, useChannels } from "../lib/channelStore";
 import { boardColumn } from "../lib/channelTasks";
 import { followUps, taskOwner, WAKE_HINT, wakeTargets } from "../lib/channelWakes";
-import { channelBars, inviteMenu, named, runningLine } from "../lib/channels";
+import { channelBars, inviteMenu, named, runningLine, replyPicks } from "../lib/channels";
 import { cx } from "../lib/cx";
 import type { Post, Session } from "../lib/protocol";
 import { selectSession, sessionState, useStore } from "../lib/store";
@@ -453,6 +453,11 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                           <Button size="sm" variant="primary" onClick={() => void stopChannel(host, id)}>
                             Stop
                           </Button>
+                          {replyPicks(c) && (
+                            <Button size="sm" variant="ghost" onClick={() => show("agents")}>
+                              Change limit
+                            </Button>
+                          )}
                         </>
                       ) : (
                         <Button size="sm" variant="primary" onClick={() => updateTeammate(host, { id: b.teammate, raise_today: b.raiseTo })}>

@@ -534,9 +534,9 @@ export function routineSwitched(t: Teammate, id: string, on: boolean): TeamPatch
   return { id: t.id, routines: all.map((o) => (o.id === id ? { ...o, on } : o)) };
 }
 
-/** The picks of a limit: the design's two, the teammate's own when it is
- *  neither, and No limit (0). */
-export function limitPicks(current: number | null | undefined, usual: readonly [number, number], label: (n: number) => string): { value: number; label: string; on: boolean }[] {
+/** The picks of a limit: the usual ones, the current one when it is none of
+ *  them, and No limit (0). */
+export function limitPicks(current: number | null | undefined, usual: readonly number[], label: (n: number) => string): { value: number; label: string; on: boolean }[] {
   const now = current ?? 0;
   const values = [...new Set([...usual, ...(now ? [now] : [])])].sort((a, b) => a - b);
   return [...values.map((v) => ({ value: v, label: label(v), on: v === now })), { value: 0, label: "No limit", on: now === 0 }];

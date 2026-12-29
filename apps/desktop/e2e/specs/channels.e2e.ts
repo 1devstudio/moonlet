@@ -118,6 +118,16 @@ describe("feature channels", () => {
     await browser.waitUntil(async () => (await left()).every(Boolean), { timeout: 5_000, timeoutMsg: "the feed never reached its end" });
   });
 
+  it("sets how many replies pause the channel", async () => {
+    const limit = () => rpc<{ slug: string; pause_after: number }[]>(w, "channel.list", {}).find((c) => c.slug === "board-search")!.pause_after;
+    const pick = (label: string) => $(`//div[@role="radiogroup"][@aria-label="Replies without you"]//button[normalize-space()="${label}"]`);
+    await $('//aside[@aria-label="Channel panel"]//button[@role="tab"][normalize-space()="Agents"]').click();
+    await expect(pick("12")).toHaveAttribute("aria-checked", "true");
+    await pick("No limit").click();
+    await expect(pick("No limit")).toHaveAttribute("aria-checked", "true", { wait: 10_000 });
+    expect(limit()).toBe(0);
+  });
+
   it("closes a channel", async () => {
     await $('//aside[@aria-label="Channel panel"]//button[normalize-space()="Close channel"]').click();
     await expect($(`${dialog}//textarea[@aria-label="Summary"]`)).toBeEnabled({ wait: 10_000 });

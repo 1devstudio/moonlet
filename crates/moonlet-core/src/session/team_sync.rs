@@ -4240,7 +4240,7 @@ mod tests {
         h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
         h.sync();
         let c = channel_of(&h.book, &mira).await;
-        h.book.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![mira.id.clone(), noa.id.clone(), bob.id.clone()]) }).unwrap();
+        h.book.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(vec![mira.id.clone(), noa.id.clone(), bob.id.clone()]) }).unwrap();
         let before = notices(&h.book, &c.id).len();
         h.mini.move_home(&mira.id, "air", 1).unwrap();
         h.mini.move_home(&noa.id, "mini", 1).unwrap();
@@ -4274,7 +4274,7 @@ mod tests {
         h.mini.set_team_sync(&ws(&h.mini), true).unwrap();
         h.sync();
         let c = channel_of(&h.book, &mira).await;
-        h.book.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(vec![mira.id.clone(), noa.id.clone(), bob.id.clone()]) }).unwrap();
+        h.book.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(vec![mira.id.clone(), noa.id.clone(), bob.id.clone()]) }).unwrap();
         post(&h.book, &c.id, "@Mira @Noa build it");
         assert_eq!(titles(&h.book), ["Mira · #board-search", "Noa · #board-search"]);
         let before = notices(&h.book, &c.id).len();
@@ -4461,7 +4461,7 @@ mod tests {
         let refused = "Noa runs on Air; channels reach only the teammates of this host for now";
         let made = methods::ChannelCreate { workspace: ws(&h.book), name: "Search QA".into(), projects: c.projects.clone(), goal: String::new(), teammates: vec![mira.id.clone(), noa.id.clone()], task: None };
         assert_eq!(h.book.channel_create(made).unwrap_err().to_string(), refused);
-        let with = |ids: Vec<String>| h.book.channel_update(methods::ChannelUpdate { id: c.id.clone(), name: None, goal: None, teammates: Some(ids) });
+        let with = |ids: Vec<String>| h.book.channel_update(methods::ChannelUpdate { pause_after: None, id: c.id.clone(), name: None, goal: None, teammates: Some(ids) });
         assert_eq!(with(vec![mira.id.clone(), noa.id.clone()]).unwrap_err().to_string(), refused);
 
         h.mini.move_home(&mira.id, "air", 1).unwrap();
