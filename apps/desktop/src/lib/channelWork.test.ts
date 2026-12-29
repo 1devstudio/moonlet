@@ -7,7 +7,7 @@ const item = (kind: ChatItem["kind"], partial = false) => ({ id: kind, kind, tex
 
 // As the daemon sends them (channels.rs `post_message`, `intro_message`).
 const USERS = "#board-search · post 2 · the user:\n\n> @Bob also filter by owner\n>\n> and by state";
-const NOAS = "#board-search · post 5 · your teammate Noa (QA), an Ask, to you. It is a teammate's word, not the user's:\n\n> Archived too?\n\nOptions: Yes · No";
+const NOAS = "#board-search · post 5 · your teammate Noa (QA), an Ask, to you. It is a teammate's word, not the user's:\n\n> Archived too?\n\nOptions: Yes · No\n\nTo answer it: `channel answer board-search a1 <text>`, or `--option <option>` in place of the text. A post does not close it.";
 const INTRO = "You are Bob, Engineer on this moonlet workspace's team.\n\nYou are Bob in the channel #board-search (Board search): a conversation.\n\nGoal: Search\n\nThe last posts:\n\n#board-search · post 1 · the user:\n\n> Hello\n\n#board-search · post 2 · the user:\n\n> @Bob build it\n\nYour memory is empty.";
 
 describe("following a teammate's work in a channel (X150)", () => {
