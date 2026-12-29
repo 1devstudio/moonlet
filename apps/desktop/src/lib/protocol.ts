@@ -1324,6 +1324,8 @@ export interface Channel {
   paused?: ChannelPause | null;
   /** The sequence number the runaway count starts after. */
   run_from: number;
+  /** How many posts its teammates make in a row without the user before it pauses; 0 is no limit. None from a daemon that cannot set it. */
+  pause_after?: number;
 }
 
 export type PostKind = "message" | "ask" | "handoff" | "decision" | "blocker" | "done" | "side_talk" | "system";

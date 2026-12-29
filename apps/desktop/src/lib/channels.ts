@@ -1,5 +1,5 @@
 import type { AgentState, Channel, ChannelRow, Project, Session, Teammate } from "./protocol";
-import { dollars, limitCard } from "./team";
+import { dollars, limitCard, limitPicks } from "./team";
 
 /** What a channel's row in the sidebar shows (X146). */
 export interface ChannelRowView {
@@ -145,13 +145,18 @@ export type ChannelBar = { kind: "runaway" | "stopped"; text: string } | { kind:
 /** The bars above a channel's composer (X146): its runaway pause or Stop, and each of its teammates at the daily limit with the raise. None once archived. */
 export function channelBars(c: Channel, team: readonly Teammate[]): ChannelBar[] {
   if (c.state === "archived") return [];
-  const pause: ChannelBar[] = c.paused === "runaway" ? [{ kind: "runaway", text: "Teammates traded 12 replies without you. Paused." }] : c.paused === "stopped" ? [{ kind: "stopped", text: "Stopped. Post to start it again." }] : [];
+  const pause: ChannelBar[] = c.paused === "runaway" ? [{ kind: "runaway", text: "Teammates traded replies without you. Paused." }] : c.paused === "stopped" ? [{ kind: "stopped", text: "Stopped. Post to start it again." }] : [];
   const limits = team.flatMap((t): ChannelBar[] => {
     const card = c.teammates.includes(t.id) ? limitCard(t) : null;
     return card ? [{ kind: "limit", teammate: t.id, text: `${t.name} is at its daily limit · ${dollars(t.spent_today ?? 0)} of ${dollars(t.limit_today ?? 0)} spent today`, raise: card.raise, raiseTo: card.raiseTo }] : [];
   });
   return [...pause, ...limits];
 }
+
+const REPLY_LIMITS = [6, 12, 30] as const;
+
+/** The picks of how many replies pause channel `c` (X146); null once archived, and from a daemon that cannot set it. */
+export const replyPicks = (c: Channel) => (c.state === "archived" || c.pause_after === undefined ? null : limitPicks(c.pause_after, REPLY_LIMITS, String));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

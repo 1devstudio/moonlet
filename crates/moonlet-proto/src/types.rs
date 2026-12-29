@@ -1557,7 +1557,7 @@ pub enum Author {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelPause {
-    /// Its teammates traded 12 replies without the user; **Let them
+    /// Its teammates traded [`Channel::pause_after`] replies without the user; **Let them
     /// continue** or a post by the user ends it.
     Runaway,
     /// The user pressed **Stop**; a post by the user ends it.
@@ -1609,11 +1609,22 @@ pub struct Channel {
     /// post, answer or **Let them continue**.
     #[serde(default)]
     pub run_from: u64,
+    /// How many posts its teammates make in a row without the user before
+    /// it pauses; 0 is no limit.
+    #[serde(default = "default_pause_after")]
+    pub pause_after: u32,
     /// Whom the user last talked with here, by id: whom a post of the user's
     /// woke, whose Ask or Decision the user settled, or who posted
     /// to the user since.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub talking_with: Vec<String>,
+}
+
+/// What a channel's [`Channel::pause_after`] is until the user sets it.
+pub const PAUSE_AFTER: u32 = 12;
+
+fn default_pause_after() -> u32 {
+    PAUSE_AFTER
 }
 
 /// A task a teammate made from its chat in a channel (X145).

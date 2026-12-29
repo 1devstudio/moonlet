@@ -6,9 +6,9 @@ import { useShallow } from "zustand/react/shallow";
 import { postActions, shortWhen } from "../lib/channelFeed";
 import { channelAgents, channelChanges, diffText, type taskChip } from "../lib/channelPanel";
 import { pinnedGroups } from "../lib/channelPinned";
-import { answerPermission, answerPost, channelsOf, setGoal, useChannels } from "../lib/channelStore";
+import { answerPermission, answerPost, channelsOf, setGoal, setPauseAfter, useChannels } from "../lib/channelStore";
 import { channelTaskDetail, channelTaskList, type ChannelTaskLine, type LinkedTask } from "../lib/channelTasks";
-import { channelSessions } from "../lib/channels";
+import { channelSessions, replyPicks } from "../lib/channels";
 import { mateRow } from "../lib/channelWork";
 import { cx } from "../lib/cx";
 import { setMode } from "../lib/mode";
@@ -19,6 +19,7 @@ import { teamOf, useTeam } from "../lib/teamStore";
 import { Markdown, PermissionCard } from "./AgentView";
 import { type Answering, AnswerForm, Mark, type Poster, posterOf } from "./ChannelPost";
 import { TaskGlyph } from "./SessionRowView";
+import { Segmented } from "./settings/controls";
 import { Button, IconButton, Pane, StateGlyph } from "./ui";
 
 export type PanelTab = "channel" | "sessions" | "agents" | "changes";
@@ -264,6 +265,7 @@ export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, se
     );
   }
 
+  const replies = row ? replyPicks(row) : null;
   const tasksLeft = list.rows.filter((t) => !t.done);
   const tasksDone = list.rows.filter((t) => t.done);
   const card = (t: ChannelTaskLine) => <TaskCard key={t.id} t={t} who={t.ownerId ? posterOf(team, t.ownerId) : null} onOpen={() => setTask(t.id)} />;
@@ -362,6 +364,14 @@ export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, se
                 ))}
               </section>
             ))}
+            {replies && (
+              <Pin title="Replies without you">
+                <div className="flex">
+                  <Segmented label="Replies without you" value={String(replies.find((p) => p.on)?.value)} options={replies.map((p) => ({ id: String(p.value), label: p.label }))} onChange={(v) => void setPauseAfter(host, id, Number(v))} />
+                </div>
+                <p className="pt-2 ui-text-11.5 text-faint">After this many posts by its teammates in a row, the channel pauses and asks you. Their daily limits apply too.</p>
+              </Pin>
+            )}
           </>
         )}
         {tab === "channel" && (

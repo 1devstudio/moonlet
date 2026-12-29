@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, named, runningLine, sidebarChannels } from "./channels";
+import { archivedLine, createdCards, channelBars, channelRowView, closeView, channelSessionMark, channelSessions, createParams, channelSlug, inviteMenu, named, replyPicks, runningLine, sidebarChannels } from "./channels";
 import type { AgentState, ChannelRow, Project, Session, Teammate } from "./protocol";
 
 const p = (id: string, name: string): Project => ({ id, name, path: `/${name}`, base_branch: "main" });
@@ -200,7 +200,7 @@ describe("a channel's bars (X146)", () => {
 
   it("a runaway pause asks; a Stop says how to start again", () => {
     const c = row("c1", "board-search", { teammates: ["noa"], paused: "runaway" });
-    expect(channelBars(c, team)).toEqual([{ kind: "runaway", text: "Teammates traded 12 replies without you. Paused." }]);
+    expect(channelBars(c, team)).toEqual([{ kind: "runaway", text: "Teammates traded replies without you. Paused." }]);
     expect(channelBars({ ...c, paused: "stopped" }, team)).toEqual([{ kind: "stopped", text: "Stopped. Post to start it again." }]);
     expect(channelBars({ ...c, paused: null }, team)).toEqual([]);
   });
@@ -210,6 +210,21 @@ describe("a channel's bars (X146)", () => {
     expect(channelBars(c, team)).toEqual([{ kind: "limit", teammate: "bob", text: "Bob is at its daily limit · $20 of $20 spent today", raise: "Raise to $50 for today", raiseTo: 50 }]);
     // An archived channel wakes nobody: no bars.
     expect(channelBars({ ...c, state: "archived", paused: "runaway" }, team)).toEqual([]);
+  });
+});
+
+describe("how many replies pause a channel (X146)", () => {
+  const picks = (pause_after?: number) => replyPicks(row("c1", "board-search", { pause_after }))?.map((p) => [p.value, p.label, p.on]);
+
+  it("offers the usual limits and none, with the channel's own picked", () => {
+    expect(picks(12)).toEqual([[6, "6", false], [12, "12", true], [30, "30", false], [0, "No limit", false]]);
+    expect(picks(0)).toEqual([[6, "6", false], [12, "12", false], [30, "30", false], [0, "No limit", true]]);
+    expect(picks(20)).toEqual([[6, "6", false], [12, "12", false], [20, "20", true], [30, "30", false], [0, "No limit", false]]);
+  });
+
+  it("offers nothing on a host whose moonlet cannot set it, or once archived", () => {
+    expect(picks(undefined)).toBeUndefined();
+    expect(replyPicks(row("c1", "board-search", { pause_after: 12, state: "archived" }))).toBeNull();
   });
 });
 

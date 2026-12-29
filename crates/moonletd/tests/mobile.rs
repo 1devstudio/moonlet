@@ -1518,11 +1518,13 @@ async fn a_phone_takes_part_in_channels_but_does_not_move_them() {
     assert_eq!(phone_event(&mut phone, "channel.post").await["post"]["text"], json!("From the Mac"));
     let Message::Response { result: Some(_), .. } = call_with(&mut phone, 2, "channel.post", json!({ "id": id, "text": "From the phone" })).await else { panic!("a phone posted nothing") };
 
-    let update = json!({ "id": id, "name": "Task search", "goal": "Find any task.", "projects": [], "task": "SAN-9" });
+    let update = json!({ "id": id, "name": "Task search", "goal": "Find any task.", "projects": [], "task": "SAN-9", "pause_after": 0 });
     let Message::Response { result: Some(_), .. } = call_with(&mut phone, 3, "channel.update", update).await else { panic!("a phone renamed no channel") };
     let rows: Value = app.request("channel.list", json!({})).await.unwrap();
     assert_eq!((rows[0]["name"].clone(), rows[0]["goal"].clone()), (json!("Task search"), json!("Find any task.")));
     assert_eq!((rows[0]["projects"].clone(), rows[0].get("task").cloned().unwrap_or(Value::Null)), (json!([project["id"]]), Value::Null));
+    // When it pauses is the Mac's app to set.
+    assert_eq!(rows[0]["pause_after"], json!(12));
 
     // Nor does it reach them: it would post and approve as the user.
     for (n, method, params) in [

@@ -65,7 +65,8 @@ A channel is a workspace-level conversation about one feature, between the user 
 
 **Runaway pause**
 
-- [ ] After 12 teammate posts in a row in a channel without a post or answer by the user, the channel pauses: a system post "<names> traded 12 replies without you. Paused.", and nobody is woken. System posts are moonlet's (author `moonlet`), shown as notices. (`twelve_teammate_posts_pause_the_channel`)
+- [ ] After 12 teammate posts in a row, or as many as the user set, in a channel without a post or answer by the user, the channel pauses: a system post "<names> traded <n> replies without you. Paused.", and nobody is woken. System posts are moonlet's (author `moonlet`), shown as notices. (`twelve_teammate_posts_pause_the_channel`)
+- [ ] The user sets how many posts pause a channel (`channel.update` `pause_after`, 12 until set); 0 is no limit. A change leaves a pause under way as it is, and a limit lowered below what was traded already pauses the channel at the next teammate post. A phone does not set it. (`the_user_sets_how_many_replies_pause_a_channel`, `a_channel_from_before_the_limit_could_be_set_has_12`, `a_phone_takes_part_in_channels_but_does_not_move_them`)
 - [ ] `channel.resume` (**Let them continue**) and any post by the user end the pause and restart the count. `channel.stop` (**Stop**) interrupts every channel chat of the channel and keeps it paused until the user posts. An answer by the user restarts the count without ending a pause; `channel.resume` after a Stop is refused with "#<slug> was stopped: post to start it again". (`twelve_teammate_posts_pause_the_channel`)
 
 **Sessions and tasks**
@@ -118,7 +119,7 @@ X146 (Mac) and X147 (phone).
 | `channel.history {id, teammate}` | app | the teammate's ended chats in the channel (X150) |
 | `channel.pinned {id}` | app, phone | pinned state |
 | `channel.create {workspace, name, projects?, goal, teammates, task?}` | app, phone, teammate | the channel |
-| `channel.update {id, name?, goal?, teammates?}` | app, phone | a phone may not change projects |
+| `channel.update {id, name?, goal?, teammates?, pause_after?}` | app, phone | a phone may not change projects or `pause_after` |
 | `channel.post {id, text, kind?, to?, options?, files?: [{sha256, name}], delivery?}` | app, phone | the post; `delivery` says how it reaches a teammate at work (X150) |
 | `channel.answer {id, post, option? \| text?}` | app, phone | |
 | `channel.teammate_post {terminal, token, channel, text, kind?, to?, options?, files?}` | teammate's chat (`moonlet channel post <slug>`) | the post; `channel` is the slug, `to` names |
@@ -144,7 +145,7 @@ Events: `channel.changed {workspace, id}` and `channel.post {post}`, heard only 
 - Central host: `~/.moonlet/team/.channels/<workspace>/<channel>/channel.json` and `posts.jsonl` (append only), `~/.moonlet/team/.channels/.files/<first two hex>/<sha>`. Folders 0700, files 0600, written whole and renamed.
 - Members: a read cache in the same place, and a queue of unsent writes.
 - Session records gain `channel`. Account state gains read positions.
-- Constants: `RUNAWAY_REPLIES = 12`, `POSTS_PER_HOUR = 30`, `DIGEST_AT = 08:00`, `FILE_MAX = 25 MB`, `FILES_PER_POST = 10`.
+- Constants: `PAUSE_AFTER = 12` (until the user sets the channel's `pause_after`), `POSTS_PER_HOUR = 30`, `DIGEST_AT = 08:00`, `FILE_MAX = 25 MB`, `FILES_PER_POST = 10`.
 
 ## Security considerations
 
