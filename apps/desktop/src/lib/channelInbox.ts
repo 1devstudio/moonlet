@@ -1,8 +1,9 @@
+import { asksTheUser } from "./channelFeed";
 import type { ChannelDigest, ChannelPermission, ChannelRow, Post, Project } from "./protocol";
 import { dollars } from "./team";
 
 /** What waits for the user, as the daemon's needs-you: an unanswered Ask or Blocker a teammate put to nobody in particular, or a proposed Decision. */
-const waitsForYou = (p: Post) => ((p.kind === "ask" || p.kind === "blocker") && !(p.to ?? []).length && !p.answer && p.author.kind !== "user") || p.decision?.state === "proposed";
+const waitsForYou = (p: Post) => (asksTheUser(p) && !p.answer) || p.decision?.state === "proposed";
 
 const names = (ids: string[], known: Pick<Project, "id" | "name">[]) => ids.flatMap((id) => known.find((p) => p.id === id)?.name ?? []);
 

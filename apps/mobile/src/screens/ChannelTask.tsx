@@ -121,9 +121,9 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
             </div>
           ))}
         </Group>
-        <Group title="Open questions" note={String(g.open.length)}>
+        <Group title="Waiting for you" note={g.open.length ? String(g.open.length) : undefined}>
           {alert(failed)}
-          {g.open.length === 0 && <span className="text-[14px] text-muted">Nothing is waiting for an answer.</span>}
+          {g.open.length === 0 && <span className="text-[14px] text-muted">No questions for you.</span>}
           {g.open.map((q) => {
             const asked = pinned.open.find((p) => p.id === q.id);
             if (answering === q.id && asked) return <div key={q.id}>{post(asked)}</div>;
@@ -133,7 +133,7 @@ export function PinnedSheet({ host, c, pinned, nameOf, post, failed, onClose }: 
                   <span className="text-[15px] leading-[1.45]">{q.text}</span>
                   <span className="text-[13px] text-muted">{q.line}</span>
                 </div>
-                {q.yours && !archived && <Btn onClick={() => setAnswering(q.id)}>Answer</Btn>}
+                {!archived && <Btn onClick={() => setAnswering(q.id)}>Answer</Btn>}
               </div>
             );
           })}

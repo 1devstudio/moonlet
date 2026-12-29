@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { attachable, fileSize } from "../lib/channelAttach";
 import { type FeedAt, feedScroll, feedScrolled } from "../lib/channelCompose";
-import { type FeedFilter, feedItems, foldLabel, handoffLine, justCreated, postActions, postOutcome } from "../lib/channelFeed";
+import { askedOf, type FeedFilter, feedItems, foldLabel, handoffLine, justCreated, postActions, postOutcome } from "../lib/channelFeed";
 import { insertMention, mentionAt, mentionRows } from "../lib/channelMention";
 import { agentsLine, taskChip } from "../lib/channelPanel";
 import { summaryBar } from "../lib/channelPinned";
@@ -360,10 +360,15 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                 const who = poster(p);
                 const label = `${KIND[p.kind]?.label ?? "Message"} from ${who.name}`;
                 const handed = handoffLine(p, nameOf);
+                const asked = askedOf(p, nameOf);
+                const quiet = asked?.user === false;
                 if (p.author.kind === "user")
                   return (
                     <article key={p.id} aria-label={label} title={time(p.at)} className="flex flex-col items-end gap-1">
-                      <PostType kind={p.kind} />
+                      <span className="flex max-w-[85%] items-center gap-2 empty:hidden">
+                        <PostType kind={p.kind} quiet={quiet} />
+                        {asked?.to && <span className="min-w-0 truncate ui-text-11.5 text-muted">{asked.to}</span>}
+                      </span>
                       {p.aside && <span className="ui-text-11.5 text-faint">Asked aside</span>}
                       {p.text && (
                         <div className="min-w-0 max-w-[85%] break-words rounded-2xl rounded-br-md bg-raised px-3.5 py-2">
@@ -375,7 +380,7 @@ export function ChannelView({ host, id }: { host: string; id: string }) {
                     </article>
                   );
                 return (
-                  <PostFrame key={p.id} who={who} kind={p.kind} at={p.at} label={label} end={p.aside && <span>Aside · its work went on</span>}>
+                  <PostFrame key={p.id} who={who} kind={p.kind} quiet={quiet} to={asked?.to} at={p.at} label={label} end={p.aside && <span>Aside · its work went on</span>}>
                     <div className="ui-text-14 text-fg">
                       <Markdown text={p.text} mentions={memberNames} />
                     </div>

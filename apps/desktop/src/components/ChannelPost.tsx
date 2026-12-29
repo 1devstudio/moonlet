@@ -25,11 +25,12 @@ export const KIND: Partial<Record<PostKind, { label: string; icon: ReactNode; ed
   done: { label: "Done", icon: <CircleCheck size={12} className="text-merged" /> },
 };
 
-export function PostType({ kind, className }: { kind: PostKind; className?: string }) {
+/** `quiet` in grey: an Ask or a Blocker that is not put to the user. */
+export function PostType({ kind, quiet, className }: { kind: PostKind; quiet?: boolean; className?: string }) {
   const k = KIND[kind];
   if (!k) return null;
   return (
-    <span className={cx("inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border-strong px-1.5 ui-text-11 font-medium text-fg", className)}>
+    <span className={cx("inline-flex h-5 shrink-0 items-center gap-1 rounded border border-border-strong px-1.5 ui-text-11 font-medium", quiet ? "text-muted [&>svg]:text-faint" : "text-fg", className)}>
       {k.icon}
       {k.label}
     </span>
@@ -49,16 +50,17 @@ export function Mark({ who, size }: { who: Poster; size: number }) {
   return who.color ? <WorkspaceMark name={who.name} color={who.color} size={size} /> : null;
 }
 
-/** A teammate's post: the mark, name, role, type and time over what it says. */
-export function PostFrame({ who, kind, at, end, label, children }: { who: Poster; kind: PostKind; at?: number; end?: ReactNode; label: string; children: ReactNode }) {
-  const edge = KIND[kind]?.edge;
+/** A teammate's post: the mark, name, role, type, whom it is `to` and time over what it says; `quiet` as in `PostType`. */
+export function PostFrame({ who, kind, quiet, to, at, end, label, children }: { who: Poster; kind: PostKind; quiet?: boolean; to?: string | null; at?: number; end?: ReactNode; label: string; children: ReactNode }) {
+  const edge = KIND[kind]?.edge && (quiet ? "border-border-strong" : KIND[kind]?.edge);
   return (
     <article aria-label={label} className="flex flex-col gap-1.5">
       <div className="flex min-w-0 items-center gap-2 ui-text-12.5">
         <Mark who={who} size={18} />
         <span className="truncate font-semibold text-fg">{who.name}</span>
         {who.role && <span className="min-w-0 truncate ui-text-11.5 text-faint">{who.role}</span>}
-        <PostType kind={kind} />
+        <PostType kind={kind} quiet={quiet} />
+        {to && <span className="min-w-0 truncate ui-text-11.5 text-muted">{to}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-2 ui-text-11.5 text-faint">
           {end}
           {at !== undefined && time(at)}
