@@ -145,7 +145,7 @@ Events: `channel.changed {workspace, id}` and `channel.post {post}`, heard only 
 - Central host: `~/.moonlet/team/.channels/<workspace>/<channel>/channel.json` and `posts.jsonl` (append only), `~/.moonlet/team/.channels/.files/<first two hex>/<sha>`. Folders 0700, files 0600, written whole and renamed.
 - Members: a read cache in the same place, and a queue of unsent writes.
 - Session records gain `channel`. Account state gains read positions.
-- Constants: `RUNAWAY_REPLIES = 12`, `POSTS_PER_HOUR = 30`, `DIGEST_AT = 08:00`, `FILE_MAX = 25 MB`, `FILES_PER_POST = 10`.
+- Constants: `PAUSE_AFTER = 12` (until the user sets the channel's `pause_after`), `POSTS_PER_HOUR = 30`, `DIGEST_AT = 08:00`, `FILE_MAX = 25 MB`, `FILES_PER_POST = 10`.
 
 ## Security considerations
 

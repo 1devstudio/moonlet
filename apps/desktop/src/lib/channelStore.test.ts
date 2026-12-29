@@ -104,12 +104,17 @@ describe("the channels the app keeps (X146)", () => {
 
   it("keeps the last of two quick picks, though the host is slower with the first", async () => {
     let kept = 12;
+    let answerFirst = () => {};
+    const first = new Promise<void>((r) => (answerFirst = r));
     answers["channel.update"] = async (params) => {
       const { pause_after } = params as { pause_after: number };
-      if (pause_after === 30) await new Promise((r) => setTimeout(r, 20));
+      if (pause_after === 30) await first;
       kept = pause_after;
     };
-    await Promise.all([setPauseAfter("local", "c1", 30), setPauseAfter("local", "c1", 0)]);
+    const picks = [setPauseAfter("local", "c1", 30), setPauseAfter("local", "c1", 0)];
+    await settle();
+    answerFirst();
+    await Promise.all(picks);
     expect(kept).toBe(0);
   });
 
