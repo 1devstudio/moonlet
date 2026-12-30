@@ -593,6 +593,9 @@ async fn approving_on_a_member_with_another_list_replaces_the_accounts() {
                 name, ..
             }))) = app.next_frame().await
                 && name == "heavy.approval_changed"
+                // The event also comes for the MacBook's own approval, back from studio-mini.
+                && approved(&book, &on_book).await
+                    == json!({ "commands": ["pnpm check", "pnpm lint"], "env": ["CI"] })
             {
                 return;
             }
@@ -602,10 +605,6 @@ async fn approving_on_a_member_with_another_list_replaces_the_accounts() {
     assert!(
         heard.is_ok(),
         "the MacBook's app never heard of the approval"
-    );
-    assert_eq!(
-        approved(&book, &on_book).await,
-        json!({ "commands": ["pnpm check", "pnpm lint"], "env": ["CI"] })
     );
 }
 
