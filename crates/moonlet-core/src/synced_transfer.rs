@@ -4101,6 +4101,220 @@ mod tests {
         assert!(!c.head.files.contains_key("team/x.md"));
     }
 
+    /// lap's page `path` has been on every host for 31 days, and the central
+    /// host forgot its stamp. Gives the hosts and the time now.
+    fn an_old_page(path: &str, text: &str) -> (Central, Host, Host, u64) {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write(path, text);
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0).unwrap();
+        let later = T0 + 31 * 86_400_000;
+        crate::synced_folder::prune(&mut c.head, later);
+        (c, lap, mini, later)
+    }
+
+    /// The copies set aside the central host holds.
+    fn copies(c: &Central) -> Vec<&str> {
+        c.head.files.keys().filter(|path| path.starts_with("conflicts/")).map(String::as_str).collect()
+    }
+
+    /// X142: the central host forgets stamps after 30 days, but not that it
+    /// had a version: its author offering it once more is no conflict.
+    #[test]
+    fn a_page_older_than_30_days_changed_on_another_host_leaves_no_copy_set_aside() {
+        let (mut c, mut lap, mut mini, later) = an_old_page("team/naming.md", "kebab-case");
+        mini.write("team/naming.md", "snake_case, always");
+        mini.round(&mut c, later + 1).unwrap();
+        lap.round(&mut c, later + 2).unwrap();
+        assert_eq!(lap.page("team/naming.md").as_deref(), Some("snake_case, always"));
+        assert_eq!(copies(&c), Vec::<&str>::new());
+    }
+
+    /// X142: as above, the page deleted on the other host.
+    #[test]
+    fn a_page_older_than_30_days_deleted_on_another_host_leaves_no_copy_set_aside() {
+        let (mut c, mut lap, mut mini, later) = an_old_page("team/naming.md", "kebab-case");
+        // A second page: a wiki's last page removed by hand comes back.
+        mini.write("team/stays.md", "stays");
+        mini.round(&mut c, later).unwrap();
+        std::fs::remove_file(mini.shared().join("wiki/team/naming.md")).unwrap();
+        mini.round(&mut c, later + 1).unwrap();
+        lap.round(&mut c, later + 2).unwrap();
+        assert_eq!(lap.page("team/naming.md"), None);
+        assert_eq!(copies(&c), Vec::<&str>::new());
+    }
+
+    /// X142 7b: only one host changed the index, so there is nothing to
+    /// merge: the line it removed does not come back.
+    #[test]
+    fn a_line_removed_from_an_index_older_than_30_days_stays_removed() {
+        let (mut c, mut lap, mut mini, later) = an_old_page("index.md", "- [A](team/a.md)\n- [B](team/b.md)\n");
+        mini.write("index.md", "- [A](team/a.md)\n");
+        mini.round(&mut c, later + 1).unwrap();
+        lap.round(&mut c, later + 2).unwrap();
+        mini.round(&mut c, later + 3).unwrap();
+        for (who, host) in [("lap", &lap), ("mini", &mini)] {
+            assert_eq!(host.page("index.md").as_deref(), Some("- [A](team/a.md)\n"), "{who}");
+        }
+    }
+
+    /// X142 6c-central: the central host's own page goes the same way,
+    /// through its round of its own wiki.
+    #[test]
+    fn the_central_hosts_own_page_older_than_30_days_changed_on_a_member_leaves_no_copy_set_aside() {
+        let mut c = Central::new();
+        let mut lap = Host::new("lap");
+        c.write("team/naming.md", "kebab-case");
+        c.own_round(T0);
+        lap.round(&mut c, T0).unwrap();
+        let later = T0 + 31 * 86_400_000;
+        crate::synced_folder::prune(&mut c.head, later);
+        lap.write("team/naming.md", "snake_case, always");
+        lap.round(&mut c, later + 1).unwrap();
+        c.own_round(later + 2);
+        assert_eq!(c.page("team/naming.md").as_deref(), Some("snake_case, always"));
+        assert_eq!(copies(&c), Vec::<&str>::new());
+    }
+
+    /// X142: the 30 days count from when the version was replaced, not from
+    /// when it was made: its author may be away meanwhile.
+    #[test]
+    fn a_host_away_ten_days_after_its_old_page_was_changed_leaves_no_copy_set_aside() {
+        const DAY: u64 = 86_400_000;
+        let (mut c, mut lap, mut mini, later) = an_old_page("team/naming.md", "kebab-case");
+        mini.write("team/naming.md", "snake_case, always");
+        mini.round(&mut c, later + 1).unwrap();
+        for night in 1..=10 {
+            crate::synced_folder::prune(&mut c.head, later + night * DAY);
+        }
+        lap.round(&mut c, later + 10 * DAY + 1).unwrap();
+        assert_eq!(lap.page("team/naming.md").as_deref(), Some("snake_case, always"));
+        assert_eq!(copies(&c), Vec::<&str>::new());
+    }
+
+    /// X142: the central host's daemon starts again before the author's
+    /// round: what it replaced is in the head on its disk.
+    #[test]
+    fn an_old_page_changed_before_the_central_host_restarts_leaves_no_copy_set_aside() {
+        let (mut c, mut lap, mut mini, later) = an_old_page("team/naming.md", "kebab-case");
+        mini.write("team/naming.md", "snake_case, always");
+        mini.round(&mut c, later + 1).unwrap();
+        c.store.keep_head(&c.head).unwrap();
+        c.clock = Log::new("central");
+        c.head = c.store.load(&mut c.clock, later + 2, &c.purges).unwrap();
+        lap.round(&mut c, later + 3).unwrap();
+        assert_eq!(lap.page("team/naming.md").as_deref(), Some("snake_case, always"));
+        assert_eq!(copies(&c), Vec::<&str>::new());
+    }
+
+    /// X142: after a change of central host the new one may never have had
+    /// lap's old page: the copy set aside is all that keeps its text.
+    #[test]
+    fn an_old_page_the_central_host_never_had_is_set_aside_not_lost() {
+        let (_, mut lap, _, later) = an_old_page("team/naming.md", "kebab-case");
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let mut mini = Host::new("mini");
+        mini.write("team/naming.md", "snake_case, always");
+        mini.round(&mut c, later + 1).unwrap();
+        // As its daemon does once the new central host lacks a text.
+        lap.every_blob = true;
+        lap.round(&mut c, later + 2).unwrap();
+        let [copy] = copies(&c)[..] else { panic!("one copy set aside: {:?}", copies(&c)) };
+        assert_eq!(lap.page(copy).as_deref(), Some("kebab-case"));
+        assert_eq!(lap.page("team/naming.md"), Some(marked(copy, "snake_case, always")));
+    }
+
+    /// X142: lap's wiki folder is gone when another host has changed or
+    /// deleted its old page: lap gets what that host made of it, and no copy
+    /// of the text it had is set aside.
+    #[test]
+    fn an_old_page_changed_elsewhere_leaves_no_copy_on_a_host_whose_folder_is_gone() {
+        for gone in [no_wiki_folder, an_empty_wiki_folder, a_wiki_folder_a_chat_made] {
+            for change in [Some("snake_case, always"), None] {
+                let (mut c, mut lap, mut mini, later) = an_old_page("team/naming.md", "kebab-case");
+                mini.write("team/stays.md", "stays");
+                mini.round(&mut c, later).unwrap();
+                match change {
+                    Some(text) => mini.write("team/naming.md", text),
+                    None => std::fs::remove_file(mini.shared().join("wiki/team/naming.md")).unwrap(),
+                }
+                mini.round(&mut c, later + 1).unwrap();
+                gone(&lap.shared());
+                lap.round(&mut c, later + 2).unwrap();
+                mini.round(&mut c, later + 3).unwrap();
+                assert_eq!([lap.page("team/naming.md").as_deref(), mini.page("team/naming.md").as_deref()], [change, change]);
+                assert_eq!(copies(&c), Vec::<&str>::new());
+            }
+        }
+    }
+
+    /// X142: lap's old page is changed on mini, and a host whose wiki folder
+    /// is gone stops before it writes the change. The old text put back there
+    /// is no edit: the change stands, and nothing is set aside.
+    #[test]
+    fn an_old_page_put_back_after_a_stop_leaves_no_copy_set_aside() {
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini, later) = an_old_page("team/naming.md", "kebab-case");
+            mini.write("index.md", "# Wiki\n");
+            for at in [later, later + 10] {
+                mini.round(&mut c, at).unwrap();
+                lap.round(&mut c, at + 1).unwrap();
+                c.own_round(at + 2);
+            }
+            mini.write("team/naming.md", "snake_case, always");
+            mini.round(&mut c, later + 20).unwrap();
+            cut_short(&mut c, &mut lap, on_central, Cut::Stop(1), later + 30);
+            if on_central { c.write("team/naming.md", "kebab-case") } else { lap.write("team/naming.md", "kebab-case") }
+            for at in [later + 40, later + 50] {
+                lap.round(&mut c, at).unwrap();
+                c.own_round(at + 1);
+                mini.round(&mut c, at + 2).unwrap();
+            }
+            for page in [c.page("team/naming.md"), lap.page("team/naming.md"), mini.page("team/naming.md")] {
+                assert_eq!(page.as_deref(), Some("snake_case, always"), "on the central host: {on_central}");
+            }
+            assert_eq!(copies(&c), Vec::<&str>::new(), "on the central host: {on_central}");
+        }
+    }
+
+    /// X142: air's old page is changed or deleted on lap after studio became
+    /// the central host and before its first round, its wiki folder there or
+    /// gone: air offering the page once more sets nothing aside.
+    #[test]
+    fn an_old_page_changed_before_a_new_central_hosts_first_round_leaves_no_copy_set_aside() {
+        let there: fn(&std::path::Path) = |_| ();
+        for folder in [there, no_wiki_folder, an_empty_wiki_folder, a_wiki_folder_a_chat_made] {
+            for change in [Some("snake_case, always"), None] {
+                let mut mini = Central::new();
+                mini.members.extend(["air", "studio"].map(String::from));
+                let (mut lap, mut air, mut before) = (Host::new("lap"), Host::new("air"), Host::new("studio"));
+                air.write("team/naming.md", "kebab-case");
+                air.write("team/stays.md", "stays");
+                for host in [&mut air, &mut lap, &mut before] {
+                    host.round(&mut mini, T0).unwrap();
+                }
+                folder(&before.shared());
+                let mut studio = now_central(before);
+                let later = T0 + 31 * 86_400_000;
+                match change {
+                    Some(text) => lap.write("team/naming.md", text),
+                    None => std::fs::remove_file(lap.shared().join("wiki/team/naming.md")).unwrap(),
+                }
+                lap.round(&mut studio, later).unwrap();
+                air.round(&mut studio, later + 1).unwrap();
+                studio.own_round(later + 2);
+                for page in [studio.page("team/naming.md"), air.page("team/naming.md")] {
+                    assert_eq!(page.as_deref(), change);
+                }
+                assert_eq!(studio.page("team/stays.md").as_deref(), Some("stays"));
+                assert_eq!(copies(&studio), Vec::<&str>::new());
+            }
+        }
+    }
+
     /// Kevin B1: a page is purged while mini is offline, and mini edited it
     /// meanwhile. Back, mini drops both before its round: the page is gone
     /// from its disk and its wiki index, nothing of it reaches the central
@@ -5127,28 +5341,28 @@ mod tests {
     /// its store kept.
     fn written_again_in_part(on_central: bool, cut: Cut) -> (Central, Host, Host) {
         let (mut c, mut lap, mini) = three_in_step();
-        cut_short(&mut c, &mut lap, on_central, cut);
+        cut_short(&mut c, &mut lap, on_central, cut, T0 + 10);
         (c, lap, mini)
     }
 
     /// The wiki folder of `lap` or of the central host gone, and its next
-    /// round cut short, as [`written_again_in_part`] says.
-    fn cut_short(c: &mut Central, lap: &mut Host, on_central: bool, cut: Cut) {
+    /// round, at `at`, cut short, as [`written_again_in_part`] says.
+    fn cut_short(c: &mut Central, lap: &mut Host, on_central: bool, cut: Cut, at: u64) {
         no_wiki_folder(&if on_central { c.shared() } else { lap.shared() });
-        lap.store.flush(T0 + 9).unwrap();
+        lap.store.flush(at - 1).unwrap();
         (c.cut, lap.cut) = if on_central { (Some(cut), None) } else { (None, Some(cut)) };
         let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if on_central {
-                c.own_round(T0 + 10);
+                c.own_round(at);
             } else {
-                lap.round(c, T0 + 10).unwrap();
+                lap.round(c, at).unwrap();
             }
         }));
         assert_eq!(round.is_err(), matches!(cut, Cut::Stop(_)));
         (c.cut, lap.cut) = (None, None);
         match cut {
             Cut::Stop(_) if on_central => c.restart_own(),
-            Cut::Stop(_) => (lap.mine, lap.seen) = load_mine(&lap.store, &mut lap.clock, T0 + 11).unwrap(),
+            Cut::Stop(_) => (lap.mine, lap.seen) = load_mine(&lap.store, &mut lap.clock, at + 1).unwrap(),
             Cut::NoRoom(_) | Cut::ChatStarts => {}
         }
     }
@@ -5173,6 +5387,25 @@ mod tests {
         }
     }
 
+    /// X142 6c: the same of a page of its own older than 30 days, which the
+    /// head keeps as replaced, no longer as seen.
+    #[test]
+    fn a_central_host_whose_wiki_folder_is_gone_goes_on_without_the_text_of_an_old_page() {
+        let (mut c, mut lap, _) = three_in_step();
+        c.write("team/old.md", "old");
+        c.own_round(T0 + 3);
+        lap.round(&mut c, T0 + 4).unwrap();
+        let later = T0 + 31 * 86_400_000;
+        crate::synced_folder::prune(&mut c.head, later);
+        lap.write("team/old.md", "changed on lap");
+        lap.round(&mut c, later).unwrap();
+        c.store.sweep(&c.head, &BTreeSet::new()).unwrap();
+        no_wiki_folder(&c.shared());
+        c.own_round(later + 1);
+        assert_eq!(c.page("team/old.md").as_deref(), Some("changed on lap"));
+        assert_eq!(texts_set_aside(&c), Vec::<String>::new());
+    }
+
     /// X142 6c, 10d: pages of a project this host did not know as its wiki
     /// folder was written again in part, and knows again after the stop, are
     /// deleted on no host.
@@ -5188,7 +5421,7 @@ mod tests {
             lap.round(&mut c, T0 + 4).unwrap();
             c.own_round(T0 + 5);
             *if on_central { &mut c.projects } else { &mut lap.projects } = vec![];
-            cut_short(&mut c, &mut lap, on_central, Cut::Stop(1));
+            cut_short(&mut c, &mut lap, on_central, Cut::Stop(1), T0 + 10);
             *if on_central { &mut c.projects } else { &mut lap.projects } = vec!["shop".into()];
             for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &["team/a.md", "projects/shop/notes.md"]) {
                 assert_eq!(texts, [Some("a\n".to_string()), Some("v1".into())], "{host}, on the central host: {on_central}");
@@ -5372,7 +5605,7 @@ mod tests {
             let (mut c, mut lap, mut mini) = three_in_step();
             mini.write("team/a.md", "a, from mini\n");
             mini.round(&mut c, T0 + 3).unwrap();
-            cut_short(&mut c, &mut lap, on_central, cut);
+            cut_short(&mut c, &mut lap, on_central, cut, T0 + 10);
             if on_central { c.write("team/a.md", "a, from here\n") } else { lap.write("team/a.md", "a, from here\n") }
             for at in [T0 + 20, T0 + 30] {
                 lap.round(&mut c, at).unwrap();
