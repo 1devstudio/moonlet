@@ -1,6 +1,7 @@
 // Channels on the phone (X147): the Channels section of Sessions. What a
 // row says comes from the desktop's `lib/channels`; this adds what only the
 // phone decides.
+import { asksTheUser } from "@desktop/lib/channelFeed";
 import { askText } from "@desktop/lib/askText";
 import { attachable, fileSize } from "@desktop/lib/channelAttach";
 import { channelRowView, inviteMenu, sidebarChannels } from "@desktop/lib/channels";
@@ -84,14 +85,14 @@ export function postHead(p: Post, nameOf: (id: string) => string): { type: strin
 }
 
 /** The row under the nav bar that opens the pinned sheet. */
-export function summaryRow(p: Pick<ChannelPinned, "goal" | "decisions" | "open" | "tasks">): string {
+export function summaryRow(p: Pick<ChannelPinned, "goal" | "decisions" | "open" | "tasks">, archived: boolean): string {
   const n = p.decisions.length;
   const tasks = p.tasks ?? [];
-  const nothing = n === 0 && p.open.length === 0 && tasks.length === 0;
+  const asked = archived ? 0 : p.open.filter(asksTheUser).length;
   return [
     "Goal",
     n === 0 ? "no decisions" : `${n} ${n === 1 ? "decision" : "decisions"}`,
-    !nothing && `${p.open.length} open`,
+    asked > 0 && `${asked} for you`,
     tasks.length ? `${tasks.filter((t) => t.state === "completed").length}/${tasks.length} tasks` : "no tasks yet",
   ]
     .filter(Boolean)

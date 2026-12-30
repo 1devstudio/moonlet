@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { feedItems, filterNote, foldLabel, handoffLine, justCreated, markMentions, postActions, postOutcome, shortWhen } from "./channelFeed";
+import { askedOf, feedItems, filterNote, foldLabel, handoffLine, justCreated, markMentions, postActions, postOutcome, shortWhen } from "./channelFeed";
 import type { Post } from "./protocol";
 
 const post = (seq: number, kind: Post["kind"], who: string | null, at: number): Post => ({
@@ -38,6 +38,16 @@ describe("a channel's feed (X146)", () => {
     expect(shown("all")).toEqual(["day 0", 1, "fold", 3, "day 1", 4, 5, "day 2", 6]);
     expect(filterNote("decisions")).toBe("Side talk is folded");
     expect(filterNote("all")).toBeNull();
+  });
+
+  it("whom an Ask or a Blocker is put to", () => {
+    expect(askedOf(post(1, "ask", "bob", 100), nameOf)).toEqual({ user: true, to: null });
+    expect(askedOf({ ...post(2, "ask", "bob", 100), to: ["noa"] }, nameOf)).toEqual({ user: false, to: "to Noa" });
+    expect(askedOf({ ...post(3, "blocker", "bob", 100), to: ["noa", "ida"] }, nameOf)).toEqual({ user: false, to: "to Noa and Ida" });
+    // The user's own Ask is not the user's to answer.
+    expect(askedOf(post(4, "ask", null, 100), nameOf)).toEqual({ user: false, to: null });
+    // Nothing else is asked of anyone.
+    expect(askedOf({ ...post(5, "handoff", "bob", 100), to: ["noa"] }, nameOf)).toBeNull();
   });
 
   it("what a post asks of the user, and how it was answered", () => {

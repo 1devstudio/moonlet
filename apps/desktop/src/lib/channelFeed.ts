@@ -56,12 +56,21 @@ export function filterNote(filter: FeedFilter): string | null {
   return filter === "all" ? null : "Side talk is folded";
 }
 
+/** Whether Ask or Blocker `p` is put to the user, as the daemon's needs-you: a teammate's, addressed to no other teammate. */
+export const asksTheUser = (p: Post): boolean => (p.kind === "ask" || p.kind === "blocker") && !(p.to ?? []).length && p.author.kind !== "user";
+
+/** Whom Ask or Blocker `p` is put to: the user, or the teammates in `to`; null for any other post. */
+export function askedOf(p: Post, nameOf: (id: string) => string): { user: boolean; to: string | null } | null {
+  if (p.kind !== "ask" && p.kind !== "blocker") return null;
+  return { user: asksTheUser(p), to: p.to?.length ? `to ${list(p.to.map(nameOf))}` : null };
+}
+
 /** What post `p` asks of the user: an Ask's or a Blocker's options, an Ask's **Answer…**, a proposed Decision's Approve and Reject. */
 export function postActions(p: Post, archived: boolean): { options: string[]; answer: boolean; decide: boolean } {
   const none = { options: [], answer: false, decide: false };
   if (archived) return none;
   // The user answers only what is asked of nobody in particular, as the daemon does.
-  if ((p.kind === "ask" || p.kind === "blocker") && !p.answer && !(p.to ?? []).length && p.author.kind !== "user") {
+  if (asksTheUser(p) && !p.answer) {
     return { options: p.options ?? [], answer: true, decide: false };
   }
   if (p.kind === "decision" && p.decision?.state === "proposed") return { ...none, decide: true };

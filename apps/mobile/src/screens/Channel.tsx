@@ -205,7 +205,7 @@ export function ChannelScreen({ host, id }: { host: string; id: string }) {
       {sheet === "close" && <CloseChannelSheet host={host} c={c} onClose={() => setSheet(null)} />}
       {pinned && (
         <button type="button" aria-haspopup="dialog" onClick={() => setSheet("pinned")} className="flex min-h-11 flex-none items-center gap-2 px-4 text-left text-[13px] text-muted">
-          <span className="min-w-0 flex-1 truncate">{summaryRow(pinned)}</span>
+          <span className="min-w-0 flex-1 truncate">{summaryRow(pinned, archived)}</span>
           <ChevronRight size={16} className="flex-none text-faint" />
         </button>
       )}

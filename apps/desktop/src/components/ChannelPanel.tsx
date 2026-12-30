@@ -144,7 +144,7 @@ export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, se
   const states = useStore(useShallow((s) => Object.fromEntries(all.map((x) => [x.id, sessionState(s, host, x.id)]))));
   const sessions = channelSessions(all, id, projects, nameOf, (sid) => states[sid] ?? null);
   const count = sessions.groups.reduce((n, g) => n + g.rows.length, 0);
-  const g = pinnedGroups(pinned, nameOf, when);
+  const g = pinnedGroups(pinned, nameOf, when, archived);
   const gits = useStore(useShallow((s) => Object.fromEntries(all.filter((x) => x.channel === id).map((x) => [x.id, s.git[sesKey(host, x.id)]]))));
   const team = useTeam((s) => teamOf(s, host));
   const changes = channelChanges(all, id, projects, (sid) => gits[sid]);
@@ -424,16 +424,16 @@ export function ChannelPanel({ host, id, pinned, nameOf, archived, chip, tab, se
                 </div>
               ))}
             </Pin>
-            <Pin title="Open questions" count={g.open.length} needs>
-              {g.open.length === 0 && <None>None yet.</None>}
+            <Pin title="Questions for you" count={g.open.length} needs>
+              {g.open.length === 0 && <None>None now.</None>}
               <div className="flex flex-col gap-1">
                 {g.open.map((q) => {
                   const post = pinned.open.find((p) => p.id === q.id);
                   const acts = post && postActions(post, archived);
                   const Icon = q.kind === "Blocker" ? OctagonAlert : MessageCircleQuestion;
                   return (
-                    <div key={q.id} aria-label={q.kind} role="group" className={cx("flex gap-2 rounded-md border px-2 py-1.5", q.yours ? "border-[#5c4a1e] bg-[#1d1a12]" : "border-transparent")}>
-                      <Icon size={13} className={cx("mt-[3px] shrink-0", !q.yours ? "text-faint" : q.kind === "Blocker" ? "text-error" : "text-blocked")} />
+                    <div key={q.id} aria-label={q.kind} role="group" className="flex gap-2 rounded-md border border-[#5c4a1e] bg-[#1d1a12] px-2 py-1.5">
+                      <Icon size={13} className={cx("mt-[3px] shrink-0", q.kind === "Blocker" ? "text-error" : "text-blocked")} />
                       <div className="min-w-0 flex-1">
                         <div className="ui-text-12.5 text-fg">
                           <Markdown text={q.text} kind="task" />

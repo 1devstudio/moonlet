@@ -57,12 +57,15 @@ describe("a post in the feed (X147)", () => {
 
 describe("the summary row (X147)", () => {
   const p = (over: Partial<Post>): Post => ({ id: "p", channel: "c1", seq: 1, author: { kind: "user" }, kind: "decision", text: "x", at: 1, ...over });
+  const asked = (over: Partial<Post>) => p({ kind: "ask", author: { kind: "teammate", id: "bob" }, ...over });
   const task = (state: "completed" | "ready") => ({ id: state, key: "SAN-1", title: "", state });
 
   it("summary row text", () => {
-    expect(summaryRow({ goal: "g", decisions: [p({}), p({}), p({})], open: [p({}), p({})], tasks: [task("completed"), task("completed"), task("ready")] })).toBe("Goal · 3 decisions · 2 open · 2/3 tasks");
-    expect(summaryRow({ goal: "", decisions: [], open: [] })).toBe("Goal · no decisions · no tasks yet");
-    expect(summaryRow({ goal: "", decisions: [p({})], open: [], tasks: [] })).toBe("Goal · 1 decision · 0 open · no tasks yet");
+    expect(summaryRow({ goal: "g", decisions: [p({}), p({}), p({})], open: [asked({}), asked({ kind: "blocker" }), asked({ to: ["noa"] }), asked({ author: { kind: "user" } })], tasks: [task("completed"), task("completed"), task("ready")] }, false)).toBe("Goal · 3 decisions · 2 for you · 2/3 tasks");
+    expect(summaryRow({ goal: "", decisions: [], open: [] }, false)).toBe("Goal · no decisions · no tasks yet");
+    expect(summaryRow({ goal: "", decisions: [p({})], open: [], tasks: [] }, false)).toBe("Goal · 1 decision · no tasks yet");
+    // A closed channel waits for nobody.
+    expect(summaryRow({ goal: "", decisions: [p({})], open: [asked({})], tasks: [] }, true)).toBe("Goal · 1 decision · no tasks yet");
   });
 });
 
