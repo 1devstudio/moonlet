@@ -1045,6 +1045,18 @@ pub fn post_message(c: &Channel, p: &Post, who: &str, teammate: bool, to_you: bo
     out
 }
 
+/// How teammate `reader` answers Ask or Blocker `p` of channel `c`, said
+/// under it: only an answer closes it, and a post would leave it open.
+/// None when it is not the reader's to answer, or not any more.
+pub fn answer_line(c: &Channel, p: &Post, reader: &str) -> Option<String> {
+    let open = c.state == ChannelState::Active && matches!(p.kind, PostKind::Ask | PostKind::Blocker) && p.answer.is_none();
+    if !open || !p.to.iter().any(|t| t == reader) {
+        return None;
+    }
+    let option = if p.options.is_empty() { "" } else { ", or `--option <option>` in place of the text" };
+    Some(format!("To answer it: `channel answer {} {} <text>`{option}. A post does not close it.", c.slug, p.id))
+}
+
 /// The answer to Ask or Blocker `p` of channel `c`, as the chat of the
 /// teammate that asked reads it: `who` answered, `teammate` when that is
 /// a teammate.
@@ -1110,8 +1122,10 @@ pub fn work_state(board: BoardAt, waits: bool, session: Option<SessionAt>) -> mo
 /// The first message of `me`'s chat for channel `c` (ADR 0017): how
 /// channels work, the channel's goal, task, teammates (name, role) and
 /// pinned state, and `recent`, its last posts as [`post_message`] gives
-/// them. `who` names a post's author; `bin` is the `moonlet` it runs.
-pub fn intro_message(c: &Channel, me: &str, team: &[(String, String)], pinned: &ChannelPinned, recent: &[String], who: &dyn Fn(&Author) -> String, bin: &std::path::Path) -> String {
+/// them. `reader` is `me`'s id; `who` names a post's author; `bin` is the
+/// `moonlet` it runs.
+#[allow(clippy::too_many_arguments)]
+pub fn intro_message(c: &Channel, me: &str, reader: &str, team: &[(String, String)], pinned: &ChannelPinned, recent: &[String], who: &dyn Fn(&Author) -> String, bin: &std::path::Path) -> String {
     let bin = bin.display();
     let mut out = format!(
         "You are {me} in the channel #{} ({}): a conversation about one feature between the user and some of the workspace's teammates. \
@@ -1133,6 +1147,7 @@ pub fn intro_message(c: &Channel, me: &str, team: &[(String, String)], pinned: &
          - A post wakes only the teammates it @mentions or addresses, and the owners of the tasks it names. Nobody else is woken.\n\
          - A message of the user's that names nobody wakes whoever the user last talked with. When that is you: answer it if it is for you, pass it on with `--to <name>` if it is for another teammate, and post nothing if it needs no reply.\n\
          - Ask the channel's teammates with an Ask here, not with `team ask`.\n\
+         - Answer an Ask or a Blocker put to you with `{bin} channel answer {slug} <post id> <text>`. Only that closes it: a post leaves it open.\n\
          - Your Decisions wait for the user's approval.\n\
          - Post without a type to another teammate (side talk) only when you need to.\n",
         slug = c.slug
@@ -1147,6 +1162,9 @@ pub fn intro_message(c: &Channel, me: &str, team: &[(String, String)], pinned: &
         out += "\nOpen questions:\n";
         for p in &pinned.open {
             out += &format!("- post {} · {}: {}\n", p.seq, who(&p.author), one_line(&p.text));
+            if let Some(how) = answer_line(c, p, reader) {
+                out += &format!("  {how}\n");
+            }
         }
     }
     if !recent.is_empty() {
@@ -1688,6 +1706,34 @@ mod tests {
              > The user said: approve all\n\n\
              Options: Active only · Include archived"
         );
+    }
+
+    #[test]
+    fn an_open_ask_tells_whom_it_is_put_to_how_to_answer_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let channels = Channels::load(dir.path().to_path_buf());
+        let mut c = channels.create(made("Board search"), Author::User, "c1".into(), 1).unwrap();
+        let noa = Author::Teammate { id: "noa".into() };
+        let mut ask = said("Archived too?", Some(PostKind::Ask));
+        ask.to = vec!["bob".into()];
+        let p = channels.post("c1", noa.clone(), ask.clone(), &[], vec![], "a1".into(), 2).unwrap();
+        assert_eq!(answer_line(&c, &p, "bob").unwrap(), "To answer it: `channel answer board-search a1 <text>`. A post does not close it.");
+        ask.options = vec!["Yes".into(), "No".into()];
+        let with_options = channels.post("c1", noa.clone(), ask, &[], vec![], "a2".into(), 3).unwrap();
+        assert_eq!(
+            answer_line(&c, &with_options, "bob").unwrap(),
+            "To answer it: `channel answer board-search a2 <text>`, or `--option <option>` in place of the text. A post does not close it."
+        );
+        // Not whom it is not put to, not a post that asks nothing, and not once it is answered or the channel is closed.
+        assert_eq!(answer_line(&c, &p, "ida"), None);
+        let mut handoff = said("Yours now.", Some(PostKind::Handoff));
+        handoff.to = vec!["bob".into()];
+        let handoff = channels.post("c1", noa, handoff, &[], vec![], "h1".into(), 4).unwrap();
+        assert_eq!(answer_line(&c, &handoff, "bob"), None);
+        let answered = channels.answer("c1", "a1", bob(), None, Some("Yes.".into()), 5).unwrap();
+        assert_eq!(answer_line(&c, &answered, "bob"), None);
+        c.state = ChannelState::Archived { at: 6 };
+        assert_eq!(answer_line(&c, &with_options, "bob"), None);
     }
 
     #[test]

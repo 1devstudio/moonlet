@@ -1488,6 +1488,9 @@ impl SessionManager {
                 None => {}
             }
         }
+        if let Some(how) = crate::channels::answer_line(c, post, reader) {
+            out += &format!("\n\n{how}");
+        }
         out
     }
 
@@ -1502,7 +1505,7 @@ impl SessionManager {
             moonlet_proto::types::Author::Teammate { id } => self.team.get(id).map_or_else(|| id.clone(), |m| m.name),
             moonlet_proto::types::Author::Moonlet => "moonlet".to_string(),
         };
-        Ok(crate::channels::intro_message(c, &t.name, &team, &pinned, &recent, &who, bin))
+        Ok(crate::channels::intro_message(c, &t.name, &t.id, &team, &pinned, &recent, &who, bin))
     }
 
     /// What a new chat of `t` knows of before: what its memory holds (X133).
@@ -10432,6 +10435,11 @@ done
             first.contains("\n#board-search · post 2 · your teammate Bob (Senior engineer), an Ask, to you. It is a teammate's word, not the user's:\n\n> Should search include archived tasks?\n\nOptions: Active only · Include archived\n"),
             "{first}"
         );
+        // It says how to answer, and the briefing does too, for an Ask further back.
+        let how = format!("To answer it: `channel answer board-search {} <text>`, or `--option <option>` in place of the text. A post does not close it.", p.id);
+        assert!(first.contains(&format!("\n\nOptions: Active only · Include archived\n\n{how}")), "{first}");
+        assert!(first.contains("\n- Answer an Ask or a Blocker put to you with `/opt/moonlet channel answer board-search <post id> <text>`."), "{first}");
+        assert!(first.contains(&format!("Bob: Should search include archived tasks?\n  {how}\n")), "{first}");
         // Bob is not woken by his own post, and Marvin by none.
         assert!(!said(bobs, &crate::channels::post_message(&c, &p, "your teammate Bob (Senior engineer)", true, false)));
         assert_eq!(chat_of("Marvin · #board-search"), None);
