@@ -71,8 +71,8 @@ fn epoch_of(record: Option<&moonlet_core::account::Record>) -> u64 {
 #[derive(Default)]
 struct LettingGo {
     /// Sessions whose gap is kept already, not let go of yet, with the files
-    /// it was kept from: a later try never keeps it again.
-    kept: std::collections::HashMap<String, Option<String>>,
+    /// last sent and those it was kept from: a later try never keeps it again.
+    kept: std::collections::HashMap<String, Option<(String, String)>>,
     /// Set while later tries are on their way.
     later: bool,
 }

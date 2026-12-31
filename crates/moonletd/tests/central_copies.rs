@@ -4656,6 +4656,73 @@ async fn a_bring_whose_copy_keeps_changing_says_so_and_works_once_it_is_quiet() 
     assert!(runs(&book).await && !runs(&mini).await);
 }
 
+/// X73: a file changed before the MacBook looked at a lost session's files
+/// and saved again after it is the MacBook's change alone, so studio-mini
+/// gets it. One studio-mini changed too differs, and each keeps its own.
+#[tokio::test]
+async fn a_file_saved_before_and_after_a_lost_sessions_gap_was_kept_differs_only_if_both_changed_it() {
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/changed.ts"), "sent\n").unwrap();
+    std::fs::write(here.join("src/both.ts"), "sent\n").unwrap();
+    let copy = copy_of(&mini, &made).await;
+    reads(&copy.join("src/changed.ts"), "sent\n").await;
+    reads(&copy.join("src/both.ts"), "sent\n").await;
+    let state = tempfile::tempdir().unwrap();
+    let leftovers = book.home.path().join("sync-leftovers");
+    // Git reads by name: these before the gate, so the look has them as they
+    // were.
+    let script = at_each_look(&leftovers, state.path(), "for f in added changed both; do echo again $n > $f.ts; done");
+    lost_while_away_then(
+        &mini,
+        &mut book,
+        &made,
+        || {
+            for name in ["added.ts", "changed.ts", "both.ts"] {
+                std::fs::write(here.join("src").join(name), "while away\n").unwrap();
+            }
+            when_git_reads_the_gate(&here, state.path(), &script);
+        },
+        |there| std::fs::write(there.join("src/both.ts"), "from studio-mini\n").unwrap(),
+    )
+    .await;
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    let n = std::fs::read_to_string(state.path().join("n")).unwrap().lines().count();
+    let read = |dir: &Path| ["added.ts", "changed.ts", "both.ts"].map(|name| std::fs::read_to_string(dir.join("src").join(name)).unwrap_or_default());
+    let again = format!("again {n}\n");
+    let copy = async || {
+        let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+        copies.into_iter().find(|c| c["session"] == made["id"]).unwrap()
+    };
+    // The next round takes them there.
+    for _ in 0..100 {
+        if read(&there)[..2] == [again.clone(), again.clone()] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(read(&there), [again.clone(), again.clone(), "from studio-mini\n".into()], "{}", copy().await);
+    assert_eq!(read(&here), [again.clone(), again.clone(), again]);
+    assert_eq!(copy().await["differs"], json!(["src/both.ts"]));
+}
+
+/// For [`when_git_reads_the_gate`]: `edit`, with `$n` counting from 1, each
+/// time git has listed the files, until `leftovers` is there. The MacBook
+/// looks before it hears that the session is lost, too; the last time is the
+/// look the leftovers are from. How often is the lines of `state/n`.
+fn at_each_look(leftovers: &Path, state: &Path, edit: &str) -> String {
+    format!(
+        "[ -e '{l}' ] || {{ echo x >> '{s}/n'; n=$(($(wc -l < '{s}/n'))); echo x >> gate.ts; {edit}; }}",
+        l = leftovers.display(),
+        s = state.display()
+    )
+}
+
 /// X73: what the MacBook changed before it looked at a lost session's files
 /// goes to leftovers. What is saved, made or deleted there after that look
 /// keeps its version, also while the worktree isn't a copy yet.
@@ -4678,15 +4745,8 @@ async fn edits_right_after_a_lost_sessions_gap_was_kept_stay_in_its_worktree() {
     }
     let state = tempfile::tempdir().unwrap();
     let leftovers = book.home.path().join("sync-leftovers");
-    // Each time git has listed the files, until the leftovers are there: a
-    // file saved, one made and one deleted. The MacBook looks before it
-    // hears that the session is lost, too; the last time is the look the
-    // leftovers are from.
-    let script = format!(
-        "[ -e '{l}' ] || {{ echo x >> '{s}/n'; n=$(($(wc -l < '{s}/n'))); echo x >> gate.ts; echo after > mine$n.ts; echo after > new$n.ts; rm old$n.ts; }}",
-        l = leftovers.display(),
-        s = state.path().display()
-    );
+    // A file saved, one made and one deleted.
+    let script = at_each_look(&leftovers, state.path(), "echo after > mine$n.ts; echo after > new$n.ts; rm old$n.ts");
     lost_while_away_then(
         &mini,
         &mut book,

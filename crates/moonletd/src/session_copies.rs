@@ -2660,9 +2660,10 @@ impl SessionCopies {
     /// did meanwhile that the central host never got. Files changed since
     /// the last snapshot sent go to a leftovers folder; each transcript's
     /// lines past what was sent are kept as a fork beside it. Gives the
-    /// leftovers folder, when there was anything to keep, and the files it
-    /// looked at: what is changed after them is not in there.
-    pub async fn keep_gap(&self, s: &moonlet_proto::types::Session) -> Result<(Option<PathBuf>, Option<String>)> {
+    /// leftovers folder, when there was anything to keep, and the files last
+    /// sent and those it looked at: what is changed after them is not in
+    /// there.
+    pub async fn keep_gap(&self, s: &moonlet_proto::types::Session) -> Result<(Option<PathBuf>, Option<(String, String)>)> {
         // Never while a send snapshots the same worktree: both use its
         // snapshot index, and one would find the other's lock.
         let lock = self.session_lock(&s.id);
@@ -2727,7 +2728,7 @@ impl SessionCopies {
             }
         }
         match trees {
-            Some((was, now)) => Ok((self.keep_edits(dir, &was, &now).await?, Some(now))),
+            Some((was, now)) => Ok((self.keep_edits(dir, &was, &now).await?, Some((was, now)))),
             None => Ok((None, None)),
         }
     }

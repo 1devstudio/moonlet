@@ -425,6 +425,7 @@ fn internal(e: impl std::fmt::Display) -> RpcError {
 struct InPlace {
     path: String,
     repo: String,
+    sent_base: Option<String>,
     made_from: Option<String>,
 }
 
@@ -978,17 +979,18 @@ impl LiveCopies {
 
     /// [`Self::start`] for session `s`, which this Mac just let go of
     /// (X73): its worktree becomes the copy where it is, with the central
-    /// host's files. `made_from` is the worktree's files as it was let go
-    /// of: a file changed there since keeps its version. A copy of it not
-    /// made yet takes the worktree too.
-    pub fn start_in_place(self: &Arc<Self>, s: &moonlet_proto::types::Session, made_from: Option<String>) -> Result<Copy, RpcError> {
+    /// host's files. `looked` is the files last sent to the central host and
+    /// the worktree's as it was let go of: a file changed there since keeps
+    /// its version. A copy of it not made yet takes the worktree too.
+    pub fn start_in_place(self: &Arc<Self>, s: &moonlet_proto::types::Session, looked: Option<(String, String)>) -> Result<Copy, RpcError> {
         let path = PathBuf::from(&s.path);
         if !path.is_dir() {
             tracing::warn!(session = %s.id, "its worktree is gone: a new copy is made instead");
             return self.start(s.id.clone());
         }
         let repo = self.sessions.project(&s.project_id).map(|p| p.path).unwrap_or_default();
-        self.start_at(s.id.clone(), Some(InPlace { path: s.path.clone(), repo, made_from }))
+        let (sent_base, made_from) = looked.unzip();
+        self.start_at(s.id.clone(), Some(InPlace { path: s.path.clone(), repo, sent_base, made_from }))
     }
 
     fn start_at(self: &Arc<Self>, session: String, in_place: Option<InPlace>) -> Result<Copy, RpcError> {
@@ -1017,6 +1019,7 @@ impl LiveCopies {
                 };
                 k.path = w.path;
                 k.repo = w.repo;
+                k.sent_base = w.sent_base;
                 k.made_from = w.made_from;
                 k.paused = None;
                 k.clone()
@@ -1028,6 +1031,7 @@ impl LiveCopies {
                     session,
                     path: w.path,
                     repo: w.repo,
+                    sent_base: w.sent_base,
                     made_from: w.made_from,
                     ..Kept::default()
                 };
@@ -1401,6 +1405,8 @@ impl LiveCopies {
         // The worktree is at the session's commit; its files follow. A
         // worktree made before and edited since keeps those edits.
         let mut from = self.kept(&k.id).and_then(|kept| kept.made_from).filter(|_| made);
+        // Its own worktree, let go of: what the central host last had of it.
+        let sent = self.kept(&k.id).and_then(|kept| kept.sent_base);
         // Ahead of the session: what the session changed since its commit
         // goes on top of the worktree's files, this Mac's commits and any
         // edit since, which are then offered; a file both changed differs
@@ -1413,7 +1419,8 @@ impl LiveCopies {
         {
             from = Some(git_sync::commit_tree(&repo, &fetched.head).await.map_err(|e| Stop::Paused(format!("{e:#}")))?);
         }
-        let (base, differs) = apply_tries(&self.sessions, &path, from.as_deref(), &fetched.tree, &k.host).await?;
+        let from = from.as_deref().map(|from| (sent.as_deref().unwrap_or(from), from));
+        let (base, differs) = apply_tries(&self.sessions, &path, from, &fetched.tree, &k.host).await?;
         git_sync::set_base_ref(&repo, &k.id, &base)
             .await
             .map_err(|e| Stop::Paused(format!("{e:#}")))?;
@@ -2234,7 +2241,7 @@ impl LiveCopies {
                 None if ahead => git_sync::commit_tree(&repo, &fetched.head).await.map_err(internal)?,
                 None => crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE).await.map_err(|e| internal(unread(e)))?.tree,
             };
-            let (base, differs) = apply_tries(&self.sessions, &path, Some(&from), &fetched.tree, &k.host)
+            let (base, differs) = apply_tries(&self.sessions, &path, Some((&from, &from)), &fetched.tree, &k.host)
                 .await
                 .map_err(|e| match e {
                     Stop::Offline => RpcError::new("disconnected", "the central host is not connected"),
@@ -3956,16 +3963,18 @@ fn setup_command(copy: &Path) -> Option<String> {
 /// fresh snapshot, trying again while the copy changes under it. A file
 /// changed here since tree `from` keeps its version; each try looks for
 /// them again in the snapshot it starts from, so an edit made after an
-/// earlier one is kept. With no `from` the copy takes `theirs` as it is.
-/// Gives the base its files count from and the paths both sides changed.
-async fn apply_tries(sessions: &SessionManager, path: &Path, from: Option<&str>, theirs: &str, host: &str) -> Result<(String, Vec<String>), Stop> {
+/// earlier one is kept. `from` comes with the tree such a file counts from:
+/// what the central host last had, where `from` can hold what it never got.
+/// With no `from` the copy takes `theirs` as it is. Gives the base its files
+/// count from and the paths both sides changed.
+async fn apply_tries(sessions: &SessionManager, path: &Path, from: Option<(&str, &str)>, theirs: &str, host: &str) -> Result<(String, Vec<String>), Stop> {
     for _ in 0..APPLY_TRIES {
         let local = crate::copied_files::snapshot(sessions, path, MAX_FILE)
             .await
             .map_err(|e| Stop::Paused(unread(e)))?
             .tree;
         let (target, base, differs) = match from {
-            Some(from) if from != local => reconciled(path, from.into(), theirs.into(), local.clone()).await.map_err(Stop::Paused)?,
+            Some((sent, from)) if from != local => reconciled(path, sent.into(), from.into(), theirs.into(), local.clone()).await.map_err(Stop::Paused)?,
             _ => (theirs.into(), theirs.into(), Vec::new()),
         };
         if local == target {
@@ -4092,11 +4101,15 @@ fn has_folder(k: &Kept) -> bool {
 /// has `central` and the copy `local` (all tree ids in `repo`): the files
 /// to apply, the base they count from, and the paths both sides changed,
 /// which keep this Mac's version.
-async fn reconciled(repo: &Path, from: String, central: String, local: String) -> Result<(String, String, Vec<String>), String> {
+async fn reconciled(repo: &Path, sent: String, from: String, central: String, local: String) -> Result<(String, String, Vec<String>), String> {
     let read = |t: String| async move { git_sync::read_files(repo, &t).await };
-    let (Ok(from_f), Ok(central_f), Ok(local_f)) = (read(from).await, read(central).await, read(local).await) else {
+    let (Ok(mut from_f), Ok(mut sent_f), Ok(central_f), Ok(local_f)) = (read(from).await, read(sent).await, read(central).await, read(local).await) else {
         return Err("cannot read the copy's files".into());
     };
+    // Edited since `from`: from what was sent.
+    sent_f.retain(|p, _| local_f.get(p) != from_f.get(p));
+    from_f.retain(|p, e| local_f.get(p) == Some(e));
+    from_f.append(&mut sent_f);
     let r = resume(&from_f, &central_f, &local_f);
     let target = git_sync::write_files(repo, &r.worker).await.map_err(|e| format!("{e:#}"))?;
     let base = git_sync::write_files(repo, &r.base).await.map_err(|e| format!("{e:#}"))?;
