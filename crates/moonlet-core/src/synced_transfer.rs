@@ -1158,6 +1158,74 @@ mod tests {
         own_seen: Seen,
         /// The projects this host knows.
         projects: Vec<String>,
+        /// Where its rounds are cut short.
+        cut: Option<Cut>,
+    }
+
+    /// How a round is cut short once it has written so many pages: there is
+    /// no room on the disk for more, or the daemon stops there.
+    #[derive(Debug, Clone, Copy)]
+    enum Cut {
+        NoRoom(usize),
+        Stop(usize),
+    }
+
+    /// The wiki on a disk where a round is cut short.
+    struct CutShort<'a> {
+        disk: WikiDisk<'a>,
+        cut: Option<Cut>,
+        written: std::cell::Cell<usize>,
+    }
+
+    impl CutShort<'_> {
+        fn new(disk: WikiDisk<'_>, cut: Option<Cut>) -> CutShort<'_> {
+            CutShort { disk, cut, written: Default::default() }
+        }
+    }
+
+    impl FolderDisk for CutShort<'_> {
+        fn put(&self, path: &str, bytes: &[u8]) -> anyhow::Result<()> {
+            match self.cut {
+                Some(Cut::NoRoom(after)) if self.written.get() >= after => anyhow::bail!("no space left on device"),
+                // Unwinds as a stop ends the round: nothing after it runs.
+                Some(Cut::Stop(after)) if self.written.get() >= after => std::panic::resume_unwind(Box::new("stopped")),
+                _ => {}
+            }
+            self.written.set(self.written.get() + 1);
+            self.disk.put(path, bytes)
+        }
+
+        fn keys(&self) -> &[String] {
+            self.disk.keys()
+        }
+        fn knows(&self, path: &str) -> bool {
+            self.disk.knows(path)
+        }
+        #[allow(clippy::type_complexity)]
+        fn files(&self, same: &dyn Fn(&str, crate::team_memory::PageStat) -> bool) -> anyhow::Result<BTreeMap<String, (crate::team_memory::PageStat, Option<Vec<u8>>)>> {
+            self.disk.files(same)
+        }
+        fn bytes(&self, path: &str) -> Option<Vec<u8>> {
+            self.disk.bytes(path)
+        }
+        fn make_folders(&self) -> anyhow::Result<()> {
+            self.disk.make_folders()
+        }
+        fn remove(&self, path: &str) -> anyhow::Result<()> {
+            self.disk.remove(path)
+        }
+        fn by_shape(&self) -> anyhow::Result<Vec<String>> {
+            self.disk.by_shape()
+        }
+        fn changed_ms(&self, path: &str) -> Option<u64> {
+            self.disk.changed_ms(path)
+        }
+        fn hold_days(&self) -> anyhow::Result<Option<crate::team_memory::HeldDays>> {
+            self.disk.hold_days()
+        }
+        fn forget(&self, gone: &[String]) -> anyhow::Result<()> {
+            self.disk.forget(gone)
+        }
     }
 
     /// The folder a member takes the central host's tree for.
@@ -1175,7 +1243,7 @@ mod tests {
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
             let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
-            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP, own: Manifest::new(), own_seen: Seen::new(), projects: vec![] }
+            Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP, own: Manifest::new(), own_seen: Seen::new(), projects: vec![], cut: None }
         }
 
         /// The wiki of the central host's own teammates.
@@ -1200,7 +1268,7 @@ mod tests {
 
         fn try_own_round(&mut self, now: u64) -> anyhow::Result<OwnRound> {
             let shared = self.shared();
-            let mut member = Member { store: &mut self.store, place: &WikiDisk { shared: &shared, projects: &self.projects, index: Some((&shared, "index.json")) }, seen: &mut self.own_seen };
+            let mut member = Member { store: &mut self.store, place: &CutShort::new(WikiDisk { shared: &shared, projects: &self.projects, index: Some((&shared, "index.json")) }, self.cut), seen: &mut self.own_seen };
             let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &self.members, purges: &self.purges, live_cap: self.live_cap, store_cap: self.store_cap, authors: &crate::synced_store::NO_AUTHORS };
             own_round(&mut member, &mut self.own, &mut self.head, &folder, "central", &mut self.clock, now)
         }
@@ -1592,6 +1660,8 @@ mod tests {
         purges: Option<Purges>,
         /// The texts its last fetch brought.
         fetched: Vec<Vec<u8>>,
+        /// Where its rounds are cut short.
+        cut: Option<Cut>,
     }
 
     impl Host {
@@ -1600,7 +1670,7 @@ mod tests {
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/team")).unwrap();
             std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
-            Host { team, store, clock: Log::new(name), mine: Manifest::new(), seen: Seen::new(), every_blob: false, projects: vec![], purges: None, fetched: vec![] }
+            Host { team, store, clock: Log::new(name), mine: Manifest::new(), seen: Seen::new(), every_blob: false, projects: vec![], purges: None, fetched: vec![], cut: None }
         }
 
         fn shared(&self) -> std::path::PathBuf {
@@ -1627,7 +1697,7 @@ mod tests {
         /// The same; an error when this host's own half stops it.
         fn round_of(&mut self, c: &mut Central, now: u64) -> anyhow::Result<Result<(Received, Bundle), Refused>> {
             let shared = self.shared();
-            let mut member = Member { store: &mut self.store, place: &WikiDisk { shared: &shared, projects: &self.projects, index: Some((&shared, "index.json")) }, seen: &mut self.seen };
+            let mut member = Member { store: &mut self.store, place: &CutShort::new(WikiDisk { shared: &shared, projects: &self.projects, index: Some((&shared, "index.json")) }, self.cut), seen: &mut self.seen };
             let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap, authors: &crate::synced_store::NO_AUTHORS };
             let mine = Folder { purges: self.purges.as_ref().unwrap_or(&c.purges), ..folder };
             let offer = offer_round(&mut member, &mut self.mine, &mine, &mut self.clock, now, self.every_blob)?;
@@ -3829,6 +3899,179 @@ mod tests {
         for host in [&lap, &mini] {
             assert_eq!(host.page("team/a.md"), Some(marked(&path, "mini's edit")));
             assert_eq!(host.page(&path).as_deref(), Some("lap's edit"));
+        }
+    }
+
+    /// The hosts of [`three_in_step`], the wiki folder of the member `lap`
+    /// or of the central host gone, and its round that writes the pages there
+    /// again cut short. A daemon that stopped starts again, with only what
+    /// its store kept.
+    fn written_again_in_part(on_central: bool, cut: Cut) -> (Central, Host, Host) {
+        let (mut c, mut lap, mini) = three_in_step();
+        no_wiki_folder(&if on_central { c.shared() } else { lap.shared() });
+        lap.store.flush(T0 + 9).unwrap();
+        (c.cut, lap.cut) = if on_central { (Some(cut), None) } else { (None, Some(cut)) };
+        let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if on_central {
+                c.own_round(T0 + 10);
+            } else {
+                lap.round(&mut c, T0 + 10).unwrap();
+            }
+        }));
+        assert_eq!(round.is_err(), matches!(cut, Cut::Stop(_)));
+        (c.cut, lap.cut) = (None, None);
+        match cut {
+            Cut::Stop(_) if on_central => c.restart_own(),
+            Cut::Stop(_) => (lap.mine, lap.seen) = load_mine(&lap.store, &mut lap.clock, T0 + 11).unwrap(),
+            Cut::NoRoom(_) => {}
+        }
+        (c, lap, mini)
+    }
+
+    /// Every way [`written_again_in_part`] leaves the first `most` pages at
+    /// most, for the member and for the central host.
+    fn each_way(most: usize) -> impl Iterator<Item = (bool, Cut)> {
+        let cuts = (0..=most).flat_map(|n| [Cut::NoRoom(n), Cut::Stop(n)]);
+        cuts.flat_map(|cut| [(false, cut), (true, cut)])
+    }
+
+    fn some(texts: [&str; 3]) -> [Option<String>; 3] {
+        texts.map(|t| Some(t.to_string()))
+    }
+
+    const PATHS: [&str; 3] = ["index.md", "team/a.md", "team/b.md"];
+
+    /// X142 6c: a wiki folder that is gone and is written again only in part
+    /// deletes no page: the rest is written at the next round.
+    #[test]
+    fn pages_not_written_again_yet_are_deleted_on_no_host() {
+        for (on_central, cut) in each_way(2) {
+            let (mut c, mut lap, mut mini) = written_again_in_part(on_central, cut);
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, some(["# Wiki\n", "a\n", "b\n"]), "{host}, {cut:?}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// The same where a folder of the wiki cannot be written for a round.
+    #[test]
+    fn pages_of_a_folder_that_could_not_be_written_again_are_deleted_on_no_host() {
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini) = three_in_step();
+            let shared = if on_central { c.shared() } else { lap.shared() };
+            an_empty_wiki_folder(&shared);
+            chmod(&shared.join("wiki/team"), 0o500);
+            if on_central {
+                c.own_round(T0 + 10);
+            } else {
+                lap.round(&mut c, T0 + 10).unwrap();
+            }
+            chmod(&shared.join("wiki/team"), 0o700);
+            assert_eq!(std::fs::read_to_string(shared.join("wiki/index.md")).unwrap(), "# Wiki\n");
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, some(["# Wiki\n", "a\n", "b\n"]), "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// What another host makes of a page meanwhile stands, whether the page
+    /// was written again or not: its change, its delete, a purge.
+    #[test]
+    fn what_another_host_did_to_a_page_not_written_again_yet_stands() {
+        for (on_central, cut) in each_way(2) {
+            let about = format!("{cut:?}, on the central host: {on_central}");
+            let (mut c, mut lap, mut mini) = written_again_in_part(on_central, cut);
+            mini.write("team/a.md", "a, from mini\n");
+            mini.round(&mut c, T0 + 12).unwrap();
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, some(["# Wiki\n", "a, from mini\n", "b\n"]), "changed: {host}, {about}");
+            }
+            let (mut c, mut lap, mut mini) = written_again_in_part(on_central, cut);
+            std::fs::remove_file(mini.shared().join("wiki/team/a.md")).unwrap();
+            mini.round(&mut c, T0 + 12).unwrap();
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, [Some("# Wiki\n".to_string()), None, Some("b\n".into())], "deleted: {host}, {about}");
+            }
+            let (mut c, mut lap, mut mini) = written_again_in_part(on_central, cut);
+            let after = c.purge_now(Some("team/a.md"));
+            for at in [after, after + 10] {
+                lap.round(&mut c, at).unwrap();
+                mini.round(&mut c, at + 1).unwrap();
+                c.own_round(at + 2);
+            }
+            for (host, page) in [("central", c.page("team/a.md")), ("lap", lap.page("team/a.md")), ("mini", mini.page("team/a.md"))] {
+                assert_eq!(page, None, "purged: {host}, {about}");
+            }
+            assert_eq!([c.page("team/b.md"), lap.page("team/b.md"), mini.page("team/b.md")], some(["b\n", "b\n", "b\n"]), "purged: {about}");
+        }
+    }
+
+    /// An edit made there before the next round, of a page written again or
+    /// of one that was not, goes to every host beside the others, and
+    /// nothing is set aside.
+    #[test]
+    fn an_edit_in_a_folder_written_again_in_part_is_kept() {
+        for (on_central, cut) in each_way(2) {
+            let (mut c, mut lap, mut mini) = written_again_in_part(on_central, cut);
+            if on_central { c.write("team/a.md", "a, edited\n") } else { lap.write("team/a.md", "a, edited\n") }
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, some(["# Wiki\n", "a, edited\n", "b\n"]), "{host}, {cut:?}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// Once its pages are written again, one deleted there is a delete.
+    #[test]
+    fn a_page_deleted_once_the_folder_is_written_again_is_deleted_on_every_host() {
+        for (on_central, cut) in each_way(1) {
+            let (mut c, mut lap, mut mini) = written_again_in_part(on_central, cut);
+            after_more_rounds(&mut c, &mut lap, &mut mini, &[]);
+            let shared = if on_central { c.shared() } else { lap.shared() };
+            std::fs::remove_file(shared.join("wiki/team/a.md")).unwrap();
+            for at in [T0 + 40, T0 + 50] {
+                c.own_round(at);
+                lap.round(&mut c, at + 1).unwrap();
+                mini.round(&mut c, at + 2).unwrap();
+            }
+            for (host, page) in [("central", c.page("team/a.md")), ("lap", lap.page("team/a.md")), ("mini", mini.page("team/a.md"))] {
+                assert_eq!(page, None, "{host}, {cut:?}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// An empty page recorded beside pages with text comes back with them.
+    #[test]
+    fn an_empty_page_of_a_wiki_folder_that_is_gone_is_deleted_on_no_host() {
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini) = three_in_step();
+            mini.write("team/a.md", "");
+            mini.round(&mut c, T0 + 3).unwrap();
+            lap.round(&mut c, T0 + 4).unwrap();
+            c.own_round(T0 + 5);
+            no_wiki_folder(&if on_central { c.shared() } else { lap.shared() });
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, some(["# Wiki\n", "", "b\n"]), "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// X142 7a: a marked page that is not written again yet clears no mark.
+    #[test]
+    fn a_marked_page_not_written_again_yet_clears_no_mark() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        mini.round(&mut c, T0 + 6).unwrap();
+        no_wiki_folder(&lap.shared());
+        // Its copy, not the page.
+        lap.cut = Some(Cut::NoRoom(1));
+        lap.round(&mut c, T0 + 10).unwrap();
+        lap.cut = None;
+        assert_eq!((lap.page(&path).as_deref(), lap.page("team/a.md")), (Some("lap's edit"), None));
+        lap.round(&mut c, T0 + 11).unwrap();
+        mini.round(&mut c, T0 + 12).unwrap();
+        for host in [&lap, &mini] {
+            assert_eq!(host.page("team/a.md"), Some(marked(&path, "mini's edit")));
         }
     }
 }
