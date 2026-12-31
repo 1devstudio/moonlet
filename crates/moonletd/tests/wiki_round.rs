@@ -1417,8 +1417,12 @@ fn days_sent(d: &Daemon) -> usize {
 /// still reaches the day; the project added later brings its pages.
 #[tokio::test]
 async fn a_member_takes_a_day_without_the_pages_of_a_project_it_does_not_know() {
-    let (mut mini, addr) = central_with(DAYS).await;
-    let mut book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), DAYS).await;
+    // One at night there, whatever the hour here: no day of the wiki's own is
+    // made while the days sent are counted.
+    let night: &'static str = Box::leak(tz_at(3600).0.into_boxed_str());
+    let timers: Vec<(&'static str, &'static str)> = DAYS.iter().copied().chain([("TZ", night)]).collect();
+    let (mut mini, addr) = central_with(&timers).await;
+    let mut book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), &timers).await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     for d in [&mini, &book] {
         within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;
