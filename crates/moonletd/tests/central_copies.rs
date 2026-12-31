@@ -8167,6 +8167,47 @@ async fn a_member_keeps_a_lost_session_until_its_conversation_is_forked() {
     );
 }
 
+/// X73: while a file in the worktree of a lost session can't be read, so
+/// what goes to leftovers can't be known, nothing there is replaced and the
+/// session isn't let go of. It is once the file can be read.
+#[tokio::test]
+async fn a_lost_session_whose_files_cannot_be_read_keeps_them_until_they_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    let locked = here.join("src/locked.ts");
+    let mode = |m: u32| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+    lost_while_away_then(
+        &mini,
+        &mut book,
+        &made,
+        || {
+            std::fs::write(here.join("src/cart.ts"), "while away\n").unwrap();
+            std::fs::write(&locked, "locked\n").unwrap();
+            mode(0o000);
+        },
+        |there| std::fs::write(there.join("src/cart.ts"), "from studio-mini\n").unwrap(),
+    )
+    .await;
+    let cart = || std::fs::read_to_string(here.join("src/cart.ts")).unwrap();
+    // Longer than a first look and a later try take.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (then, copied) = (cart(), has_live_copy(&book, &made).await);
+    mode(0o644);
+    assert_eq!((then.as_str(), copied), ("while away\n", false));
+
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    assert_eq!(cart(), "from studio-mini\n");
+    let kept = named(&book.home.path().join("sync-leftovers"), "fix-cart");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let read = |name: &str| std::fs::read_to_string(kept[0].join("src").join(name)).ok();
+    assert_eq!((read("cart.ts").as_deref(), read("locked.ts").as_deref()), (Some("while away\n"), Some("locked\n")));
+}
+
 #[tokio::test]
 async fn a_lost_session_in_a_read_only_folder_is_let_go_of_where_it_is_keeping_its_gap_once() {
     let origin = Origin::new();
