@@ -34,6 +34,11 @@ fn request_file(socket: &Path) -> PathBuf {
     socket.with_file_name("upgrade.json")
 }
 
+/// Where the daemon on `socket` says why it did not hand over.
+fn failed_file(socket: &Path) -> PathBuf {
+    socket.with_file_name("upgrade.failed")
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct UpgradeRequest {
     binary: PathBuf,
@@ -62,6 +67,8 @@ pub async fn request_upgrade_from(old: &Path, new: &Path, binary: PathBuf) -> Re
         bail!("refusing to upgrade into ourselves");
     }
     let req = request_file(old);
+    let failed = failed_file(old);
+    let _ = std::fs::remove_file(&failed);
     std::fs::write(&req, serde_json::to_vec(&UpgradeRequest { binary })?)?;
     std::fs::set_permissions(&req, std::fs::Permissions::from_mode(0o600))?;
     nix::sys::signal::kill(
@@ -78,6 +85,10 @@ pub async fn request_upgrade_from(old: &Path, new: &Path, binary: PathBuf) -> Re
         {
             let _: serde_json::Value = c.request(moonlet_proto::methods::DAEMON_INFO, ()).await?;
             return Ok(());
+        }
+        if let Ok(why) = std::fs::read_to_string(&failed) {
+            let _ = std::fs::remove_file(&failed);
+            bail!("the upgrade was called off: {why}");
         }
         if tokio::time::Instant::now() > deadline {
             bail!("upgrade did not complete within 30 s (see ~/.moonlet/logs/moonletd.log)");
@@ -99,7 +110,12 @@ pub async fn hand_off(daemon: Arc<Daemon>, binary: Option<PathBuf>) -> Result<()
 /// [`hand_off`] for a caller that already claimed the upgrade.
 pub async fn hand_off_claimed(daemon: Arc<Daemon>, binary: Option<PathBuf>) -> Result<()> {
     let result = hand_off_once(daemon.clone(), binary).await;
-    if result.is_err() {
+    if let Err(e) = &result {
+        // For `moonletd upgrade` to say, rather than wait for nothing.
+        let file = failed_file(daemon.terminals.socket());
+        if let Err(e) = std::fs::write(&file, format!("{e:#}")) {
+            tracing::warn!("cannot write {}: {e}", file.display());
+        }
         // Terminal I/O may have been stopped for the export, and the chats'
         // agents for the handoff: keep serving.
         daemon.terminals.resume_io();
@@ -205,8 +221,16 @@ fn one_time_secret() -> Result<String> {
 }
 
 async fn serve_handoff(daemon: Arc<Daemon>, listener: UnixListener, path: PathBuf, mut receiver: Receiver) -> Result<()> {
-    // Chats are not handed over: the new daemon resumes them from disk.
-    daemon.chats.shutdown().await;
+    // Chats are not handed over: the new daemon resumes them from disk, so
+    // one that cannot be saved calls the handoff off.
+    if let Err(e) = daemon.chats.shutdown_if_saved().await {
+        if let Receiver::Child(child) = &mut receiver {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     let terminals = daemon.terminals.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
         listener.set_nonblocking(false)?;
