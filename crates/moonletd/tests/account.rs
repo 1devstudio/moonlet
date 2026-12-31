@@ -602,7 +602,7 @@ async fn ask(s: &mut tokio::net::TcpStream, id: u64, method: &str, params: Value
 
 #[tokio::test]
 async fn a_member_sends_only_its_own_changes() {
-    let (mini, addr) = central(&[]).await;
+    let (mini, addr) = central(&[SLOW_PINGS]).await;
     let token = pair(&mini, &addr, "Alex's MacBook Pro", DeviceKind::Desktop).await;
     let mut s = raw_linked(&addr, &token, BOOK, "moonletd-worker").await;
     let reg = registration(BOOK, "Alex's MacBook Pro");
@@ -652,6 +652,11 @@ async fn a_member_sends_only_its_own_changes() {
     assert_eq!(mini.names().await, ["Home"]);
 }
 
+/// For a central host whose stand-in Macs ([`member`]) answer no ping while
+/// the test awaits something else: at 200 ms, three pings missed during a
+/// slow pairing drop them.
+const SLOW_PINGS: (&str, &str) = ("MOONLET_WORKER_PING_MS", "30000");
+
 /// A raw connection of a Mac paired with `central` that registered as
 /// worker `id`, as a member's daemon does.
 async fn member(central: &Daemon, addr: &str, id: &str, name: &str) -> tokio::net::TcpStream {
@@ -684,7 +689,7 @@ async fn next_account_changed(s: &mut tokio::net::TcpStream) -> Vec<Value> {
 
 #[tokio::test]
 async fn two_changes_sent_under_one_number_reach_the_others_as_the_first_only() {
-    let (mini, addr) = central(&[]).await;
+    let (mini, addr) = central(&[SLOW_PINGS]).await;
     let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let mut air = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
     let w = mini.workspaces().await[0].clone();
@@ -704,7 +709,7 @@ async fn two_changes_sent_under_one_number_reach_the_others_as_the_first_only() 
 
 #[tokio::test]
 async fn a_change_the_central_host_already_holds_is_not_passed_on_again() {
-    let (mini, addr) = central(&[]).await;
+    let (mini, addr) = central(&[SLOW_PINGS]).await;
     let mut book = member(&mini, &addr, BOOK, "Alex's MacBook Pro").await;
     let mut air = member(&mini, &addr, AIR, "Alex's MacBook Air").await;
     let w = mini.workspaces().await[0].clone();
@@ -791,7 +796,7 @@ async fn a_central_host_whose_worker_id_changed_goes_on_under_the_new_one_and_ke
             )
             .unwrap();
         },
-        &[],
+        &[SLOW_PINGS],
     )
     .await;
     assert_eq!(mini.names().await, ["Studio"]);
@@ -1093,7 +1098,9 @@ async fn a_design_system_made_on_one_member_is_copied_to_every_member_and_follow
 
     // An edit on the MacBook reaches the Air.
     std::fs::write(folder.join("styles.css"), "@import \"tokens/brand.css\";\n").unwrap();
-    within(Duration::from_secs(5), "the edit on the Air", || async {
+    // Each Mac waits 0.8 s for its folders to settle, then its round copies:
+    // over a second each on a busy Mac.
+    within(Duration::from_secs(15), "the edit on the Air", || async {
         design_file(&air, "acme-web", "styles.css").as_deref() == Some("@import \"tokens/brand.css\";\n")
     })
     .await;
@@ -1641,7 +1648,8 @@ async fn a_copy_is_read_only_until_moved_here_and_the_old_owner_keeps_a_copy() {
     // An edit on the new owner reaches the old one's copy.
     let folder = mini.home.path().join("design").join("library").join("systems/acme-web");
     std::fs::write(folder.join("styles.css"), "@import \"tokens/brand.css\";\n").unwrap();
-    within(Duration::from_secs(5), "the edit on the MacBook", || async {
+    // Two settling waits of 0.8 s and two rounds, as for every edit.
+    within(Duration::from_secs(15), "the edit on the MacBook", || async {
         design_file(&book, "acme-web", "styles.css").as_deref() == Some("@import \"tokens/brand.css\";\n")
     })
     .await;
@@ -1671,7 +1679,9 @@ async fn offline_change_kept(book_env: &[(&str, &str)]) {
             json!({ "workspace": books, "name": "Acme web", "sources": [], "cover": "none", "agent": false }),
         )
         .await;
-    within(Duration::from_secs(10), "Acme web on studio-mini", || async {
+    // A slow link registers twice, 2 s late each time: with the paired
+    // token, then with the worker link it is traded for.
+    within(Duration::from_secs(30), "Acme web on studio-mini", || async {
         systems(&mini, &books).await == ["acme-web"]
     })
     .await;
@@ -2241,7 +2251,8 @@ async fn a_team_folder_offer_is_refused_while_team_sync_is_off_though_the_wiki_i
 /// taken as the linked worker's, never as another member's it names.
 #[tokio::test]
 async fn a_folder_offer_is_held_to_its_gate_its_switch_and_its_size_before_any_byte() {
-    let (mut mini, addr) = central(&[]).await;
+    // Not SLOW_PINGS: a refused link's connection closes at its next ping.
+    let (mut mini, addr) = central(&[("MOONLET_WORKER_PING_MS", "2000")]).await;
     let ws = mini.workspaces().await[0].id.clone();
     write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
@@ -2356,7 +2367,7 @@ async fn refused_as_this_host(mini: &Daemon, addr: &str, ws: &str, claimed: &str
 /// folder call: what it offers would be taken as this host's own.
 #[tokio::test]
 async fn no_member_offers_a_folder_as_the_central_host() {
-    let (mut mini, addr) = central(&[]).await;
+    let (mut mini, addr) = central(&[SLOW_PINGS]).await;
     let ws = mini.workspaces().await[0].id.clone();
     write_into_own_log(&mut mini, "team_files", &ws, "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
@@ -2375,7 +2386,7 @@ async fn no_member_offers_a_folder_as_the_central_hosts_former_self() {
     let old = "5e0c2b7d-91a4-4f3e-b6d8-2a7f0c9e1d35";
     let old_log = format!("{old}.k3x9q2");
     let history = vec![json!({ "stamp": { "ms": 1_793_000_000_001u64, "n": 0, "member": old_log }, "seq": 1, "kind": "workspace", "id": "w1", "op": { "set": { "field": "name", "value": "Studio" } } })];
-    let (mut mini, addr) = central_prepared(|home| std::fs::write(home.join("account.json"), json!({ "member": old_log, "changes": history }).to_string()).unwrap(), &[]).await;
+    let (mut mini, addr) = central_prepared(|home| std::fs::write(home.join("account.json"), json!({ "member": old_log, "changes": history }).to_string()).unwrap(), &[SLOW_PINGS]).await;
     write_into_own_log(&mut mini, "team_files", "w1", "enabled", json!(true)).await;
     listening_again(&mini, &addr).await;
     refused_as_this_host(&mini, &addr, "w1", old, &old_log).await;
@@ -2426,7 +2437,7 @@ async fn a_worker_under_this_hosts_own_id_is_refused_at_every_gate() {
     let current = "2f6d9b1e-4c8a-4e3f-9a7d-5b0c1e8f2a64";
     let (mini, addr) = central_prepared(
         |home| std::fs::write(home.join("link.json"), json!({ "central": null, "worker": { "id": current, "name": "studio-mini", "enabled": false } }).to_string()).unwrap(),
-        &[("MOONLET_TEST_REGISTER_OWN_ID", "1")],
+        &[("MOONLET_TEST_REGISTER_OWN_ID", "1"), SLOW_PINGS],
     )
     .await;
     let token = pair(&mini, &addr, "studio-mini", DeviceKind::Desktop).await;
@@ -2739,7 +2750,7 @@ async fn a_team_folders_file_is_purged_from_the_central_hosts_app_while_team_syn
 /// a phone, or a Mac's daemon over its worker link.
 #[tokio::test]
 async fn team_files_and_purges_are_the_moonlet_apps_alone() {
-    let (mini, addr) = central(&[]).await;
+    let (mini, addr) = central(&[SLOW_PINGS]).await;
     let ws = mini.workspaces().await[0].id.clone();
     let calls = [("team.set_files", json!({ "workspace": ws, "enabled": true })), ("team.purge_folder", json!({ "workspace": ws, "path": "team/a.md" }))];
     let mut cli = Client::connect(&mini.socket, "moonlet-cli").await.unwrap();
