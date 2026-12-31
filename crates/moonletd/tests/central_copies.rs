@@ -4656,6 +4656,70 @@ async fn a_bring_whose_copy_keeps_changing_says_so_and_works_once_it_is_quiet() 
     assert!(runs(&book).await && !runs(&mini).await);
 }
 
+/// X73: what the MacBook changed before it looked at a lost session's files
+/// goes to leftovers. What is saved, made or deleted there after that look
+/// keeps its version, also while the worktree isn't a copy yet.
+#[tokio::test]
+async fn edits_right_after_a_lost_sessions_gap_was_kept_stay_in_its_worktree() {
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    for i in 1..=9 {
+        std::fs::write(here.join(format!("src/mine{i}.ts")), "sent\n").unwrap();
+        std::fs::write(here.join(format!("src/old{i}.ts")), "sent\n").unwrap();
+    }
+    let copy = copy_of(&mini, &made).await;
+    for i in 1..=9 {
+        reads(&copy.join(format!("src/mine{i}.ts")), "sent\n").await;
+        reads(&copy.join(format!("src/old{i}.ts")), "sent\n").await;
+    }
+    let state = tempfile::tempdir().unwrap();
+    let leftovers = book.home.path().join("sync-leftovers");
+    // Each time git has listed the files, until the leftovers are there: a
+    // file saved, one made and one deleted. The MacBook looks before it
+    // hears that the session is lost, too; the last time is the look the
+    // leftovers are from.
+    let script = format!(
+        "[ -e '{l}' ] || {{ echo x >> '{s}/n'; n=$(($(wc -l < '{s}/n'))); echo x >> gate.ts; echo after > mine$n.ts; echo after > new$n.ts; rm old$n.ts; }}",
+        l = leftovers.display(),
+        s = state.path().display()
+    );
+    lost_while_away_then(
+        &mini,
+        &mut book,
+        &made,
+        || {
+            std::fs::write(here.join("src/before.ts"), "before\n").unwrap();
+            when_git_reads_the_gate(&here, state.path(), &script);
+        },
+        |there| std::fs::write(there.join("src/late.ts"), "late\n").unwrap(),
+    )
+    .await;
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    let n = std::fs::read_to_string(state.path().join("n")).unwrap().lines().count();
+    let kept = named(&leftovers, "fix-cart");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join("src").join(name)).ok();
+    // Each in the worktree, and in leftovers.
+    let both = |name: String| (read(&here, &name), read(&kept[0], &name));
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!((both("before.ts".into()), both("late.ts".into())), ((None, some("before\n")), (some("late\n"), None)));
+    assert_eq!(
+        [both(format!("mine{n}.ts")), both(format!("new{n}.ts")), both(format!("old{n}.ts"))],
+        [(some("after\n"), None), (some("after\n"), None), (None, None)],
+        "look {n}"
+    );
+    // They are the copy's own changes, so studio-mini gets them.
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    within(Duration::from_secs(30), "the edits on studio-mini", || async {
+        read(&there, &format!("mine{n}.ts")) == some("after\n") && read(&there, &format!("new{n}.ts")) == some("after\n") && read(&there, &format!("old{n}.ts")).is_none()
+    })
+    .await;
+}
+
 /// Makes git run `script` in the copy `here` as it reads `src/gate.ts` for a
 /// snapshot: after it listed the files, before it reads the ones that come
 /// later by name.
