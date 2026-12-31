@@ -80,6 +80,8 @@ async fn the_daemon_survives_running_out_of_descriptors() {
     let flood: Vec<_> = (0..200).filter_map(|_| UnixStream::connect(&d.socket).ok()).collect();
     assert!(flood.len() > 64, "more connections than the daemon has room for");
     tokio::time::sleep(Duration::from_secs(1)).await;
+    // Every try fails meanwhile, ten a second; the log says so once.
+    assert_eq!(d.log().matches("cannot accept a connection").count(), 1, "{}", d.log());
     drop(flood);
     if let Some(status) = d.child.try_wait().unwrap() {
         panic!("the daemon ended ({status}) when flooded; its log:\n{}", d.log());
