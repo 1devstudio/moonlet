@@ -234,6 +234,8 @@ pub struct ChatManager {
     ending: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Set once `shutdown` starts: no agent starts after it (X79).
     stopping: std::sync::atomic::AtomicBool,
+    /// The chats are saved for a new daemon, which may have changed them.
+    handed_over: std::sync::atomic::AtomicBool,
     /// A daemon started at system start, outside any login session (X113):
     /// no agent starts, and chats hold their messages for the daemon a login
     /// starts.
@@ -380,7 +382,7 @@ fn answers_text(ask: &PermissionAsk, answers: &BTreeMap<String, String>) -> Stri
 
 impl ChatManager {
     pub fn new(terms: Arc<TerminalManager>, dir: PathBuf) -> Arc<Self> {
-        let mgr = Arc::new_cyclic(|me| Self { terms: terms.clone(), chats: Mutex::new(HashMap::new()), dir, me: me.clone(), session_env: std::sync::OnceLock::new(), policy: std::sync::OnceLock::new(), held: Mutex::new(None), watching: Default::default(), ending: Mutex::new(Vec::new()), stopping: Default::default(), until_login: Default::default(), rest_after: rest_after().into(), models: Default::default(), models_failed: Default::default(), commands: Default::default(), probing: Default::default(), usage: Default::default(), usage_probing: Default::default(), leftovers: Mutex::new(None), dying: Default::default(), plans: std::sync::OnceLock::new() });
+        let mgr = Arc::new_cyclic(|me| Self { terms: terms.clone(), chats: Mutex::new(HashMap::new()), dir, me: me.clone(), session_env: std::sync::OnceLock::new(), policy: std::sync::OnceLock::new(), held: Mutex::new(None), watching: Default::default(), ending: Mutex::new(Vec::new()), stopping: Default::default(), handed_over: Default::default(), until_login: Default::default(), rest_after: rest_after().into(), models: Default::default(), models_failed: Default::default(), commands: Default::default(), probing: Default::default(), usage: Default::default(), usage_probing: Default::default(), leftovers: Mutex::new(None), dying: Default::default(), plans: std::sync::OnceLock::new() });
         let weak = Arc::downgrade(&mgr);
         terms.set_chat_stop(Arc::new(move |id, remove| {
             if let Some(m) = weak.upgrade() {
@@ -1281,8 +1283,14 @@ impl ChatManager {
     pub async fn shutdown(&self) {
         // First, so an agent cannot start between the look and the wait.
         self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
-        // What cannot be saved is in the log; the daemon stops all the same.
-        let _ = self.save_all();
+        if self.handed_over.load(std::sync::atomic::Ordering::SeqCst) {
+            // Only what changed since the handoff's save: writing the rest
+            // again could replace what the new daemon has written since.
+            self.save_changed();
+        } else {
+            // What cannot be saved is in the log; the daemon stops all the same.
+            let _ = self.save_all();
+        }
         self.end_agents().await;
     }
 
@@ -1295,8 +1303,16 @@ impl ChatManager {
             self.resume();
             return Err(e);
         }
+        self.handed_over.store(true, std::sync::atomic::Ordering::SeqCst);
         self.end_agents().await;
         Ok(())
+    }
+
+    fn save_changed(&self) {
+        let chats: Vec<_> = self.chats.lock().unwrap().values().cloned().collect();
+        for chat in chats {
+            self.save(&chat, &mut chat.inner.lock().unwrap());
+        }
     }
 
     async fn end_agents(&self) {
@@ -1318,6 +1334,7 @@ impl ChatManager {
     /// a live upgrade that failed: agents start again (X79).
     pub fn resume(&self) {
         self.stopping.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.handed_over.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Brings back saved conversations after a daemon start. Agents are not
@@ -2825,6 +2842,29 @@ done
         std::fs::remove_dir(&path).unwrap();
         assert!(comes_to_hold(&path, "processes").await, "the record was never written");
         chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_old_daemons_last_save_after_a_handoff_leaves_the_newer_chat() {
+        let (dir, terms, old) = setup().await;
+        let id = old.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&old, id, |s| s.agent_session.is_some()).await;
+        old.send(id, "hi", &[]).unwrap();
+        wait_for(&old, id, |s| s.status == "done").await;
+        // The handoff: the old daemon saves, and the new one takes the chats.
+        old.shutdown_if_saved().await.unwrap();
+        let terms2 = TerminalManager::new(dir.path().join("sock2"), terms.base_env().clone());
+        let new = ChatManager::new(terms2, dir.path().join("chats"));
+        assert_eq!(new.restore(), 1);
+        new.send(id, "again", &[]).unwrap();
+        wait_for(&new, id, |s| s.status == "done" && s.items.iter().any(|i| i.text == "again")).await;
+        let file = dir.path().join("chats").join(format!("{id}.json"));
+        assert!(comes_to_hold(&file, "again").await);
+
+        // What the old daemon does as it stops serving.
+        old.shutdown().await;
+        assert!(std::fs::read_to_string(&file).unwrap().contains("again"), "the old daemon's save replaced the newer chat");
+        new.shutdown().await;
     }
 
     /// X105: a fake `claude` that answers `initialize` with one model named
