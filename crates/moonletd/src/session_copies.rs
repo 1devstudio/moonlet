@@ -564,6 +564,10 @@ struct Sent {
     tree: String,
     head: String,
     branch: String,
+    /// The account of the central host it was sent to, empty while that had
+    /// named none; `None` in an entry from before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    central: Option<String>,
 }
 
 /// A copy [`SessionCopies::take_copy`] took (X73).
@@ -1489,7 +1493,8 @@ impl SessionCopies {
         let branch = git_sync::branch(path)
             .await?
             .unwrap_or_else(|| s.branch.clone());
-        let now = Sent { tree, head, branch };
+        let central = Some(self.sessions.central_account().unwrap_or_default());
+        let now = Sent { tree, head, branch, central };
         let before = self.data.lock().unwrap().sent.get(&s.id).cloned();
         let link = self.links.load(std::sync::atomic::Ordering::Relaxed);
         let stale = self.stale.lock().unwrap().contains(&s.id);
@@ -2669,13 +2674,17 @@ impl SessionCopies {
         let lock = self.session_lock(&s.id);
         let _one = lock.lock().await;
         let dir = Path::new(&s.path);
+        // What another central host was sent, this one may never have had. One
+        // that named no account yet may be another.
+        let central = self.sessions.central_account().unwrap_or_default();
         let sent = self.data.lock().unwrap().sent.get(&s.id).cloned();
+        let sent = sent.filter(|sent| sent.central.as_ref().is_none_or(|c| *c == central));
         // The snapshot first, which a busy worktree can refuse: then nothing
         // is kept yet, and a later try keeps it all once.
         let trees = if dir.is_dir() {
             let now = crate::copied_files::snapshot(&self.sessions, dir, git_sync::MAX_FILE).await?.tree;
-            // Against what was last sent; with nothing sent, against the
-            // last commit, so nothing changed here is left out.
+            // Against what this central host was last sent; with nothing sent,
+            // against the last commit, so nothing changed here is left out.
             let was = match sent {
                 Some(sent) => sent.tree,
                 None => moonlet_core::git::git_text(dir, &["rev-parse", "HEAD^{tree}"])

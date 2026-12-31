@@ -4713,6 +4713,29 @@ async fn a_file_saved_before_and_after_a_lost_sessions_gap_was_kept_differs_only
     assert_eq!(copy().await["differs"], json!(["src/both.ts"]));
 }
 
+/// studio-max, a central host the MacBook isn't linked to yet, with the
+/// project.
+async fn studio_max(origin: &Origin) -> (Daemon, String) {
+    let scratch = tempfile::tempdir().unwrap();
+    let env = agent_env(scratch.path(), Some(origin));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let named = json!({ "central": null, "worker": { "id": MAX, "name": "studio-max", "enabled": false } });
+    let mut max = central_prepared(|home| std::fs::write(home.join("link.json"), named.to_string()).unwrap(), &env).await;
+    max.0.also.push(std::sync::Arc::new(scratch));
+    origin.add_to(&max.0).await;
+    max
+}
+
+/// Links the MacBook to `mini` again, its earlier pairing there removed
+/// first (X41).
+async fn pair_again(book: &Daemon, mini: &Daemon, addr: &str) {
+    let status: Value = mini.call("mobile.status", json!({})).await;
+    for d in status["devices"].as_array().unwrap() {
+        let _: Value = mini.call("mobile.revoke", json!({ "id": d["id"] })).await;
+    }
+    link(book, mini, addr).await;
+}
+
 /// X73: the MacBook links to another central host, studio-max, and only that
 /// one gets a file made then. Meanwhile studio-mini goes on with the session
 /// from the copy it still has. Back with studio-mini, the MacBook has lost
@@ -4734,12 +4757,7 @@ async fn a_file_only_another_central_host_got_is_kept_when_the_one_before_took_t
     .await;
 
     // studio-max is the central host now, and gets what the MacBook does.
-    let scratch = tempfile::tempdir().unwrap();
-    let env = agent_env(scratch.path(), Some(&origin));
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let named = json!({ "central": null, "worker": { "id": MAX, "name": "studio-max", "enabled": false } });
-    let (max, max_addr) = central_prepared(|home| std::fs::write(home.join("link.json"), named.to_string()).unwrap(), &env).await;
-    origin.add_to(&max).await;
+    let (max, max_addr) = studio_max(&origin).await;
     link(&book, &max, &max_addr).await;
     std::fs::write(here.join("src/late.ts"), "for studio-max\n").unwrap();
     std::fs::write(here.join("src/early.ts"), "for studio-max\n").unwrap();
@@ -4751,12 +4769,7 @@ async fn a_file_only_another_central_host_got_is_kept_when_the_one_before_took_t
     unreachable(&mini, &made).await;
     let _: Value = mini.call("session.continue_here", json!({ "session": made["id"] })).await;
 
-    // The MacBook pairs again, its earlier pairing removed first (X41).
-    let status: Value = mini.call("mobile.status", json!({})).await;
-    for d in status["devices"].as_array().unwrap() {
-        let _: Value = mini.call("mobile.revoke", json!({ "id": d["id"] })).await;
-    }
-    link(&book, &mini, &addr).await;
+    pair_again(&book, &mini, &addr).await;
     within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
     let kept = self::named(&book.home.path().join("sync-leftovers"), "fix-cart");
     let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join("src").join(name)).ok();
@@ -4767,6 +4780,67 @@ async fn a_file_only_another_central_host_got_is_kept_when_the_one_before_took_t
         [found("late.ts"), found("early.ts")],
         [(None, some("for studio-max\n")), (some("for studio-mini\n"), some("for studio-max\n"))]
     );
+}
+
+/// X73: `session-copies.json` as 0.2.21 wrote it doesn't say which central
+/// host was sent what. A session lost right after the update sets aside only
+/// what studio-mini never got.
+#[tokio::test]
+async fn a_session_lost_right_after_an_update_sets_aside_only_what_was_never_sent() {
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/sent.ts"), "sent\n").unwrap();
+    reads(&copy_of(&mini, &made).await.join("src/sent.ts"), "sent\n").await;
+
+    let file = book.home.path().join("session-copies.json");
+    lost_while_away(&mini, &mut book, &made, || {
+        let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let sent = kept["sent"][made["id"].as_str().unwrap()].as_object_mut().unwrap();
+        sent.retain(|name, _| ["tree", "head", "branch"].contains(&name.as_str()));
+        assert_eq!(sent.len(), 3);
+        std::fs::write(&file, kept.to_string()).unwrap();
+        std::fs::write(here.join("src/away.ts"), "while away\n").unwrap();
+    })
+    .await;
+    let_go_of(&book, &made).await;
+    let kept = self::named(&book.home.path().join("sync-leftovers"), "fix-cart");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let mut files: Vec<_> = std::fs::read_dir(kept[0].join("src")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    assert_eq!(files, ["away.ts"]);
+}
+
+/// X73: linked to another central host and back, with nobody going on with
+/// the session elsewhere, the MacBook keeps it with its files as they are.
+#[tokio::test]
+async fn a_change_of_central_host_and_back_leaves_a_session_nobody_took_as_it_is() {
+    let origin = Origin::new();
+    let (mini, addr, book) = agents_not_linked(&origin, true).await;
+    link(&book, &mini, &addr).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/early.ts"), "for studio-mini\n").unwrap();
+    let at_mini = copy_of(&mini, &made).await;
+    reads(&at_mini.join("src/early.ts"), "for studio-mini\n").await;
+
+    let (max, max_addr) = studio_max(&origin).await;
+    link(&book, &max, &max_addr).await;
+    std::fs::write(here.join("src/late.ts"), "for studio-max\n").unwrap();
+    reads(&copy_of(&max, &made).await.join("src/late.ts"), "for studio-max\n").await;
+
+    pair_again(&book, &mini, &addr).await;
+    reads(&at_mini.join("src/late.ts"), "for studio-max\n").await;
+    let own: Vec<Value> = book.call("session.list", json!({})).await;
+    assert!(own.iter().any(|s| s["id"] == made["id"]), "no longer the MacBook's own");
+    let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).unwrap();
+    assert_eq!([read("early.ts"), read("late.ts")], ["for studio-mini\n", "for studio-max\n"]);
+    assert_eq!(self::named(&book.home.path().join("sync-leftovers"), ""), Vec::<PathBuf>::new());
 }
 
 /// For [`when_git_reads_the_gate`]: `edit`, with `$n` counting from 1, each
