@@ -1400,21 +1400,7 @@ impl LiveCopies {
 
         // The worktree is at the session's commit; its files follow. A
         // worktree made before and edited since keeps those edits.
-        let host_name = k.host.clone();
-        let mut target = fetched.tree.clone();
-        let mut base = fetched.tree.clone();
-        let mut differs = Vec::new();
-        let made_from = self.kept(&k.id).and_then(|kept| kept.made_from);
-        if made && let Some(from) = made_from {
-            let local = crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE)
-                .await
-                .map_err(|e| Stop::Paused(format!("{e:#}")))?;
-            if local.tree != from {
-                (target, base, differs) = reconciled(&repo, from, fetched.tree.clone(), local.tree)
-                    .await
-                    .map_err(Stop::Paused)?;
-            }
-        }
+        let mut from = self.kept(&k.id).and_then(|kept| kept.made_from).filter(|_| made);
         // Ahead of the session: what the session changed since its commit
         // goes on top of the worktree's files, this Mac's commits and any
         // edit since, which are then offered; a file both changed differs
@@ -1425,17 +1411,9 @@ impl LiveCopies {
                 .await
                 .map_err(|e| Stop::Paused(format!("{e:#}")))?
         {
-            let from = git_sync::commit_tree(&repo, &fetched.head)
-                .await
-                .map_err(|e| Stop::Paused(format!("{e:#}")))?;
-            let local = crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE)
-                .await
-                .map_err(|e| Stop::Paused(format!("{e:#}")))?;
-            (target, base, differs) = reconciled(&repo, from, fetched.tree.clone(), local.tree)
-                .await
-                .map_err(Stop::Paused)?;
+            from = Some(git_sync::commit_tree(&repo, &fetched.head).await.map_err(|e| Stop::Paused(format!("{e:#}")))?);
         }
-        apply_tries(&self.sessions, &path, &target, &host_name).await?;
+        let (base, differs) = apply_tries(&self.sessions, &path, from.as_deref(), &fetched.tree, &k.host).await?;
         git_sync::set_base_ref(&repo, &k.id, &base)
             .await
             .map_err(|e| Stop::Paused(format!("{e:#}")))?;
@@ -2249,24 +2227,14 @@ impl LiveCopies {
             kept_on = Some(name);
         }
         let files = async {
-            let local = crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE)
-                .await
-                .map_err(internal)?;
             let from = match k.base.clone().or(k.tree.clone()) {
                 Some(from) => from,
                 // Never in sync, and ahead: this Mac's commits are changes of
                 // its own, on the central host's commit.
                 None if ahead => git_sync::commit_tree(&repo, &fetched.head).await.map_err(internal)?,
-                None => local.tree.clone(),
+                None => crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE).await.map_err(|e| internal(unread(e)))?.tree,
             };
-            let (target, base, differs) = if local.tree == from {
-                (fetched.tree.clone(), fetched.tree.clone(), Vec::new())
-            } else {
-                reconciled(&repo, from, fetched.tree.clone(), local.tree)
-                    .await
-                    .map_err(internal)?
-            };
-            apply_tries(&self.sessions, &path, &target, &k.host)
+            let (base, differs) = apply_tries(&self.sessions, &path, Some(&from), &fetched.tree, &k.host)
                 .await
                 .map_err(|e| match e {
                     Stop::Offline => RpcError::new("disconnected", "the central host is not connected"),
@@ -3091,7 +3059,7 @@ impl LiveCopies {
                 let lock = me.lock(&id);
                 let _one = lock.lock().await;
                 if current()
-                    && let Err(Stop::Paused(reason)) = apply_tries(&me.sessions, &path, tree, &k.host).await
+                    && let Err(Stop::Paused(reason)) = apply_tries(&me.sessions, &path, None, tree, &k.host).await
                 {
                     me.update_kept(&id, |k| k.paused = Some(reason));
                 }
@@ -3984,26 +3952,40 @@ fn setup_command(copy: &Path) -> Option<String> {
         .filter(|c| !c.trim().is_empty())
 }
 
-/// Applies `target` to the copy at `path` from a fresh snapshot, trying
-/// again while the copy changes under it.
-async fn apply_tries(sessions: &SessionManager, path: &Path, target: &str, host: &str) -> Result<(), Stop> {
+/// Brings the copy at `path` to `theirs`, the central host's files, from a
+/// fresh snapshot, trying again while the copy changes under it. A file
+/// changed here since tree `from` keeps its version; each try looks for
+/// them again in the snapshot it starts from, so an edit made after an
+/// earlier one is kept. With no `from` the copy takes `theirs` as it is.
+/// Gives the base its files count from and the paths both sides changed.
+async fn apply_tries(sessions: &SessionManager, path: &Path, from: Option<&str>, theirs: &str, host: &str) -> Result<(String, Vec<String>), Stop> {
     for _ in 0..APPLY_TRIES {
         let local = crate::copied_files::snapshot(sessions, path, MAX_FILE)
             .await
-            .map_err(|e| Stop::Paused(format!("{e:#}")))?;
-        if local.tree == target {
-            return Ok(());
+            .map_err(|e| Stop::Paused(unread(e)))?
+            .tree;
+        let (target, base, differs) = match from {
+            Some(from) if from != local => reconciled(path, from.into(), theirs.into(), local.clone()).await.map_err(Stop::Paused)?,
+            _ => (theirs.into(), theirs.into(), Vec::new()),
+        };
+        if local == target {
+            return Ok((base, differs));
         }
-        match git_sync::apply(path, &local.tree, target).await {
-            Ok(()) => return Ok(()),
+        match git_sync::apply(path, &local, &target).await {
+            Ok(()) => return Ok((base, differs)),
             Err(ApplyError::Changed(_)) => continue,
             Err(ApplyError::Unsafe(_)) => return Err(Stop::Paused(outside(host))),
             Err(ApplyError::Git(e)) => return Err(Stop::Paused(format!("{e:#}"))),
         }
     }
-    Err(Stop::Paused(
-        "the copy kept changing while it was made".into(),
-    ))
+    Err(Stop::Paused(KEPT_CHANGING.into()))
+}
+
+const KEPT_CHANGING: &str = "files in the copy kept changing; try again once nothing writes there";
+
+/// Why the files of a copy could not be read.
+fn unread(e: anyhow::Error) -> String {
+    if git_sync::file_went(&e) { KEPT_CHANGING.into() } else { format!("{e:#}") }
 }
 
 /// Sends `pack` with `send` and gives its transfer id; none when empty.
@@ -4607,7 +4589,7 @@ impl LiveCopies {
         {
             let _ = git_sync::reset_branch(path, &head, &base_head).await;
         }
-        if let Err(Stop::Paused(reason)) = apply_tries(&self.sessions, path, &base, &k.host).await {
+        if let Err(Stop::Paused(reason)) = apply_tries(&self.sessions, path, None, &base, &k.host).await {
             self.update_kept(copy, |k| k.paused = Some(reason));
         }
     }

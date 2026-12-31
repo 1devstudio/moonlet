@@ -4656,6 +4656,91 @@ async fn a_bring_whose_copy_keeps_changing_says_so_and_works_once_it_is_quiet() 
     assert!(runs(&book).await && !runs(&mini).await);
 }
 
+/// Makes git run `script` in the copy `here` as it reads `src/gate.ts` for a
+/// snapshot: after it listed the files, before it reads the ones that come
+/// later by name.
+fn when_git_reads_the_gate(here: &Path, state: &Path, script: &str) {
+    let filter = state.join("filter.sh");
+    std::fs::write(&filter, format!("cd '{}/src' && {{\n{script}\n}}\nexec cat\n", here.display())).unwrap();
+    let common = PathBuf::from(git_out(here, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    std::fs::create_dir_all(common.join("info")).unwrap();
+    std::fs::write(common.join("info/attributes"), "src/gate.ts filter=gate\n").unwrap();
+    git_out(here, &["config", "filter.gate.clean", &format!("sh '{}'", filter.display())]);
+    std::fs::write(here.join("src/gate.ts"), "gate\n").unwrap();
+}
+
+/// X73: a file deleted in the copy after git listed it and before git read
+/// it is a change of the copy like any other: the bring succeeds.
+#[tokio::test]
+async fn a_file_deleted_while_a_bring_reads_the_copy_does_not_stop_it() {
+    let origin = Origin::new();
+    let (mini, book, made) = continued_and_back(&origin).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    let state = tempfile::tempdir().unwrap();
+    let once = state.path().join("once");
+    let (_gate, started, go) = gate_the_rename(&there, "moonlet/fix-cart");
+    let (brought, ()) = tokio::join!(book.try_call("session.bring", json!({ "session": made["id"] })), async {
+        within(Duration::from_secs(30), "the move under way", || async { started.exists() }).await;
+        std::fs::write(there.join("src/late.ts"), "late\n").unwrap();
+        std::fs::write(here.join("src/mine.ts"), "mine\n").unwrap();
+        std::fs::write(here.join("src/gone.ts"), "gone\n").unwrap();
+        when_git_reads_the_gate(&here, state.path(), &format!("[ -e '{o}' ] || {{ rm gone.ts; touch '{o}'; }}", o = once.display()));
+        std::fs::write(&go, "").unwrap();
+    });
+    let back = path_of(&brought.unwrap());
+    let read = |name: &str| std::fs::read_to_string(back.join("src").join(name)).ok();
+    assert!(once.exists(), "nothing was deleted");
+    assert_eq!(
+        (read("gone.ts"), read("mine.ts").as_deref(), read("late.ts").as_deref()),
+        (None, Some("mine\n"), Some("late\n"))
+    );
+}
+
+/// X73: files that go on every try stop the bring with the words of a copy
+/// that keeps changing, not git's. A file that cannot be read says so. Once
+/// the copy is quiet, a bring takes the session.
+#[tokio::test]
+async fn a_bring_says_the_copy_kept_changing_when_a_file_goes_on_every_try() {
+    use std::os::unix::fs::PermissionsExt;
+    let origin = Origin::new();
+    let (mini, book, made) = continued_and_back(&origin).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    let state = tempfile::tempdir().unwrap();
+    let n = state.path().join("n");
+    let (_gate, started, go) = gate_the_rename(&there, "moonlet/fix-cart");
+    let (brought, ()) = tokio::join!(book.try_call("session.bring", json!({ "session": made["id"] })), async {
+        within(Duration::from_secs(30), "the move under way", || async { started.exists() }).await;
+        std::fs::write(there.join("src/late.ts"), "late\n").unwrap();
+        for i in 1..=MANY {
+            std::fs::write(here.join(format!("src/gone{i}.ts")), "gone\n").unwrap();
+        }
+        when_git_reads_the_gate(
+            &here,
+            state.path(),
+            &format!("[ -e '{s}/stop' ] || {{ echo x >> '{s}/n'; rm gone$(($(wc -l < '{s}/n'))).ts; }}", s = state.path().display()),
+        );
+        std::fs::write(&go, "").unwrap();
+    });
+    let refused = brought.expect_err("a file went on every try");
+    assert!(refused.contains("files in the copy kept changing; try again once nothing writes there"), "{refused}");
+    assert!(!refused.contains("git"), "{refused}");
+
+    std::fs::write(state.path().join("stop"), "").unwrap();
+    let locked = here.join("src/locked.ts");
+    std::fs::write(&locked, "locked\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = book.try_call("session.bring", json!({ "session": made["id"] })).await.expect_err("a file that cannot be read");
+    assert!(refused.contains("Permission denied"), "{refused}");
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let back: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    let read = |name: &str| std::fs::read_to_string(path_of(&back).join("src").join(name)).ok();
+    assert_eq!((read("locked.ts").as_deref(), read("late.ts").as_deref()), (Some("locked\n"), Some("late\n")));
+    let went = std::fs::read_to_string(&n).unwrap().lines().count();
+    assert!(went < MANY, "{went} deleted");
+    assert_eq!(read(&format!("gone{}.ts", went + 1)).as_deref(), Some("gone\n"), "a file nobody deleted");
+}
+
 /// A session of the MacBook's that studio-mini continued while it was away,
 /// with [`write_many`]'s files in it. The MacBook is back and makes the live
 /// copy in its own worktree, and waits for studio-mini's files, all changed
@@ -4691,12 +4776,19 @@ async fn copy_waiting_for_its_files(origin: &Origin, state: &Path) -> (Daemon, D
 async fn edits_in_the_worktree_while_it_becomes_a_copy_are_kept() {
     let origin = Origin::new();
     let state = tempfile::tempdir().unwrap();
-    let (_mini, book, made, here, go) = copy_waiting_for_its_files(&origin, state.path()).await;
+    let (mini, book, made, here, go) = copy_waiting_for_its_files(&origin, state.path()).await;
     std::fs::write(here.join("src/mine.ts"), "first\n").unwrap();
     edited_meanwhile(&here, state.path());
     std::fs::write(&go, "").unwrap();
     within(Duration::from_secs(30), "the copy made", || async { in_sync(&book, &made).await }).await;
     nothing_lost(&here, state.path());
+    // They are the copy's own changes, so studio-mini gets them.
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    within(Duration::from_secs(30), "the edits on studio-mini", || async {
+        let read = |name: &str| std::fs::read_to_string(there.join("src").join(name)).ok();
+        read("mine.ts").as_deref() == Some("second, longer\n") && read("new.ts").as_deref() == Some("new\n") && read("cart.ts").is_none()
+    })
+    .await;
 }
 
 /// X73: a worktree that changes on every try pauses its copy, which says
