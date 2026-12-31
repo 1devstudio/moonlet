@@ -385,11 +385,18 @@ async fn a_central_host_from_before_synced_folders_gets_no_round() {
     let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
     on(&mut mini, &ws).await;
     std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    // Both Macs are linked again after the central host's restart: only then
+    // does the MacBook know that team files are on, and could make a round.
+    // The Air, whose central host answers, does make one.
+    within(Duration::from_secs(30), "the MacBook linked again, with team files on", || async {
+        let link: Value = book.call("link.get", json!({})).await;
+        link["state"]["kind"] == json!("connected") && listed(&book, &ws).await["team_files"] == json!(true)
+    })
+    .await;
+    within(Duration::from_secs(30), "a round of the Air", || async { store_of(&air, &ws).exists() }).await;
     tokio::time::sleep(PAST_TWO_CHECKS).await;
     assert_eq!(pages(&on_air), Vec::<String>::new());
     assert!(!store_of(&book, &ws).exists(), "a round was made with a central host that keeps no folders");
-    // The Air, whose central host answers, does make rounds.
-    assert!(store_of(&air, &ws).exists());
     // The MacBook is linked, only to a central host that keeps no folders:
     // its list says nothing of a sync, never that it is offline.
     assert_eq!(listed(&book, &ws).await.get("sync"), None);
