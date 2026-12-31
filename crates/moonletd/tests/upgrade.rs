@@ -3,6 +3,7 @@
 mod common;
 use common::logs::KeepLogs;
 
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -248,6 +249,16 @@ async fn start_takes_over_a_jaunt_daemon() {
     let _ = nix_kill(after.pid);
 }
 
+/// Waits up to 30 s for `ready`: a daemon writes its record every few
+/// seconds, later still on a busy machine.
+async fn wait_for_record(ready: impl Fn() -> bool, missing: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !ready() {
+        assert!(tokio::time::Instant::now() < deadline, "{missing}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// X79: a job an exited shell left running is not handed over (only running
 /// terminals are), yet stays recorded by the new daemon, so a crash of that
 /// one still leaves it to the next daemon to end.
@@ -259,7 +270,7 @@ async fn after_an_upgrade_a_crash_still_ends_what_an_exited_shell_left() {
     wait_for_socket(&socket, Duration::from_secs(15)).await.unwrap();
     let job_file = home.path().join("job.pid");
     let mut c = Client::connect_app(&socket, home.path()).await.unwrap();
-    let _: TerminalInfo = c
+    let shell: TerminalInfo = c
         .request(
             methods::TERMINAL_CREATE,
             TerminalCreate {
@@ -284,14 +295,19 @@ async fn after_an_upgrade_a_crash_still_ends_what_an_exited_shell_left() {
     }
     let job = nix::unistd::Pid::from_raw(job.expect("the shell never started its job"));
     drop(c);
-    // Time for the old daemon to record the shell's session.
-    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let record = moonlet_core::leftovers::file(&socket);
+    let names_shell = || moonlet_core::leftovers::load(&record).sessions.iter().any(|s| Some(s.pid) == shell.pid);
+    wait_for_record(names_shell, "the old daemon never recorded the exited shell's session").await;
+    // Each write puts a new file in place, so this tells the new daemon's
+    // record from the old one's, though both name the same session.
+    let written = || std::fs::metadata(&record).map(|m| (m.ino(), m.modified().unwrap())).unwrap();
+    let before_upgrade = written();
     assert!(moonletd(home.path(), &socket, &["upgrade"]).status().unwrap().success(), "moonletd upgrade failed");
     let mut c = Client::connect_app(&socket, home.path()).await.unwrap();
     let new: DaemonInfo = c.request(methods::DAEMON_INFO, ()).await.unwrap();
     drop(c);
-    // Time for the new daemon to write its own record, then it crashes.
-    tokio::time::sleep(Duration::from_millis(4500)).await;
+    // The new daemon writes its own record, then it crashes.
+    wait_for_record(|| written() != before_upgrade && names_shell(), "the upgraded daemon never recorded the exited shell's session").await;
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(new.pid as i32), nix::sys::signal::Signal::SIGKILL).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     let _ = std::fs::remove_file(&socket);
