@@ -1,6 +1,7 @@
 //! Starting the daemon at login: a launchd LaunchAgent on macOS (S1b), a
 //! systemd user unit on Linux (X58).
 
+use moonlet_core::open_files::ChildLimit;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -73,6 +74,7 @@ fn domain() -> String {
 
 fn launchctl(args: &[&str]) -> Result<std::process::Output> {
     Command::new("launchctl")
+        .original_open_files()
         .args(args)
         .output()
         .context("cannot run launchctl")
@@ -122,6 +124,7 @@ fn unit_path() -> Result<PathBuf> {
 
 fn systemctl(args: &[&str]) -> Result<std::process::Output> {
     Command::new("systemctl")
+        .original_open_files()
         .arg("--user")
         .args(args)
         .output()

@@ -1,6 +1,7 @@
 //! Live upgrade (S3): hand every PTY to a new `moonletd` binary over a private
 //! Unix socket with `SCM_RIGHTS`, then exit without touching the terminals.
 
+use moonlet_core::open_files::ChildLimit;
 use std::io::{IoSlice, IoSliceMut, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
@@ -124,6 +125,7 @@ async fn hand_off_once(daemon: Arc<Daemon>, binary: Option<PathBuf>) -> Result<(
     let (path, listener) = handoff_listener(&daemon)?;
 
     let mut cmd = Command::new(&binary);
+    cmd.original_open_files();
     cmd.args(["daemon", "--handoff"]).arg(&path);
     // It runs where this one runs: outside a login session (X113).
     if crate::boot::started_at_boot() {

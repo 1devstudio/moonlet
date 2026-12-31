@@ -60,7 +60,17 @@ pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener, socket: PathBuf)
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+                let stream = match accepted {
+                    Ok((stream, _)) => stream,
+                    // Out of descriptors, or a client that left again: the
+                    // daemon and its terminals outlive it. Waiting, not
+                    // spinning, while there is no room for the connection.
+                    Err(e) => {
+                        tracing::warn!("cannot accept a connection: {e}");
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
                 let peer_pid = match stream.peer_cred() {
                     Ok(cred) if cred.uid() == my_uid => cred.pid().and_then(|p| u32::try_from(p).ok()),
                     other => {

@@ -6,6 +6,7 @@
 //! here anyway. On a worker, `exec.start` runs a command in its routing copy and
 //! sends the run's changes back with `exec.done`.
 
+use moonlet_core::open_files::ChildLimit;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -2379,6 +2380,7 @@ async fn execute(
     send: &(impl Fn(u8, Vec<u8>) -> bool + Sync),
 ) -> (i32, bool) {
     let mut child = match tokio::process::Command::new(&cmd.argv[0])
+        .original_open_files()
         .args(&cmd.argv[1..])
         .current_dir(&cmd.cwd)
         .env_clear()

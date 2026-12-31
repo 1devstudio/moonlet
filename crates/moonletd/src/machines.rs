@@ -3,6 +3,7 @@
 //! of each is in `cloud/machines.json`, written before the provider is
 //! asked to make it, so the sweep finds what a crash left behind.
 
+use moonlet_core::open_files::ChildLimit;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -1229,6 +1230,7 @@ impl Machines {
         };
         tokio::spawn(async move {
             let out = tokio::process::Command::new("tailscale")
+                .original_open_files()
                 .args(["status", "--json"])
                 .output()
                 .await;

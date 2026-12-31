@@ -3,6 +3,7 @@
 //! pipes it to `ssh <host> moonletd proxy`. The state it checks against
 //! (settings, pairing, devices) is the parent module's.
 
+use moonlet_core::open_files::ChildLimit;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -235,6 +236,7 @@ async fn serve_phone(
 async fn route(stream: TcpStream, alias: &str, close: &mut watch::Receiver<bool>) -> Result<()> {
     let _ = moonlet_core::paths::ensure_private_dir(&moonlet_core::paths::run_dir());
     let mut child = tokio::process::Command::new("ssh")
+        .original_open_files()
         .args(moonlet_core::ssh::base_args())
         .arg(alias)
         .arg(format!("{} proxy", moonlet_core::ssh::REMOTE_MOONLETD))

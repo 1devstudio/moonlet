@@ -1,6 +1,7 @@
 //! Runs structured agents: one child process per chat terminal with piped
 //! stdio, its adapter, persistence under `~/.moonlet/chats` and restore.
 
+use crate::open_files::ChildLimit;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -1894,7 +1895,7 @@ impl ChatManager {
         };
         require_folder(&cwd)?;
         let exe = crate::paths::find_program(&program, &env).with_context(|| format!("{program} not found on PATH"))?;
-        let run = tokio::process::Command::new(&exe).args(&args).current_dir(&cwd).env_clear().envs(&env).stdin(Stdio::null()).kill_on_drop(true).output();
+        let run = tokio::process::Command::new(&exe).original_open_files().args(&args).current_dir(&cwd).env_clear().envs(&env).stdin(Stdio::null()).kill_on_drop(true).output();
         let out = tokio::time::timeout(ASIDE_TIMEOUT, run).await.map_err(|_| anyhow::anyhow!("The aside took too long."))?.context("failed to start claude")?;
         super::claude::aside_answer(&String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
     }
@@ -1986,6 +1987,7 @@ impl ChatManager {
         require_folder(&cfg.cwd)?;
         let exe = crate::paths::find_program(&program, &env).with_context(|| format!("{program} not found on PATH"))?;
         let mut child = tokio::process::Command::new(&exe)
+            .original_open_files()
             .args(&args)
             .current_dir(&cfg.cwd)
             .env_clear()
@@ -2384,6 +2386,7 @@ fn probe_home(env: &BTreeMap<String, String>) -> PathBuf {
 async fn probe(env: &BTreeMap<String, String>, cwd: &Path, request: serde_json::Value) -> Result<serde_json::Value> {
     let exe = crate::paths::find_program("claude", env).context("claude not found on PATH")?;
     let mut child = tokio::process::Command::new(&exe)
+        .original_open_files()
         .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .current_dir(cwd)
         .env_clear()

@@ -6,6 +6,7 @@
 //! `fail-destroy` (a number: that many destroy calls fail), `slow-create`
 //! (create takes that many ms).
 
+use moonlet_core::open_files::ChildLimit;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -68,6 +69,7 @@ fn highest(dir: &Path) -> u32 {
 /// Whether `pid` is still a `moonletd`: a pid can be reused by anything.
 fn is_moonletd(pid: i32) -> bool {
     std::process::Command::new("ps")
+        .original_open_files()
         .args(["-o", "comm=", "-p", &pid.to_string()])
         .output()
         .is_ok_and(|o| {
@@ -135,6 +137,7 @@ async fn boot(dir: PathBuf, user_data: String, join: bool) {
     // this one must exist, private, before it binds.
     let _ = moonlet_core::paths::ensure_private_dir(socket.parent().unwrap_or(&home));
     let mut cmd = tokio::process::Command::new(&exe);
+    cmd.original_open_files();
     cmd.arg("daemon")
         .env("MOONLET_HOME", &home)
         .env("MOONLET_SOCK", &socket)
@@ -180,6 +183,7 @@ async fn boot(dir: PathBuf, user_data: String, join: bool) {
         return;
     };
     let joined = tokio::process::Command::new(&exe)
+        .original_open_files()
         .args(["join", addrs, code, "--name", name])
         .env("MOONLET_SOCK", &socket)
         .env("MOONLET_HOME", &home)
@@ -210,6 +214,7 @@ async fn boot(dir: PathBuf, user_data: String, join: bool) {
         json!({ "path": path, "started": started }).to_string(),
     );
     let status = tokio::process::Command::new("sh")
+        .original_open_files()
         .arg("-c")
         .arg(String::from_utf8_lossy(&content).to_string())
         .current_dir(&dir)

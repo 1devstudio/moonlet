@@ -8,6 +8,7 @@
 //! `moonlet_<version>_<arch>.app.tar.gz`, the archive the app's own updater
 //! uses (X35). Each comes with `<archive>.sig` in the same release.
 
+use moonlet_core::open_files::ChildLimit;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -257,6 +258,7 @@ pub fn install_bin(dir: &Path, archive: &[u8], version: &str) -> Result<Installe
     }
     // The signature says moonlet made it, not which release it is.
     let says = std::process::Command::new(dir.join("moonletd.new"))
+        .original_open_files()
         .arg("--version")
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

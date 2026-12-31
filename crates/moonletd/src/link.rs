@@ -7,6 +7,7 @@
 //! `moonletd-worker` in its hello and registers. The central host's side
 //! is in [`crate::workers`].
 
+use moonlet_core::open_files::ChildLimit;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -366,6 +367,7 @@ fn account_resync_interval() -> std::time::Duration {
 /// ComputerName`), or the host name without `.local`.
 pub fn computer_name() -> String {
     let named = std::process::Command::new("scutil")
+        .original_open_files()
         .args(["--get", "ComputerName"])
         .output()
         .ok()
@@ -1790,6 +1792,7 @@ impl Requests for WorkerRequests {
                     // never logs the machine running it out of its tailnet.
                     let (program, args) = logout_command(std::env::var_os("MOONLET_TAILSCALE"));
                     let logout = tokio::process::Command::new(program)
+                        .original_open_files()
                         .args(args)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
