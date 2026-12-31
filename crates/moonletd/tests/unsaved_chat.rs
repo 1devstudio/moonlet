@@ -9,11 +9,16 @@ use std::time::Duration;
 use moonlet_core::client::Client;
 use moonlet_proto::methods::{self, ChatSend, TerminalCreate};
 use moonlet_proto::types::{DaemonInfo, TerminalInfo, TerminalKind};
+use moonlet_proto::{Frame, Message};
 use serde_json::{Value, json};
 
 fn upgrade(d: &common::Daemon) -> Output {
+    moonletd(d, "upgrade")
+}
+
+fn moonletd(d: &common::Daemon, verb: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_moonletd"))
-        .arg("upgrade")
+        .arg(verb)
         .env("MOONLET_HOME", d.home.path())
         .env("MOONLET_SOCK", &d.socket)
         .env("MOONLET_EXIT_WITH", std::process::id().to_string())
@@ -52,7 +57,30 @@ async fn an_upgrade_or_restart_is_called_off_while_a_chat_cannot_be_saved() {
     })
     .await;
 
+    // An app window that is open, as one is while an update runs.
+    let mut window = Client::connect_app(&d.socket, d.home.path()).await.unwrap();
+    let _: Value = window.request(methods::DAEMON_INFO, ()).await.unwrap();
     let refused = upgrade(&d);
+    let reason = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(Frame::Json(Message::Event { name, data })) = window.next_frame().await.unwrap()
+                && name == "daemon.called_off"
+            {
+                return data["reason"].as_str().unwrap_or_default().to_string();
+            }
+        }
+    })
+    .await
+    .expect("the window is told why");
+    assert!(reason.contains(&format!("cannot save chat {}", chat.id)), "{reason}");
+    // And one that connects afterwards, as after the app's launch.
+    let info: Value = connected(&d).await.0.request(methods::DAEMON_INFO, ()).await.unwrap();
+    assert!(info["called_off"].as_str().is_some_and(|why| why.contains(&format!("cannot save chat {}", chat.id))), "{info}");
+    // Settings › Restart runs this: exit 3 would offer a force restart,
+    // which loses the chat.
+    let restarted = moonletd(&d, "restart");
+    assert_eq!(restarted.status.code(), Some(1), "{}", String::from_utf8_lossy(&restarted.stderr));
+    assert!(String::from_utf8_lossy(&restarted.stderr).contains(&format!("cannot save chat {}", chat.id)));
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "upgraded with a chat unsaved");
     assert!(said.contains(&format!("cannot save chat {}", chat.id)), "{said}");

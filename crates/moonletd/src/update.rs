@@ -387,7 +387,7 @@ fn restore_bundle(app: &Path, old: &Path) {
 /// Refuses, while the caller can still be told, what the handoff would call
 /// off: a chat that cannot be saved.
 fn chats_saved(daemon: &Daemon) -> Result<(), RpcError> {
-    daemon.chats.save_all().map_err(|e| err("not_saved", format!("moonlet did not restart: {e:#}")))
+    daemon.chats.save_all().map_err(|e| err("not_saved", format!("called off: {e:#}")))
 }
 
 /// Where this daemon runs from, if it can update itself.

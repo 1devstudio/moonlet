@@ -221,6 +221,8 @@ pub struct Daemon {
     shutdown: watch::Sender<bool>,
     handed_off: AtomicBool,
     upgrading: AtomicBool,
+    /// Why the last update or restart was called off.
+    called_off: std::sync::Mutex<Option<String>>,
     /// Last `claude auth status` per profile id (`None`: the default), X33.
     accounts: Mutex<HashMap<Option<String>, moonlet_proto::types::ProfileAccount>>,
     /// A `claude update` is running (X36).
@@ -1601,6 +1603,7 @@ impl Daemon {
             shutdown,
             handed_off: AtomicBool::new(false),
             upgrading: AtomicBool::new(false),
+            called_off: Default::default(),
             accounts: Mutex::new(HashMap::new()),
             claude_updating: AtomicBool::new(false),
             mobile,
@@ -1844,6 +1847,12 @@ impl Daemon {
         self.upgrading.store(false, Ordering::SeqCst);
     }
 
+    /// Tells the windows that are open, and those that ask later.
+    pub fn call_off(&self, reason: &str) {
+        *self.called_off.lock().unwrap() = Some(reason.to_string());
+        self.terminals.emit(Message::event(m::EV_DAEMON_CALLED_OFF, serde_json::json!({"reason": reason})));
+    }
+
     pub fn set_handed_off(&self) {
         self.handed_off.store(true, Ordering::SeqCst);
     }
@@ -1937,6 +1946,7 @@ impl Daemon {
             started_at: self.started_at,
             terminals: self.terminals.len(),
             started_at_boot: crate::boot::started_at_boot(),
+            called_off: self.called_off.lock().unwrap().clone(),
         }
     }
 

@@ -34,6 +34,30 @@ fn request_file(socket: &Path) -> PathBuf {
     socket.with_file_name("upgrade.json")
 }
 
+/// The handoff was refused to keep something from being lost: the daemon
+/// serves on, and forcing it would lose what it kept.
+#[derive(Debug)]
+pub struct CalledOff(pub String);
+
+impl std::fmt::Display for CalledOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the restart was called off: {}", self.0)
+    }
+}
+
+impl std::error::Error for CalledOff {}
+
+/// Says why a handoff was called off: to the app, and to `moonletd upgrade`,
+/// rather than have it wait for nothing.
+fn tell_why(daemon: &Daemon, e: &anyhow::Error) {
+    let Some(CalledOff(why)) = e.downcast_ref::<CalledOff>() else { return };
+    daemon.call_off(why);
+    let file = failed_file(daemon.terminals.socket());
+    if let Err(e) = std::fs::write(&file, why) {
+        tracing::warn!("cannot write {}: {e}", file.display());
+    }
+}
+
 /// Where the daemon on `socket` says why it did not hand over.
 fn failed_file(socket: &Path) -> PathBuf {
     socket.with_file_name("upgrade.failed")
@@ -88,7 +112,7 @@ pub async fn request_upgrade_from(old: &Path, new: &Path, binary: PathBuf) -> Re
         }
         if let Ok(why) = std::fs::read_to_string(&failed) {
             let _ = std::fs::remove_file(&failed);
-            bail!("the upgrade was called off: {why}");
+            return Err(CalledOff(why).into());
         }
         if tokio::time::Instant::now() > deadline {
             bail!("upgrade did not complete within 30 s (see ~/.moonlet/logs/moonletd.log)");
@@ -111,11 +135,7 @@ pub async fn hand_off(daemon: Arc<Daemon>, binary: Option<PathBuf>) -> Result<()
 pub async fn hand_off_claimed(daemon: Arc<Daemon>, binary: Option<PathBuf>) -> Result<()> {
     let result = hand_off_once(daemon.clone(), binary).await;
     if let Err(e) = &result {
-        // For `moonletd upgrade` to say, rather than wait for nothing.
-        let file = failed_file(daemon.terminals.socket());
-        if let Err(e) = std::fs::write(&file, format!("{e:#}")) {
-            tracing::warn!("cannot write {}: {e}", file.display());
-        }
+        tell_why(&daemon, e);
         // Terminal I/O may have been stopped for the export, and the chats'
         // agents for the handoff: keep serving.
         daemon.terminals.resume_io();
@@ -204,6 +224,7 @@ pub async fn hand_over(daemon: Arc<Daemon>, caller: u32) -> Result<(PathBuf, Str
         let receiver = Receiver::Caller { pid: caller, secret };
         let result = serve_handoff(daemon.clone(), listener, path, receiver).await;
         if let Err(e) = result {
+            tell_why(&daemon, &e);
             tracing::error!("hand-over to the daemon started at login failed, still serving: {e:#}");
             daemon.terminals.resume_io();
             daemon.chats.resume();
@@ -229,7 +250,7 @@ async fn serve_handoff(daemon: Arc<Daemon>, listener: UnixListener, path: PathBu
             let _ = child.wait();
         }
         let _ = std::fs::remove_file(&path);
-        return Err(e);
+        return Err(CalledOff(format!("{e:#}")).into());
     }
     let terminals = daemon.terminals.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
