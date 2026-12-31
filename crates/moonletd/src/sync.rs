@@ -2202,9 +2202,13 @@ impl LiveCopies {
             have: git_sync::have(&repo).await,
             again: false,
         };
+        // Not opened there yet, perhaps: a code of its own, for one coming
+        // back by itself to be tried again.
+        let unopened = |e: RpcError| if e.code == "not_found" { RpcError::new("not_opened", e.message) } else { e };
         let fetched: SyncFetched = serde_json::from_value(
             host.request(m::SYNC_FETCH, serde_json::to_value(fetch).unwrap(), LINK_WAIT)
-                .await?,
+                .await
+                .map_err(unopened)?,
         )
         .map_err(internal)?;
         object_ids(&[&fetched.tree, &fetched.head])?;

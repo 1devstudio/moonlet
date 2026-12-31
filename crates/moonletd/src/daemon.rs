@@ -8617,15 +8617,17 @@ impl Daemon {
                 Err(e) if e.code == "disconnected" || e.code == "unreachable" => return,
                 // At work there, this Mac's copy not made yet, or a hitch:
                 // later, a while.
-                Err(e) if matches!(e.code.as_str(), "busy" | "no_copy" | "timeout" | "failed" | "internal") => {
+                // So is one taken for a sleep whose copy the central host
+                // has not opened, but a few times only: it may be gone.
+                Err(e) if matches!(e.code.as_str(), "busy" | "no_copy" | "timeout" | "failed" | "internal") || (e.code == "not_opened" && waiting.contains_key(&id)) => {
                     let tries = {
                         let mut all = self.bring_tries.lock().unwrap();
                         let n = all.entry(id.clone()).or_insert(0);
-                        *n += 1;
+                        *n += if e.code == "not_opened" { BRING_BACK_TRIES / 4 } else { 1 };
                         *n
                     };
                     if tries >= BRING_BACK_TRIES {
-                        tracing::info!(session = %id, "leaves the session where it runs after {tries} tries: {}", e.message);
+                        tracing::info!(session = %id, "leaves the session where it runs after several tries: {}", e.message);
                         stop(&id);
                     } else if !waiting.contains_key(&id) {
                         self.session_copies.add_returning(&[(id.clone(), epoch)]);

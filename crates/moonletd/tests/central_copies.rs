@@ -1287,6 +1287,17 @@ struct Network {
     /// Loses what studio-mini sends with this in it, as a network down
     /// just as it passes and back at once.
     lose_once: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// The MacBook's requests, on a network made by [`Network::framed_to`].
+    asked: std::sync::Arc<Asked>,
+}
+
+/// What the MacBook asks over a [`Network`].
+#[derive(Default)]
+struct Asked {
+    /// Each request's method, in order.
+    methods: std::sync::Mutex<Vec<String>>,
+    /// The method whose requests never reach studio-mini.
+    unanswered: std::sync::Mutex<Option<&'static str>>,
 }
 
 impl Network {
@@ -1316,7 +1327,9 @@ impl Network {
             answers_late: Default::default(),
             links: Default::default(),
             lose_once: Default::default(),
+            asked: Default::default(),
         };
+        let asked = network.asked.clone();
         let lose_once = network.lose_once.clone();
         let (answers_late, links) = (network.answers_late.clone(), network.links.clone());
         let (addr, cut, which, after, lose, dropped, before, slow, held) = (
@@ -1335,7 +1348,7 @@ impl Network {
                 links.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(central) = tokio::net::TcpStream::connect(&addr).await {
                     let answers_late = framed.then(|| answers_late.clone());
-                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_late, lose_once.clone()));
+                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_late, lose_once.clone(), asked.clone()));
                 }
             }
         });
@@ -1402,6 +1415,18 @@ impl Network {
         *self.lose_once.lock().unwrap() = Some(what.as_bytes().to_vec());
     }
 
+    /// From now on, the MacBook's requests for `method` never reach
+    /// studio-mini and end as the link ends one with no answer, `timeout`,
+    /// at once; with `None`, all are carried again.
+    fn leave_unanswered(&self, method: Option<&'static str>) {
+        *self.asked.unanswered.lock().unwrap() = method;
+    }
+
+    /// How often the MacBook asked for `method`.
+    fn asked(&self, method: &str) -> usize {
+        self.asked.methods.lock().unwrap().iter().filter(|m| *m == method).count()
+    }
+
     /// How many connections the MacBook made through it so far.
     fn links(&self) -> u64 {
         self.links.load(std::sync::atomic::Ordering::SeqCst)
@@ -1434,6 +1459,7 @@ async fn carry(
     held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
     answers_late: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     lose_once: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    asked: std::sync::Arc<Asked>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
     let has = |bytes: &[u8], w: &[u8]| bytes.windows(w.len()).any(|x| x == w);
@@ -1446,6 +1472,8 @@ async fn carry(
     let mut central_closed = false;
     // Framed: what studio-mini sends, read whole frames at a time.
     let mut frames = moonlet_proto::FrameDecoder::new();
+    // The same for what the MacBook sends.
+    let mut requests = moonlet_proto::FrameDecoder::new();
     // Answers held back, each with when it is due.
     let mut late: std::collections::VecDeque<(tokio::time::Instant, Vec<u8>)> = Default::default();
     // Whether bytes either way were lost, the network down.
@@ -1483,9 +1511,29 @@ async fn carry(
                         return;
                     }
                 }
+                let mut whole = Vec::new();
+                if answers_late.is_some() {
+                    requests.push(&a[..n]);
+                    while let Ok(Some(frame)) = requests.next_frame() {
+                        if let moonlet_proto::Frame::Json(moonlet_proto::Message::Request { id, method, .. }) = &frame {
+                            asked.methods.lock().unwrap().push(method.clone());
+                            if *asked.unanswered.lock().unwrap() == Some(method.as_str()) {
+                                let error = Some(moonlet_proto::RpcError::new("timeout", format!("no answer to {method}")));
+                                let none = moonlet_proto::Frame::Json(moonlet_proto::Message::Response { id: *id, result: None, error });
+                                if to_member.write_all(&moonlet_proto::encode_frame(&none).unwrap()).await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                        }
+                        whole.extend(moonlet_proto::encode_frame(&frame).unwrap());
+                    }
+                } else {
+                    whole.extend_from_slice(&a[..n]);
+                }
                 if down() {
                     lost = true;
-                } else if to_central.write_all(&a[..n]).await.is_err() {
+                } else if to_central.write_all(&whole).await.is_err() {
                     return;
                 }
                 let mut after = after.lock().unwrap();
@@ -6479,6 +6527,96 @@ async fn a_session_taken_for_a_sleep_whose_answer_never_came_comes_back_after_th
         .call("power.simulate", json!({ "event": "wake" }))
         .await;
     back_on_the_mac(&mini, &book, &made).await;
+}
+
+/// The MacBook woke from a sleep studio-mini took session `made` for, and
+/// asked for it back while studio-mini had not opened the MacBook's new copy
+/// of it: studio-mini answered that it has no such copy, and has the session
+/// again. Until [`opens_the_copy`], no copy is opened there.
+async fn asked_back_before_its_copy_was_opened(origin: &Origin) -> (Daemon, Daemon, Network, Value) {
+    let (mini, addr, book) = agents_not_linked(origin, false).await;
+    let network = Network::framed_to(&addr).await;
+    link_through(&book, &mini, &addr, &network.addr).await;
+    within(Duration::from_secs(30), "the MacBook linked", || async {
+        let info: Value = book.call("link.get", json!({})).await;
+        info["state"]["kind"] == json!("connected")
+    })
+    .await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = busy_session(&mini, &book, &project).await;
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+    within(Duration::from_secs(30), "studio-mini running fix-cart", || async {
+        let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
+        theirs.iter().any(|s| s["id"] == made["id"])
+    })
+    .await;
+    network.leave_unanswered(Some("sync.open"));
+    let _: Value = book.call("power.simulate", json!({ "event": "wake" })).await;
+    within(Duration::from_secs(90), "fix-cart handed back to studio-mini", || async { network.asked("session.give_back") > 0 }).await;
+    (mini, book, network, made)
+}
+
+/// The MacBook links again, and studio-mini opens its copy of `made`.
+async fn opens_the_copy(book: &Daemon, network: &Network, made: &Value) {
+    network.leave_unanswered(None);
+    let links = network.links();
+    network.cut(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    network.cut_back();
+    within(Duration::from_secs(30), "the MacBook linked again", || async { network.links() > links }).await;
+    let opened = || async {
+        let own: Vec<Value> = book.call("session.list", json!({})).await;
+        own.iter().any(|s| s["id"] == made["id"]) || in_sync(book, made).await
+    };
+    within(Duration::from_secs(30), "the copy opened", opened).await;
+}
+
+/// X73: asked for before studio-mini opened the MacBook's copy of it, a
+/// session taken for a sleep is asked for again, and comes back.
+#[tokio::test]
+async fn a_session_asked_back_before_its_copy_was_opened_comes_back_at_the_next_try() {
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    opens_the_copy(&book, &network, &made).await;
+    back_on_the_mac(&mini, &book, &made).await;
+}
+
+/// X73: a copy studio-mini doesn't have, however often it is asked: the
+/// MacBook asks a few times, says why it stops, and asks no more.
+#[tokio::test]
+async fn a_session_whose_copy_is_never_opened_is_asked_back_a_few_times_only() {
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    let log = || std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    within(Duration::from_secs(60), "the MacBook to stop asking", || async { log().contains("leaves the session where it runs") }).await;
+    let why = log().lines().find(|l| l.contains("leaves the session where it runs")).unwrap().to_string();
+    assert!(why.contains("no such copy"), "{why}");
+    assert_eq!(network.asked("session.take"), 4);
+    // Two more looks.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(network.asked("session.take"), 4);
+    let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
+    assert!(theirs.iter().any(|s| s["id"] == made["id"]), "studio-mini no longer runs it");
+}
+
+/// X73: the user brings the session while it waits to be asked for again:
+/// it is taken once, for the user, and the next look leaves it alone.
+#[tokio::test]
+async fn a_session_brought_by_hand_while_it_waits_for_the_next_try_is_taken_once() {
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    opens_the_copy(&book, &network, &made).await;
+    let brought: Value = book.call("session.bring", json!({ "session": made["id"], "message": "Go on" })).await;
+    assert_eq!(brought["path"], made["path"]);
+    // Two more looks.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    back_on_the_mac(&mini, &book, &made).await;
+    // The one studio-mini had no copy for, and the user's.
+    assert_eq!(network.asked("session.take"), 2);
+    assert_eq!(network.asked("session.give_back"), 1);
+    let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    assert!(!log.contains("leaves the session where it runs"), "the MacBook gave up on it");
 }
 
 /// Waits until studio-mini `mini` runs session `made`, continued with the
