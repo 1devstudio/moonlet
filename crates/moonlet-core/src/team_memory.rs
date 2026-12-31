@@ -1517,25 +1517,47 @@ pub fn wiki_changed_ms(shared: &Path, path: &str) -> Option<u64> {
     Some(u64::try_from(page_stat(&meta).1 / 1_000_000).unwrap_or(0))
 }
 
+/// The entries of folder `rel` under `home`, by name; none only when
+/// nothing is there. One that cannot be listed, or not whole, or that is a
+/// link or no folder, is an error: a page missing from the list would be
+/// taken for deleted.
+fn listed(home: &Path, rel: &str) -> Result<Vec<(String, std::fs::FileType)>> {
+    const NO_FOLDER: &str = "a folder of the wiki is not a folder";
+    match std::fs::read_dir(confined(home, rel).map_err(|_| anyhow!(NO_FOLDER))?) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => bail!(NO_FOLDER),
+        dir => dir.and_then(|dir| dir.take(WIKI_MOST_ENTRIES + 1).map(|e| e.and_then(|e| Ok((e.file_name().to_string_lossy().into_owned(), e.file_type()?)))).collect()).context("a folder of the wiki cannot be listed"),
+    }
+}
+
 /// Every page of the team's wiki in `shared`, its stat and its bytes, for
 /// the copy each host syncs (X142 6b): read only as files, through no link.
 /// A page `same` says is unchanged since its stat is not read (its bytes
 /// are none), the way the wiki index skips one (5f). Refused whole, naming
-/// no page, when a page is past 1 MiB, the pages together pass
+/// no page, when a folder cannot be listed or is no folder, a page is past 1 MiB, the pages together pass
 /// [`crate::synced_store::WIKI_CAP`], or the wiki holds more entries than
 /// are listed.
 #[allow(clippy::type_complexity)]
 pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageStat) -> bool) -> Result<std::collections::BTreeMap<String, (PageStat, Option<Vec<u8>>)>> {
     use crate::synced_store::{BLOB_CAP, MARK_ROOM, WIKI_CAP};
     use std::io::Read;
-    let (home, rel, mut pages, more) = wiki_paths(shared, projects);
-    if more {
-        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
-    }
-    // The copies set aside, from `conflicts/` when it is a real folder.
-    pages.extend(names_in(&home, &format!("{rel}/conflicts")).map(|n| format!("conflicts/{n}")).filter(|p| crate::synced_folder::is_set_aside(p)));
-    if pages.len() > WIKI_MOST_ENTRIES {
-        bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+    let (home, rel) = in_team(shared, "wiki")?;
+    // By their own names, not as the wiki lists them: in another letter
+    // case they are the same where the disk takes them so.
+    let (mut folders, mut seen) = (["/team", "/projects", "/conflicts"].map(String::from).to_vec(), 0);
+    let mut pages = Vec::from_iter(std::fs::symlink_metadata(home.join(&rel).join("index.md")).is_ok_and(|m| m.is_file()).then(|| "index.md".to_string()));
+    while let Some(folder) = folders.pop() {
+        for (name, is) in listed(&home, &format!("{rel}{folder}"))? {
+            seen += 1;
+            let path = format!("{folder}/{name}");
+            pages.extend(Some(&path[1..]).filter(|p| is.is_file() && is_synced_wiki_file(p, projects)).map(str::to_string));
+            if folder == "/projects" && is_wiki_slug(&name) {
+                folders.push(path);
+            }
+        }
+        if seen > WIKI_MOST_ENTRIES {
+            bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
+        }
     }
     let (mut out, mut total) = (std::collections::BTreeMap::new(), 0u64);
     for path in pages {

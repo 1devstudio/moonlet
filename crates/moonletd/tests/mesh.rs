@@ -2258,6 +2258,8 @@ async fn a_wiki_page_written_on_one_mac_reaches_the_others_once_team_files_are_o
     let ws = ws[0]["id"].as_str().unwrap().to_string();
     let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
     std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    // A second page: a wiki's last page removed by hand comes back.
+    std::fs::write(on_book.join("team/stays.md"), "stays\n").unwrap();
     // Off: the page stays on the MacBook.
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert!(!on_air.join("team/naming.md").exists());
@@ -2268,6 +2270,7 @@ async fn a_wiki_page_written_on_one_mac_reaches_the_others_once_team_files_are_o
         std::fs::read_to_string(on_air.join("team/naming.md")).ok().as_deref() == Some("# Naming\nkebab-case\n")
     })
     .await;
+    within(Duration::from_secs(30), "the other page on the Air", || async { on_air.join("team/stays.md").exists() }).await;
     std::fs::remove_file(on_air.join("team/naming.md")).unwrap();
     within(Duration::from_secs(30), "the page gone from the MacBook", || async {
         !on_book.join("team/naming.md").exists()

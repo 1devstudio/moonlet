@@ -845,8 +845,17 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
             None => as_held.remove(path),
         };
     }
+    // A wiki folder with none of the pages recorded of it is gone, not
+    // emptied page by page (X142 6c): each is held as recorded, so none is
+    // offered as deleted, no mark counts as cleared, and the head's version
+    // is written there again. A page new to the folder is offered.
+    let text = |b: &Blob| m.store.len(b) != Some(0);
+    let recorded: Disk = mine.iter().filter(|(path, _)| known(path)).filter_map(|(path, v)| Some((path.clone(), v.blob.filter(text)?))).collect();
+    let gone = kind.name == "wiki" && !recorded.keys().any(|path| disk.get(path).is_some_and(text));
+    as_held.extend(recorded.into_iter().filter(|_| gone));
     let mut sent = crate::synced_folder::detect(clock, now_ms, mine, &as_held);
-    sent.extend(clears(kind, m.seen, mine, &read, clock, now_ms));
+    let unmarked = if gone { Marks::new() } else { read.clone() };
+    sent.extend(clears(kind, m.seen, mine, &unmarked, clock, now_ms));
     let checked = crate::synced_folder::check_shaped(sent.clone(), &kind.shape, folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
     let mut blobs = BTreeMap::new();
     for v in sent.iter().filter(|(path, v)| every_blob || mine.get(*path) != Some(*v)).map(|(_, v)| v) {
@@ -2803,6 +2812,7 @@ mod tests {
         c.members.insert("mini".into());
         let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
         lap.write("team/naming.md", "# Naming\nkebab-case\n");
+        lap.write("team/stays.md", "stays\n");
         lap.round(&mut c, T0).unwrap();
         mini.round(&mut c, T0 + 1).unwrap();
         assert_eq!(mini.page("team/naming.md").as_deref(), Some("# Naming\nkebab-case\n"));
@@ -2858,6 +2868,7 @@ mod tests {
         c.members.insert("mini".into());
         let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
         lap.write("team/x.md", "x\n");
+        lap.write("team/stays.md", "stays\n");
         lap.round(&mut c, T0).unwrap();
         mini.round(&mut c, T0 + 1).unwrap();
         assert_eq!(mini.page("team/x.md").as_deref(), Some("x\n"));
@@ -3613,35 +3624,111 @@ mod tests {
     /// X142 6c: a round over a folder that cannot be listed stops with that
     /// as its reason, and nothing is deleted or sent. It goes on by itself
     /// once the folder can be listed.
-    fn an_unlisted_folder_stops_the_round(on_central: bool, folder: &str, mode: u32) {
+    fn an_unlisted_folder_stops_the_round(on_central: bool, folder: &str, put: Unlisted, why: &str) {
         use std::os::unix::fs::PermissionsExt;
         let (mut c, mut lap, mut mini) = three_in_step();
         let wiki = if on_central { c.shared() } else { lap.shared() }.join("wiki");
         std::fs::write(wiki.join("team/a.md"), "a, changed\n").unwrap();
-        let at = wiki.join(folder);
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        for sub in ["projects/shop", "conflicts"] {
+            std::fs::create_dir_all(wiki.join(sub)).unwrap();
+        }
+        let at = if folder.is_empty() { wiki.clone() } else { wiki.join(folder) };
+        // Beside the wiki, with the pages in it.
+        let away = wiki.parent().unwrap().join("away");
+        match put {
+            Unlisted::Mode(mode) => std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap(),
+            Unlisted::Link | Unlisted::File => std::fs::rename(&at, &away).unwrap(),
+        }
+        match put {
+            Unlisted::Mode(_) => {}
+            Unlisted::Link => std::os::unix::fs::symlink(&away, &at).unwrap(),
+            Unlisted::File => std::fs::write(&at, "a file\n").unwrap(),
+        }
         let stopped = if on_central { c.try_own_round(T0 + 10).err() } else { lap.round_of(&mut c, T0 + 10).err() };
         mini.round(&mut c, T0 + 11).unwrap();
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let case = format!("{folder} at {mode:o}");
-        assert_eq!(stopped.map(|e| e.to_string()).as_deref(), Some("a folder of the wiki cannot be listed"), "{case}");
+        match put {
+            Unlisted::Mode(_) => std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap(),
+            Unlisted::Link | Unlisted::File => {
+                std::fs::remove_file(&at).unwrap();
+                std::fs::rename(&away, &at).unwrap();
+            }
+        }
+        let case = format!("{folder}, {put:?}");
+        assert_eq!(stopped.map(|e| e.to_string()).as_deref(), Some(why), "{case}");
         assert_eq!((mini.page("team/a.md").as_deref(), mini.page("team/b.md").as_deref()), (Some("a\n"), Some("b\n")), "{case}");
         for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &["index.md", "team/a.md", "team/b.md"]) {
             assert_eq!(texts, [Some("# Wiki\n".to_string()), Some("a, changed\n".into()), Some("b\n".into())], "{host}, {case}");
         }
     }
 
+    /// Why a folder of the wiki cannot be listed: its mode, or a link or a
+    /// file in its place.
+    #[derive(Debug, Clone, Copy)]
+    enum Unlisted {
+        Mode(u32),
+        Link,
+        File,
+    }
+
+    /// Each folder of the wiki that cannot be opened, whose entries cannot
+    /// be looked at (0600), or that is no folder, and the reason its round
+    /// gives.
+    const UNLISTED: [(&str, Unlisted, &str); 17] = [
+        ("team", Unlisted::Link, "a folder of the wiki is not a folder"),
+        ("team", Unlisted::File, "a folder of the wiki is not a folder"),
+        ("", Unlisted::Link, "a folder of the wiki is not a folder"),
+        ("", Unlisted::File, "a folder of the wiki is not a folder"),
+        ("projects", Unlisted::Link, "a folder of the wiki is not a folder"),
+        ("projects", Unlisted::File, "a folder of the wiki is not a folder"),
+        ("projects/shop", Unlisted::Link, "a folder of the wiki is not a folder"),
+        ("projects/shop", Unlisted::File, "a folder of the wiki is not a folder"),
+        ("conflicts", Unlisted::Link, "a folder of the wiki is not a folder"),
+        ("conflicts", Unlisted::File, "a folder of the wiki is not a folder"),
+        ("", Unlisted::Mode(0o000), "a folder of the wiki cannot be listed"),
+        ("team", Unlisted::Mode(0o000), "a folder of the wiki cannot be listed"),
+        ("team", Unlisted::Mode(0o600), "a page of the wiki cannot be read"),
+        ("projects", Unlisted::Mode(0o000), "a folder of the wiki cannot be listed"),
+        ("projects", Unlisted::Mode(0o600), "a folder of the wiki cannot be listed"),
+        ("projects/shop", Unlisted::Mode(0o000), "a folder of the wiki cannot be listed"),
+        ("conflicts", Unlisted::Mode(0o000), "a folder of the wiki cannot be listed"),
+    ];
+
     #[test]
     fn a_member_that_cannot_list_a_wiki_folder_stops_its_round_and_deletes_no_page() {
-        for (folder, mode) in [("team", 0o000), ("team", 0o600), ("", 0o000), ("projects", 0o000)] {
-            an_unlisted_folder_stops_the_round(false, folder, mode);
+        for (folder, put, why) in UNLISTED {
+            an_unlisted_folder_stops_the_round(false, folder, put, why);
         }
     }
 
     #[test]
     fn a_central_host_that_cannot_list_a_wiki_folder_stops_its_round_and_deletes_no_page() {
-        for (folder, mode) in [("team", 0o000), ("team", 0o600), ("", 0o000), ("projects", 0o000)] {
-            an_unlisted_folder_stops_the_round(true, folder, mode);
+        for (folder, put, why) in UNLISTED {
+            an_unlisted_folder_stops_the_round(true, folder, put, why);
+        }
+    }
+
+    /// X142 6c: a file in `projects/` whose name no project has, such as
+    /// the Finder's, stops no round.
+    #[test]
+    fn a_stray_file_among_the_projects_stops_no_round() {
+        let stray = |shared: &std::path::Path| std::fs::write(shared.join("wiki/projects/.DS_Store"), "x").unwrap();
+        every_page_is_everywhere(false, &stray);
+        every_page_is_everywhere(true, &stray);
+    }
+
+    /// X142 6c: `team/` or `index.md` in another letter case is the same
+    /// folder or page where the disk takes it so, as a Mac's does.
+    #[test]
+    fn a_wiki_folder_in_another_letter_case_deletes_no_page() {
+        let probe = tempfile::tempdir().unwrap();
+        std::fs::write(probe.path().join("a"), "").unwrap();
+        if !probe.path().join("A").exists() {
+            return;
+        }
+        for (from, to) in [("team", "Team"), ("index.md", "Index.md")] {
+            let renamed = |shared: &std::path::Path| std::fs::rename(shared.join("wiki").join(from), shared.join("wiki").join(to)).unwrap();
+            every_page_is_everywhere(false, &renamed);
+            every_page_is_everywhere(true, &renamed);
         }
     }
 
