@@ -2350,6 +2350,11 @@ async fn a_machine_made_for_a_session_is_ready_with_its_copy_and_setup() {
     let c = cloud_with(&config, &[]).await;
     c.approve().await;
     let s = c.session("big-refactor", false).await;
+    // The session's own setup first, on the central host: the machine's copy
+    // goes back to the session's files after its setup, and keeps only what
+    // the session has too.
+    let made = PathBuf::from(s["path"].as_str().unwrap()).join("setup-ran");
+    common::within(Duration::from_secs(30), "the session's own setup", || async { made.exists() }).await;
     let m: Value =
         c.d.call(
             "cloud.up",
