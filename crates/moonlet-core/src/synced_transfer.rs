@@ -848,13 +848,16 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
     // A wiki folder with none of the pages recorded of it is gone, not
     // emptied page by page (X142 6c): each is held as recorded, so none is
     // offered as deleted, no mark counts as cleared, and the head's version
-    // is written there again. A page new to the folder is offered.
+    // is written there again. A page new to the folder is offered. Empty
+    // pages do not say whether it is gone, but are held with the others.
     let text = |b: &Blob| m.store.len(b) != Some(0);
-    let recorded: Disk = mine.iter().filter(|(path, _)| known(path)).filter_map(|(path, v)| Some((path.clone(), v.blob.filter(text)?))).collect();
-    let gone = kind.name == "wiki" && !recorded.keys().any(|path| disk.get(path).is_some_and(text));
+    let recorded: Disk = mine.iter().filter(|(path, _)| known(path)).filter_map(|(path, v)| Some((path.clone(), v.blob?))).collect();
+    let gone = kind.name == "wiki" && recorded.values().any(text) && !recorded.keys().any(|path| disk.get(path).is_some_and(text));
     as_held.extend(recorded.into_iter().filter(|_| gone));
     let mut sent = crate::synced_folder::detect(clock, now_ms, mine, &as_held);
-    let unmarked = if gone { Marks::new() } else { read.clone() };
+    // Nor does a page not written there yet clear its marks.
+    let mut unmarked = read.clone();
+    unmarked.retain(|page, _| !gone && mine.contains_key(page));
     sent.extend(clears(kind, m.seen, mine, &unmarked, clock, now_ms));
     let checked = crate::synced_folder::check_shaped(sent.clone(), &kind.shape, folder.is_file).map_err(|e| anyhow::anyhow!("the wiki cannot be offered: {e:?}"))?;
     let mut blobs = BTreeMap::new();
@@ -969,11 +972,32 @@ fn checked_head(m: &mut Member, fetched: &[u8], folder: &Folder) -> anyhow::Resu
     Ok(kept)
 }
 
+/// What a host records before it writes `taken` out, when `disk` lacks a
+/// page `base` holds, as in a wiki folder that is gone (X142 6c): each page
+/// to be written, with the version it gets, as one its disk may not have
+/// yet (`behind`). Stopped on the way, its next round offers none of them
+/// as deleted, nor one it did write as its own edit. None when no such
+/// page is to be written.
+fn before_written(m: &Member, disk: &Disk, base: &Manifest, taken: &Taken) -> Option<Head> {
+    let lacks = |path: &str| m.place.knows(path) && !disk.contains_key(path);
+    let to_write = taken.files.iter().filter(|(path, v)| v.blob.is_some() && lacks(path)).map(|(path, v)| (path.clone(), v.clone()));
+    to_write.clone().find(|(path, _)| base.get(path).is_some_and(|v| v.blob.is_some()))?;
+    let mut files = base.clone();
+    files.retain(|path, _| !lacks(path));
+    files.extend(to_write.clone());
+    let mut record = m.seen.record(&files);
+    record.behind.extend(to_write.map(|(path, v)| (path, Some(v))));
+    Some(record)
+}
+
 /// Writes `taken` out over `disk` and keeps it as the member's head. Once
 /// the pages are written the manifest is the member's, though its head
 /// waits to be saved: a save that fails is logged and tried again, never
 /// leaves the pages to be detected as this host's edits.
 fn write_round(m: &mut Member, disk: &Disk, base: &Manifest, taken: crate::synced_folder::Taken, read: &Marks, now_ms: u64) -> anyhow::Result<(Manifest, usize)> {
+    if let Some(record) = before_written(m, disk, base, &taken) {
+        m.store.keep_head(&record)?;
+    }
     let (files, skipped) = write_out(m, disk, base, taken, read)?;
     if let Err(e) = m.store.save_head(&m.seen.record(&files), now_ms) {
         tracing::warn!("a synced folder's head cannot be saved yet: {e:#}");
@@ -1018,6 +1042,10 @@ fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::syn
         }
     }
     behind.retain(|path, held| waits(path) && (held.is_some() || taken.files.contains_key(path)));
+    // A page of a folder that was gone, not written this time: its disk has
+    // none, so it is no delete, and an edit there is one of that version.
+    let absent = base.iter().filter(|(path, v)| v.blob.is_some() && skipped.contains(*path) && known(path) && !disk.contains_key(*path));
+    behind.extend(absent.map(|(path, v)| (path.clone(), Some(v.clone()))));
     m.seen.projects = Some(m.place.keys().iter().cloned().collect());
     Ok((taken.files, skipped.len()))
 }
@@ -1068,6 +1096,9 @@ pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &F
     }
     let taken = crate::synced_folder::take(clock, now_ms, &sent, &sent, &head.files);
     keep_unsent(m.place, &disk, &sent, &taken, &held_back)?;
+    if let Some(record) = before_written(m, &disk, &sent, &taken) {
+        m.store.save_own(&record)?;
+    }
     let (files, skipped) = write_out(m, &disk, &sent, taken, &read)?;
     *own = files;
     if let Err(e) = m.store.save_own(&m.seen.record(own)) {
@@ -4052,6 +4083,62 @@ mod tests {
             for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
                 assert_eq!(texts, some(["# Wiki\n", "", "b\n"]), "{host}, on the central host: {on_central}");
             }
+        }
+    }
+
+    /// A wiki of empty pages alone never reads as gone: one deleted by hand
+    /// is a delete.
+    #[test]
+    fn an_empty_page_deleted_in_a_wiki_of_empty_pages_is_deleted_on_every_host() {
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini) = three_in_step();
+            mini.write("index.md", "");
+            mini.write("team/a.md", "");
+            let round = |c: &mut Central, lap: &mut Host, mini: &mut Host, at: u64| {
+                mini.round(c, at).unwrap();
+                lap.round(c, at + 1).unwrap();
+                c.own_round(at + 2);
+            };
+            round(&mut c, &mut lap, &mut mini, T0 + 3);
+            // The last page with text, purged.
+            let after = c.purge_now(Some("team/b.md"));
+            round(&mut c, &mut lap, &mut mini, after);
+            std::fs::remove_file(if on_central { c.shared() } else { lap.shared() }.join("wiki/team/a.md")).unwrap();
+            round(&mut c, &mut lap, &mut mini, after + 10);
+            round(&mut c, &mut lap, &mut mini, after + 20);
+            for (host, pages) in [("central", PATHS.map(|p| c.page(p))), ("lap", PATHS.map(|p| lap.page(p))), ("mini", PATHS.map(|p| mini.page(p)))] {
+                assert_eq!(pages, [Some(String::new()), None, None], "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// X142 10d: a page of a project lap does not know now stays on its disk
+    /// as it was, and is no edit of lap's once it knows the project again,
+    /// though the round that wrote the others again was stopped.
+    #[test]
+    fn a_page_of_an_unknown_project_is_no_edit_after_a_folder_was_written_again_in_part() {
+        let (mut c, mut lap, mut mini) = three_in_step();
+        for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
+            *projects = vec!["shop".into()];
+        }
+        mini.write("projects/shop/notes.md", "v1");
+        mini.round(&mut c, T0 + 3).unwrap();
+        lap.round(&mut c, T0 + 4).unwrap();
+        lap.projects = vec![];
+        lap.round(&mut c, T0 + 5).unwrap();
+        lap.store.flush(T0 + 5).unwrap();
+        mini.write("projects/shop/notes.md", "v2");
+        mini.round(&mut c, T0 + 6).unwrap();
+        for (path, _) in PAGES {
+            std::fs::remove_file(lap.shared().join("wiki").join(path)).unwrap();
+        }
+        lap.cut = Some(Cut::Stop(1));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap.round(&mut c, T0 + 10))).is_err());
+        lap.cut = None;
+        (lap.mine, lap.seen) = load_mine(&lap.store, &mut lap.clock, T0 + 11).unwrap();
+        lap.projects = vec!["shop".into()];
+        for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &["team/a.md", "projects/shop/notes.md"]) {
+            assert_eq!(texts, [Some("a\n".to_string()), Some("v2".into())], "{host}");
         }
     }
 
