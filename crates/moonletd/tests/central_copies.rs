@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
 const MINI: &str = CENTRAL_ID;
+/// studio-max, another central host.
+const MAX: &str = "22222222-2222-4222-8222-222222222222";
 
 /// A Mac with a fixed worker id and name, not linked yet. Its own
 /// "Tailscale address" is 127.0.0.2, so linking to 127.0.0.1 is not
@@ -4709,6 +4711,62 @@ async fn a_file_saved_before_and_after_a_lost_sessions_gap_was_kept_differs_only
     assert_eq!(read(&there), [again.clone(), again.clone(), "from studio-mini\n".into()], "{}", copy().await);
     assert_eq!(read(&here), [again.clone(), again.clone(), again]);
     assert_eq!(copy().await["differs"], json!(["src/both.ts"]));
+}
+
+/// X73: the MacBook links to another central host, studio-max, and only that
+/// one gets a file made then. Meanwhile studio-mini goes on with the session
+/// from the copy it still has. Back with studio-mini, the MacBook has lost
+/// the session, and the file studio-mini never got is kept.
+#[tokio::test]
+async fn a_file_only_another_central_host_got_is_kept_when_the_one_before_took_the_session() {
+    let origin = Origin::new();
+    let (mini, addr, book) = agents_not_linked(&origin, true).await;
+    link(&book, &mini, &addr).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/early.ts"), "for studio-mini\n").unwrap();
+    reads(&copy_of(&mini, &made).await.join("src/early.ts"), "for studio-mini\n").await;
+    within(Duration::from_secs(30), "the checkpoint on studio-mini", || async {
+        mini.try_call("session.copy", json!({ "session": made["id"] })).await.is_ok_and(|i| !i["checkpoint"].is_null())
+    })
+    .await;
+
+    // studio-max is the central host now, and gets what the MacBook does.
+    let scratch = tempfile::tempdir().unwrap();
+    let env = agent_env(scratch.path(), Some(&origin));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let named = json!({ "central": null, "worker": { "id": MAX, "name": "studio-max", "enabled": false } });
+    let (max, max_addr) = central_prepared(|home| std::fs::write(home.join("link.json"), named.to_string()).unwrap(), &env).await;
+    origin.add_to(&max).await;
+    link(&book, &max, &max_addr).await;
+    std::fs::write(here.join("src/late.ts"), "for studio-max\n").unwrap();
+    std::fs::write(here.join("src/early.ts"), "for studio-max\n").unwrap();
+    let copy = copy_of(&max, &made).await;
+    reads(&copy.join("src/late.ts"), "for studio-max\n").await;
+    reads(&copy.join("src/early.ts"), "for studio-max\n").await;
+
+    // To studio-mini the MacBook is away.
+    unreachable(&mini, &made).await;
+    let _: Value = mini.call("session.continue_here", json!({ "session": made["id"] })).await;
+
+    // The MacBook pairs again, its earlier pairing removed first (X41).
+    let status: Value = mini.call("mobile.status", json!({})).await;
+    for d in status["devices"].as_array().unwrap() {
+        let _: Value = mini.call("mobile.revoke", json!({ "id": d["id"] })).await;
+    }
+    link(&book, &mini, &addr).await;
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    let kept = self::named(&book.home.path().join("sync-leftovers"), "fix-cart");
+    let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join("src").join(name)).ok();
+    let found = |name: &str| (read(&here, name), kept.iter().find_map(|k| read(k, name)));
+    let some = |text: &str| Some(text.to_string());
+    // Each in the worktree, and in leftovers.
+    assert_eq!(
+        [found("late.ts"), found("early.ts")],
+        [(None, some("for studio-max\n")), (some("for studio-mini\n"), some("for studio-max\n"))]
+    );
 }
 
 /// For [`when_git_reads_the_gate`]: `edit`, with `$n` counting from 1, each
