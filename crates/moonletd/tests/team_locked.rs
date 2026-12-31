@@ -38,10 +38,14 @@ fn repo(dir: &Path) {
     }
 }
 
-/// The environment of a daemon whose chats find a stand-in `claude`.
+/// The environment of a daemon whose chats find a stand-in `claude`. It is
+/// one at night there, whatever the hour here: two hours before the night's
+/// work and eight before the 9:00 of the routines here, so neither falls due
+/// while a test runs.
 fn env_of(home: &Path, extra: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut env = stand_in(home, CALLER);
     env.push(("MOONLET_TEST_LOAD".into(), "0.5".into()));
+    env.push(("TZ".into(), tz_at(3600).0));
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     env
 }
