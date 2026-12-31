@@ -1162,6 +1162,8 @@ mod tests {
     impl Central {
         fn new() -> Central {
             let team = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/team")).unwrap();
+            std::fs::create_dir_all(team.path().join(".shared/ws-1/wiki/projects")).unwrap();
             let store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
             let members = BTreeSet::from(["central".to_string(), "lap".to_string()]);
             Central { _team: team, store, head: Head::default(), clock: Log::new("central"), members, purges: Purges::default(), live_cap: crate::synced_store::LIVE_CAP, store_cap: crate::synced_store::STORE_CAP, own: Manifest::new(), own_seen: Seen::new(), projects: vec![] }
@@ -1169,9 +1171,7 @@ mod tests {
 
         /// The wiki of the central host's own teammates.
         fn shared(&self) -> std::path::PathBuf {
-            let shared = self._team.path().join(".shared/ws-1");
-            std::fs::create_dir_all(shared.join("wiki/team")).unwrap();
-            shared
+            self._team.path().join(".shared/ws-1")
         }
 
         fn page(&self, path: &str) -> Option<String> {
@@ -1612,18 +1612,26 @@ mod tests {
         /// offer, put, fetch, take. Gives what the central host did, and
         /// the bundle the round sent.
         fn round_sent(&mut self, c: &mut Central, now: u64) -> Result<(Received, Bundle), Refused> {
+            self.round_of(c, now).unwrap()
+        }
+
+        /// The same; an error when this host's own half stops it.
+        fn round_of(&mut self, c: &mut Central, now: u64) -> anyhow::Result<Result<(Received, Bundle), Refused>> {
             let shared = self.shared();
             let mut member = Member { store: &mut self.store, place: &WikiDisk { shared: &shared, projects: &self.projects, index: Some((&shared, "index.json")) }, seen: &mut self.seen };
             let folder = Folder { kind: "wiki", workspace: "ws-1", is_file: WIKI_RULE, members: &c.members, purges: &c.purges, live_cap: c.live_cap, store_cap: c.store_cap, authors: &crate::synced_store::NO_AUTHORS };
             let mine = Folder { purges: self.purges.as_ref().unwrap_or(&c.purges), ..folder };
-            let offer = offer_round(&mut member, &mut self.mine, &mine, &mut self.clock, now, self.every_blob).unwrap();
+            let offer = offer_round(&mut member, &mut self.mine, &mine, &mut self.clock, now, self.every_blob)?;
             let me = self.clock.member().to_string();
-            let got = receive(&c.store, &mut c.head, &folder, &me, &offer.bundle, &mut c.clock, now)?;
+            let got = match receive(&c.store, &mut c.head, &folder, &me, &offer.bundle, &mut c.clock, now) {
+                Ok(got) => got,
+                Err(refused) => return Ok(Err(refused)),
+            };
             let fetched = bundle_head(&c.store, &c.head, &offer.have, WIKI_RULE).unwrap();
             let (mine, _) = take_round(&mut member, &offer, &fetched, &mine, &mut self.clock, now).unwrap();
             self.fetched = decode_bundle(&fetched).unwrap().blobs.into_values().collect();
             self.mine = mine;
-            Ok((got, decode_bundle(&offer.bundle).unwrap()))
+            Ok(Ok((got, decode_bundle(&offer.bundle).unwrap())))
         }
 
         /// Its daemon starts again, with only what its store kept.
@@ -3503,5 +3511,237 @@ mod tests {
         assert_eq!(skipped.len(), 1);
         assert_eq!(mini.page("team/b.md").as_deref(), Some("b\n"));
         assert!(!outside.path().join("x").exists());
+    }
+
+    /// Three hosts in step, their wiki an index and two pages.
+    fn three_in_step() -> (Central, Host, Host) {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        for (path, text) in PAGES {
+            lap.write(path, text);
+        }
+        lap.round(&mut c, T0).unwrap();
+        mini.round(&mut c, T0 + 1).unwrap();
+        c.own_round(T0 + 2);
+        (c, lap, mini)
+    }
+
+    const PAGES: [(&str, &str); 3] = [("index.md", "# Wiki\n"), ("team/a.md", "a\n"), ("team/b.md", "b\n")];
+
+    /// Two more rounds of every host, then each one's texts of `paths`.
+    fn after_more_rounds(c: &mut Central, lap: &mut Host, mini: &mut Host, paths: &[&str]) -> Vec<(&'static str, Vec<Option<String>>)> {
+        for at in [T0 + 20, T0 + 30] {
+            lap.round(c, at).unwrap();
+            mini.round(c, at + 1).unwrap();
+            c.own_round(at + 2);
+        }
+        assert!(!c.head.files.keys().any(|p| p.starts_with("conflicts/")), "nothing is set aside");
+        let texts = |page: &dyn Fn(&str) -> Option<String>| paths.iter().map(|p| page(p)).collect::<Vec<_>>();
+        vec![("central", texts(&|p| c.page(p))), ("lap", texts(&|p| lap.page(p))), ("mini", texts(&|p| mini.page(p)))]
+    }
+
+    /// `change` made to the wiki of a host in step, the member `lap` or the
+    /// central host, before its next round: what every host has of `paths`
+    /// after it.
+    fn after_a_change(on_central: bool, change: &dyn Fn(&std::path::Path), paths: &[&str]) -> Vec<(&'static str, Vec<Option<String>>)> {
+        let (mut c, mut lap, mut mini) = three_in_step();
+        change(&if on_central { c.shared() } else { lap.shared() });
+        if on_central {
+            c.own_round(T0 + 10);
+        } else {
+            lap.round(&mut c, T0 + 10).unwrap();
+        }
+        after_more_rounds(&mut c, &mut lap, &mut mini, paths)
+    }
+
+    /// Every host has the pages of [`PAGES`] as they were.
+    fn every_page_is_everywhere(on_central: bool, change: &dyn Fn(&std::path::Path)) {
+        for (host, texts) in after_a_change(on_central, change, &["index.md", "team/a.md", "team/b.md"]) {
+            assert_eq!(texts, [Some("# Wiki\n".to_string()), Some("a\n".into()), Some("b\n".into())], "{host}");
+        }
+    }
+
+    fn no_wiki_folder(shared: &std::path::Path) {
+        std::fs::remove_dir_all(shared.join("wiki")).unwrap();
+    }
+
+    fn an_empty_wiki_folder(shared: &std::path::Path) {
+        no_wiki_folder(shared);
+        crate::team_memory::ensure_wiki_folders(shared).unwrap();
+    }
+
+    /// As a chat's start makes it again: an empty index beside the folders.
+    fn a_wiki_folder_a_chat_made(shared: &std::path::Path) {
+        no_wiki_folder(shared);
+        crate::team_memory::ensure_on(&shared.join("../../0123456789ab"), shared, true).unwrap();
+        assert_eq!(std::fs::read_to_string(shared.join("wiki/index.md")).unwrap(), "");
+    }
+
+    /// X142 6c: a wiki folder that is gone is no delete of its pages: they
+    /// are written again on that host and stay on every other.
+    #[test]
+    fn a_members_missing_wiki_folder_deletes_no_page_and_is_written_again() {
+        every_page_is_everywhere(false, &no_wiki_folder);
+    }
+
+    #[test]
+    fn the_central_hosts_missing_wiki_folder_deletes_no_page_and_is_written_again() {
+        every_page_is_everywhere(true, &no_wiki_folder);
+    }
+
+    #[test]
+    fn a_members_empty_wiki_folder_deletes_no_page_and_is_written_again() {
+        every_page_is_everywhere(false, &an_empty_wiki_folder);
+    }
+
+    #[test]
+    fn the_central_hosts_empty_wiki_folder_deletes_no_page_and_is_written_again() {
+        every_page_is_everywhere(true, &an_empty_wiki_folder);
+    }
+
+    #[test]
+    fn a_members_wiki_folder_made_again_by_a_chat_deletes_no_page() {
+        every_page_is_everywhere(false, &a_wiki_folder_a_chat_made);
+    }
+
+    #[test]
+    fn the_central_hosts_wiki_folder_made_again_by_a_chat_deletes_no_page() {
+        every_page_is_everywhere(true, &a_wiki_folder_a_chat_made);
+    }
+
+    /// X142 6c: a round over a folder that cannot be listed stops with that
+    /// as its reason, and nothing is deleted or sent. It goes on by itself
+    /// once the folder can be listed.
+    fn an_unlisted_folder_stops_the_round(on_central: bool, folder: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut c, mut lap, mut mini) = three_in_step();
+        let wiki = if on_central { c.shared() } else { lap.shared() }.join("wiki");
+        std::fs::write(wiki.join("team/a.md"), "a, changed\n").unwrap();
+        let at = wiki.join(folder);
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        let stopped = if on_central { c.try_own_round(T0 + 10).err() } else { lap.round_of(&mut c, T0 + 10).err() };
+        mini.round(&mut c, T0 + 11).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let case = format!("{folder} at {mode:o}");
+        assert_eq!(stopped.map(|e| e.to_string()).as_deref(), Some("a folder of the wiki cannot be listed"), "{case}");
+        assert_eq!((mini.page("team/a.md").as_deref(), mini.page("team/b.md").as_deref()), (Some("a\n"), Some("b\n")), "{case}");
+        for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &["index.md", "team/a.md", "team/b.md"]) {
+            assert_eq!(texts, [Some("# Wiki\n".to_string()), Some("a, changed\n".into()), Some("b\n".into())], "{host}, {case}");
+        }
+    }
+
+    #[test]
+    fn a_member_that_cannot_list_a_wiki_folder_stops_its_round_and_deletes_no_page() {
+        for (folder, mode) in [("team", 0o000), ("team", 0o600), ("", 0o000), ("projects", 0o000)] {
+            an_unlisted_folder_stops_the_round(false, folder, mode);
+        }
+    }
+
+    #[test]
+    fn a_central_host_that_cannot_list_a_wiki_folder_stops_its_round_and_deletes_no_page() {
+        for (folder, mode) in [("team", 0o000), ("team", 0o600), ("", 0o000), ("projects", 0o000)] {
+            an_unlisted_folder_stops_the_round(true, folder, mode);
+        }
+    }
+
+    /// X142 6c: a page missing from a folder that still has pages is
+    /// deleted on every host.
+    #[test]
+    fn a_page_deleted_beside_others_is_deleted_on_every_host() {
+        for on_central in [false, true] {
+            let gone = |shared: &std::path::Path| std::fs::remove_file(shared.join("wiki/team/a.md")).unwrap();
+            for (host, texts) in after_a_change(on_central, &gone, &["index.md", "team/a.md", "team/b.md"]) {
+                assert_eq!(texts, [Some("# Wiki\n".to_string()), None, Some("b\n".into())], "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// X142 6c: a wiki whose last page is removed by hand reads as a folder
+    /// that is gone, so the page comes back; a purge of the wiki removes it
+    /// for good.
+    #[test]
+    fn the_last_page_removed_by_hand_comes_back_and_a_purge_of_the_wiki_removes_it() {
+        for on_central in [false, true] {
+            let mut c = Central::new();
+            c.members.insert("mini".into());
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            lap.write("team/only.md", "only\n");
+            lap.round(&mut c, T0).unwrap();
+            c.own_round(T0 + 1);
+            let shared = if on_central { c.shared() } else { lap.shared() };
+            std::fs::remove_file(shared.join("wiki/team/only.md")).unwrap();
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &["team/only.md"]) {
+                assert_eq!(texts, [Some("only\n".to_string())], "{host}, on the central host: {on_central}");
+            }
+            let after = c.purge_now(None);
+            for at in [after, after + 10] {
+                lap.round(&mut c, at).unwrap();
+                mini.round(&mut c, at + 1).unwrap();
+                c.own_round(at + 2);
+            }
+            assert_eq!((c.page("team/only.md"), lap.page("team/only.md"), mini.page("team/only.md")), (None, None, None));
+        }
+    }
+
+    /// A wiki with no page yet goes round as before, and a host new to it
+    /// gets the pages of the others.
+    #[test]
+    fn a_wiki_with_no_page_yet_goes_round_and_takes_the_first_one() {
+        let mut c = Central::new();
+        c.members.insert("mini".into());
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        lap.write("index.md", "");
+        assert_eq!(after_more_rounds(&mut c, &mut lap, &mut mini, &["index.md"]), [("central", vec![None]), ("lap", vec![Some(String::new())]), ("mini", vec![None])]);
+        mini.write("team/first.md", "first\n");
+        for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &["team/first.md"]) {
+            assert_eq!(texts, [Some("first\n".to_string())], "{host}");
+        }
+    }
+
+    /// X142 6c: a page a teammate adds to a wiki folder made again is kept
+    /// and goes to every host, beside the pages written there again.
+    #[test]
+    fn a_page_added_to_a_wiki_folder_made_again_is_kept_beside_the_others() {
+        for on_central in [false, true] {
+            let added = |shared: &std::path::Path| {
+                a_wiki_folder_a_chat_made(shared);
+                std::fs::write(shared.join("wiki/team/new.md"), "new\n").unwrap();
+            };
+            for (host, texts) in after_a_change(on_central, &added, &["index.md", "team/a.md", "team/b.md", "team/new.md"]) {
+                assert_eq!(texts, [Some("# Wiki\n".to_string()), Some("a\n".into()), Some("b\n".into()), Some("new\n".into())], "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// The same for an edit of a page there: it is kept on every host.
+    #[test]
+    fn an_edit_in_a_wiki_folder_made_again_is_kept() {
+        for on_central in [false, true] {
+            let edited = |shared: &std::path::Path| {
+                an_empty_wiki_folder(shared);
+                std::fs::write(shared.join("wiki/team/a.md"), "a, edited\n").unwrap();
+            };
+            for (host, texts) in after_a_change(on_central, &edited, &["team/a.md"]) {
+                assert_eq!(texts, [Some("a, edited\n".to_string())], "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// X142 7a: a wiki folder that is gone clears no mark: the page comes
+    /// back with its line, and its copy with it.
+    #[test]
+    fn a_wiki_folder_that_is_gone_clears_no_mark() {
+        let mut c = Central::new();
+        let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+        let path = two_edits_at_once(&mut c, &mut lap, &mut mini);
+        mini.round(&mut c, T0 + 6).unwrap();
+        no_wiki_folder(&lap.shared());
+        lap.round(&mut c, T0 + 10).unwrap();
+        mini.round(&mut c, T0 + 11).unwrap();
+        for host in [&lap, &mini] {
+            assert_eq!(host.page("team/a.md"), Some(marked(&path, "mini's edit")));
+            assert_eq!(host.page(&path).as_deref(), Some("lap's edit"));
+        }
     }
 }
