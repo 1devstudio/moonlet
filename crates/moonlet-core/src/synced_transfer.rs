@@ -2144,10 +2144,15 @@ mod tests {
     /// each with its page `team/naming.md`; now studio is the central host,
     /// with its record as a member for a head.
     fn a_former_member() -> (Central, Host, Host) {
+        a_former_member_with("team/naming.md", "kebab-case")
+    }
+
+    /// The same with page `path` in place of that one.
+    fn a_former_member_with(path: &str, text: &str) -> (Central, Host, Host) {
         let mut mini = Central::new();
         mini.members.extend(["air", "studio"].map(String::from));
         let (mut lap, mut air, mut before) = (Host::new("lap"), Host::new("air"), Host::new("studio"));
-        mini.write("team/naming.md", "kebab-case");
+        mini.write(path, text);
         mini.own_round(T0);
         for host in [&mut lap, &mut air, &mut before] {
             host.round(&mut mini, T0).unwrap();
@@ -2266,6 +2271,69 @@ mod tests {
         assert_eq!(lap.page("team/air.md").as_deref(), Some("written on air"));
     }
 
+    /// X142: a page a member changed before the new central host's first
+    /// round of its own wiki keeps the member's text.
+    #[test]
+    fn a_page_changed_before_the_new_central_hosts_first_round_keeps_the_change() {
+        let (mut studio, mut lap, _) = a_former_member();
+        lap.write("team/naming.md", "snake_case, always");
+        lap.round(&mut studio, T0 + 2).unwrap();
+        studio.own_round(T0 + 3);
+        assert_eq!(studio.page("team/naming.md").as_deref(), Some("snake_case, always"));
+        assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
+    }
+
+    /// X142: a page a member deleted before that round comes back on no
+    /// host.
+    #[test]
+    fn a_page_deleted_before_the_new_central_hosts_first_round_comes_back_on_no_host() {
+        let (mut studio, mut lap, mut air) = a_former_member();
+        std::fs::remove_file(lap.shared().join("wiki/team/naming.md")).unwrap();
+        lap.round(&mut studio, T0 + 2).unwrap();
+        studio.own_round(T0 + 3);
+        air.round(&mut studio, T0 + 4).unwrap();
+        lap.round(&mut studio, T0 + 5).unwrap();
+        assert_eq!([studio.page("team/naming.md"), air.page("team/naming.md"), lap.page("team/naming.md")], [None, None, None]);
+        assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
+    }
+
+    /// X142 7b: a line a member removed from the index before that round
+    /// stays removed.
+    #[test]
+    fn an_index_line_removed_before_the_new_central_hosts_first_round_stays_removed() {
+        let (mut studio, mut lap, _) = a_former_member_with("index.md", "- [A](team/a.md)\n- [B](team/b.md)\n");
+        lap.write("index.md", "- [A](team/a.md)\n");
+        lap.round(&mut studio, T0 + 2).unwrap();
+        studio.own_round(T0 + 3);
+        lap.round(&mut studio, T0 + 4).unwrap();
+        assert_eq!([studio.page("index.md"), lap.page("index.md")].map(Option::unwrap), ["- [A](team/a.md)\n", "- [A](team/a.md)\n"]);
+    }
+
+    /// X142: the same as for a page changed where the new central host was
+    /// one before, and has its record from then.
+    #[test]
+    fn a_page_changed_before_the_first_round_of_a_central_host_again_keeps_the_change() {
+        let (mut studio, mut lap) = a_central_host_again();
+        lap.write("team/naming.md", "the third text");
+        lap.round(&mut studio, T0 + 2).unwrap();
+        studio.own_round(T0 + 3);
+        assert_eq!(studio.page("team/naming.md").as_deref(), Some("the third text"));
+        assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
+    }
+
+    /// X142: an edit made on the new central host's own disk before that
+    /// round meets a member's as any change on two hosts: both texts stay.
+    #[test]
+    fn an_edit_on_the_new_central_hosts_disk_before_its_first_round_loses_neither_text() {
+        let (mut studio, mut lap, _) = a_former_member();
+        studio.write("team/naming.md", "studio's edit");
+        lap.write("team/naming.md", "snake_case, always");
+        lap.round(&mut studio, T0 + 2).unwrap();
+        studio.own_round(T0 + 3);
+        assert!(studio.page("team/naming.md").unwrap().ends_with("\nstudio's edit"));
+        assert_eq!(texts_set_aside(&studio), ["snake_case, always"]);
+    }
+
     /// X142: a page deleted on a member leaves the stuck host too, and no
     /// host that still has it brings it back.
     #[test]
@@ -2293,11 +2361,10 @@ mod tests {
         assert!(!studio.head.files.contains_key("team/naming.md"));
     }
 
-    /// X142: studio was the central host once before it was a member. Its
-    /// record from then brings no old text back, and the text it took as a
-    /// member since is not lost.
-    #[test]
-    fn an_old_record_from_an_earlier_time_as_central_host_brings_no_old_text_back() {
+    /// studio was the central host once before it was a member, and is again
+    /// now: its record from then names the first text of `team/naming.md`,
+    /// its disk has the second, as lap's.
+    fn a_central_host_again() -> (Central, Host) {
         let mut mini = Central::new();
         mini.members.insert("studio".into());
         let (mut lap, mut before) = (Host::new("lap"), Host::new("studio"));
@@ -2309,7 +2376,14 @@ mod tests {
         mini.own_round(T0 + 1);
         before.round(&mut mini, T0 + 1).unwrap();
         lap.round(&mut mini, T0 + 1).unwrap();
-        let mut studio = now_central(before);
+        (now_central(before), lap)
+    }
+
+    /// X142: a record from an earlier time as the central host brings no old
+    /// text back, and the text taken as a member since is not lost.
+    #[test]
+    fn an_old_record_from_an_earlier_time_as_central_host_brings_no_old_text_back() {
+        let (mut studio, mut lap) = a_central_host_again();
         studio.own_round(T0 + 2);
         assert_eq!(studio.page("team/naming.md").as_deref(), Some("the second text"));
         lap.write("team/naming.md", "the third text");
