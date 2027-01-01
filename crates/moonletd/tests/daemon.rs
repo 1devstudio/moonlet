@@ -8763,10 +8763,22 @@ async fn a_design_delete_waits_for_a_reference_copy_in_progress() {
     let _: serde_json::Value = c.request(methods::ARTIFACT_ATTACH, serde_json::json!({"session": reader.id, "id": id})).await.unwrap();
     let folder = d.home.path().join(".moonlet/artifacts/refs").join(&reader.id).join("design-settings-page");
 
+    // Attaching starts a copy of its own, which could be the one held below,
+    // with the pages from before: a first change is waited for, so it is done.
+    let copied = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap_or_default();
+    std::fs::write(design.join("pages/index.html"), "<p>v2</p>").unwrap();
+    for _ in 0..200 {
+        if copied("pages/index.html") == "<p>v2</p>" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(copied("pages/index.html"), "<p>v2</p>");
+
     // The design changes, and the copy of it stops with only its pages made.
     std::fs::write(&gate, "hold").unwrap();
+    std::fs::write(design.join("pages/index.html"), "<p>v3</p>").unwrap();
     std::fs::write(design.join("assets/logo.svg"), "<svg>v2</svg>").unwrap();
-    std::fs::write(design.join("pages/index.html"), "<p>v2</p>").unwrap();
     for _ in 0..200 {
         if std::fs::read_to_string(&gate).is_ok_and(|s| s == "held") {
             break;
@@ -8783,14 +8795,13 @@ async fn a_design_delete_waits_for_a_reference_copy_in_progress() {
     std::fs::remove_file(&gate).unwrap();
 
     // The copy is finished and put in place, and then the design is deleted.
-    let copied = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap_or_default();
     for _ in 0..200 {
-        if copied("pages/index.html") == "<p>v2</p>" {
+        if copied("pages/index.html") == "<p>v3</p>" {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert_eq!(copied("pages/index.html"), "<p>v2</p>");
+    assert_eq!(copied("pages/index.html"), "<p>v3</p>");
     assert_eq!(copied("assets/logo.svg"), "<svg>v2</svg>");
     assert!(early.is_err(), "the delete did not wait for the copy");
     assert!(removing.await.unwrap());

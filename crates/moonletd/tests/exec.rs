@@ -2045,6 +2045,16 @@ async fn a_routing_copy_on_a_mac_waits_for_setup_approval() {
             assert_ne!(name, "exec.setup", "the CLI heard it");
         }
     }
+    // The session's own setup first, on the central host: the copy goes back
+    // to the session's files after its setup, and keeps only what the session
+    // has too.
+    for _ in 0..300 {
+        if c.worktree.join("set-up").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(c.worktree.join("set-up").exists(), "the session's own setup did not run");
     let copy = asked["copy"].as_str().unwrap().to_string();
     assert_eq!(
         asked,

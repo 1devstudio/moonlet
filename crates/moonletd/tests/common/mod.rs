@@ -28,8 +28,36 @@ pub struct Daemon {
     pub also: Vec<std::sync::Arc<tempfile::TempDir>>,
 }
 
+/// The login shell of the tests' daemons: `/bin/sh` with this test's PATH,
+/// and never as a login shell, so a start doesn't wait for the rc files of
+/// whoever runs the tests: on a busy Mac those took longer than a test waits.
+fn small_shell() -> &'static Path {
+    static SHELL: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    SHELL.get_or_init(|| {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::var("PATH").unwrap_or_default().replace('\'', r"'\''");
+        let script = format!(
+            "#!/bin/sh\nPATH='{path}'; export PATH\ncase \"$1\" in\n  -l) shift ;;\n  -lic) shift; set -- -ic \"$@\" ;;\n  -lc) shift; set -- -c \"$@\" ;;\nesac\nexec /bin/sh \"$@\"\n"
+        );
+        // Whole or not at all: test processes run side by side.
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("small-shell");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = dir.join(format!("sh.{}", std::process::id()));
+        std::fs::write(&mine, script).unwrap();
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&mine, dir.join("sh")).unwrap();
+        dir.join("sh")
+    })
+}
+
 fn spawn(exe: &Path, home: &Path, socket: &Path, env: &[(String, String)]) -> Child {
-    Command::new(exe)
+    let mut daemon = Command::new(exe);
+    // A test that gives any of these is about the login shell, or has rc
+    // files or a PATH of its own: its daemon runs the shell it would.
+    if !env.iter().any(|(k, _)| ["SHELL", "HOME", "PATH"].contains(&k.as_str())) {
+        daemon.env("SHELL", small_shell());
+    }
+    daemon
         .arg("daemon")
         .env("MOONLET_HOME", home)
         .env("MOONLET_SOCK", socket)
