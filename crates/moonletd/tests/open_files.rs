@@ -189,6 +189,8 @@ async fn a_git_hook_sees_the_limit_the_daemon_was_started_with() {
     git(&["init", "-q"]);
     git(&["config", "user.name", "T"]);
     git(&["config", "user.email", "t@example.com"]);
+    // Over a hooks folder the user's own git config may set for every repository.
+    git(&["config", "core.hooksPath", ".git/hooks"]);
     let hook = repo.path().join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\nulimit -S -n > .git/limit\n").unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
