@@ -975,6 +975,13 @@ fn checked_head(m: &mut Member, fetched: &[u8], folder: &Folder) -> anyhow::Resu
     Ok(kept)
 }
 
+/// Whether `disk` has nothing of page `path`: no file, or an empty one where
+/// `base` holds a text, as a chat's start makes.
+fn lacks(store: &Store, disk: &Disk, base: &Manifest, path: &str) -> bool {
+    let had = base.get(path).and_then(|v| v.blob);
+    disk.get(path).is_none_or(|b| store.len(b) == Some(0) && had.is_some_and(|had| had != *b))
+}
+
 /// What a host records before it writes `taken` out, when `disk` lacks a
 /// page `base` holds, as in a wiki folder that is gone (X142 6c): each page
 /// to be written, with the version it gets, as one its disk may not have
@@ -982,7 +989,7 @@ fn checked_head(m: &mut Member, fetched: &[u8], folder: &Folder) -> anyhow::Resu
 /// as deleted, nor one it did write as its own edit. None when no such
 /// page is to be written.
 fn before_written(m: &Member, disk: &Disk, base: &Manifest, taken: &Taken) -> Option<Head> {
-    let lacks = |path: &str| m.place.knows(path) && !disk.contains_key(path);
+    let lacks = |path: &str| m.place.knows(path) && lacks(m.store, disk, base, path);
     let to_write = taken.files.iter().filter(|(path, v)| v.blob.is_some() && lacks(path)).map(|(path, v)| (path.clone(), v.clone()));
     to_write.clone().find(|(path, _)| base.get(path).is_some_and(|v| v.blob.is_some()))?;
     let mut files = base.clone();
@@ -1047,7 +1054,7 @@ fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::syn
     behind.retain(|path, held| waits(path) && (held.is_some() || taken.files.contains_key(path)));
     // A page of a folder that was gone, not written this time: its disk has
     // none, so it is no delete, and an edit there is one of that version.
-    let absent = base.iter().filter(|(path, v)| v.blob.is_some() && skipped.contains(*path) && known(path) && !disk.contains_key(*path));
+    let absent = base.iter().filter(|(path, v)| v.blob.is_some() && skipped.contains(*path) && known(path) && lacks(m.store, disk, base, path));
     behind.extend(absent.map(|(path, v)| (path.clone(), Some(v.clone()))));
     m.seen.projects = Some(m.place.keys().iter().cloned().collect());
     Ok((taken.files, skipped.len()))
@@ -4128,6 +4135,66 @@ mod tests {
             for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &[SHOP]) {
                 assert_eq!(texts, [Some(String::new())], "{host}, on the central host: {on_central}");
             }
+        }
+    }
+
+    /// X142 6c: an index a chat's start made empty is no edit of the index
+    /// when it could not be written again for a round.
+    #[test]
+    fn an_empty_index_a_chat_made_is_no_edit_when_it_could_not_be_written_again() {
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini) = three_in_step();
+            let shared = if on_central { c.shared() } else { lap.shared() };
+            a_wiki_folder_a_chat_made(&shared);
+            chmod(&shared.join("wiki"), 0o500);
+            if on_central {
+                c.own_round(T0 + 10);
+            } else {
+                lap.round(&mut c, T0 + 10).unwrap();
+            }
+            chmod(&shared.join("wiki"), 0o700);
+            assert_eq!(std::fs::read_to_string(shared.join("wiki/index.md")).unwrap(), "");
+            assert_eq!(std::fs::read_to_string(shared.join("wiki/team/a.md")).unwrap(), "a\n");
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, some(["# Wiki\n", "a\n", "b\n"]), "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// Nor when the daemon stops before it is written, another page with
+    /// text there already.
+    #[test]
+    fn an_empty_index_a_chat_made_is_no_edit_after_a_stop() {
+        for on_central in [false, true] {
+            let mut c = Central::new();
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            lap.write("index.md", "# Wiki\n");
+            let copy = two_edits_at_once(&mut c, &mut lap, &mut mini);
+            lap.store.flush(T0 + 9).unwrap();
+            let shared = if on_central { c.shared() } else { lap.shared() };
+            a_wiki_folder_a_chat_made(&shared);
+            // The copy set aside is the first written.
+            (c.cut, lap.cut) = if on_central { (Some(Cut::Stop(1)), None) } else { (None, Some(Cut::Stop(1))) };
+            let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if on_central {
+                    c.own_round(T0 + 10);
+                } else {
+                    lap.round(&mut c, T0 + 10).unwrap();
+                }
+            }));
+            assert!(round.is_err() && shared.join("wiki").join(&copy).is_file());
+            (c.cut, lap.cut) = (None, None);
+            if on_central {
+                c.restart_own();
+            } else {
+                (lap.mine, lap.seen) = load_mine(&lap.store, &mut lap.clock, T0 + 11).unwrap();
+            }
+            for at in [T0 + 20, T0 + 30] {
+                lap.round(&mut c, at).unwrap();
+                mini.round(&mut c, at + 1).unwrap();
+                c.own_round(at + 2);
+            }
+            assert_eq!([c.page("index.md"), lap.page("index.md"), mini.page("index.md")], some(["# Wiki\n"; 3]), "on the central host: {on_central}");
         }
     }
 
