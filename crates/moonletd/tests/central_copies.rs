@@ -6668,7 +6668,12 @@ async fn asked_back_before_its_copy_was_opened(origin: &Origin) -> (Daemon, Daem
 
 /// The MacBook links again, and studio-mini opens its copy of `made`.
 async fn opens_the_copy(book: &Daemon, network: &Network, made: &Value) {
-    network.leave_unanswered(None);
+    opens_the_copy_leaving(book, network, made, None).await;
+}
+
+/// [`opens_the_copy`], the MacBook's requests for `unanswered` left so.
+async fn opens_the_copy_leaving(book: &Daemon, network: &Network, made: &Value, unanswered: Option<&'static str>) {
+    network.leave_unanswered(unanswered);
     let links = network.links();
     network.cut(true);
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -6688,6 +6693,25 @@ async fn a_session_asked_back_before_its_copy_was_opened_comes_back_at_the_next_
     let origin = Origin::new();
     let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
     opens_the_copy(&book, &network, &made).await;
+    back_on_the_mac(&mini, &book, &made).await;
+}
+
+/// X73: a file the MacBook can't read for a while keeps a session taken for
+/// a sleep from coming back, and it comes back once the file can be read.
+#[tokio::test]
+async fn a_session_whose_copy_cannot_be_read_for_a_while_comes_back_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    opens_the_copy_leaving(&book, &network, &made, Some("session.take")).await;
+    let locked = path_of(&made).join("src/locked.ts");
+    let mode = |m: u32| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::write(&locked, "locked\n").unwrap();
+    mode(0o000);
+    let before = network.asked("session.give_back");
+    network.leave_unanswered(None);
+    within(Duration::from_secs(30), "fix-cart handed back again", || async { network.asked("session.give_back") > before }).await;
+    mode(0o644);
     back_on_the_mac(&mini, &book, &made).await;
 }
 

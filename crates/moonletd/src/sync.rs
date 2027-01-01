@@ -2241,12 +2241,14 @@ impl LiveCopies {
             kept_on = Some(name);
         }
         let files = async {
+            // A copy that can't be read now may be later: no pause.
+            let local = crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE).await.map_err(|e| internal(unread(e)))?.tree;
             let from = match k.base.clone().or(k.tree.clone()) {
                 Some(from) => from,
                 // Never in sync, and ahead: this Mac's commits are changes of
                 // its own, on the central host's commit.
                 None if ahead => git_sync::commit_tree(&repo, &fetched.head).await.map_err(internal)?,
-                None => crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE).await.map_err(|e| internal(unread(e)))?.tree,
+                None => local,
             };
             let (base, differs) = apply_tries(&self.sessions, &path, Some((&from, &from)), &fetched.tree, &k.host)
                 .await
