@@ -2,12 +2,41 @@
 //! reads and writes them there: each kind of folder has its own place and
 //! its own rules on disk, while the sync itself is the same for all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 use crate::team_memory::{HeldDays, PageStat};
+
+/// A folder past a cap on all of it, so none of it syncs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PastCap {
+    /// More than 64 MiB together.
+    Content,
+    /// More entries than a folder holds.
+    Files,
+}
+
+impl std::fmt::Display for PastCap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PastCap::Content => f.write_str("the wiki is past 64 MiB"),
+            PastCap::Files => f.write_str("the wiki holds more than 5000 entries"),
+        }
+    }
+}
+
+impl std::error::Error for PastCap {}
+
+/// What a read of a folder's files found.
+#[derive(Debug, Default)]
+pub struct Files {
+    /// Each file's stat and its bytes, none for one not read again.
+    pub read: BTreeMap<String, (PageStat, Option<Vec<u8>>)>,
+    /// The files past the size one may sync at, whose bytes are not given.
+    pub over: BTreeSet<String>,
+}
 
 /// A synced folder's files on this host, by their path in the folder.
 /// Every read and write goes through no link, and only to a file the
@@ -38,11 +67,14 @@ pub trait FolderDisk {
     }
 
     /// Every file of the folder, its stat and its bytes. A file `same` says
-    /// is unchanged since its stat is not read (its bytes are none).
-    /// Refused whole, naming no file, when a file or the files together are
-    /// past their caps.
-    #[allow(clippy::type_complexity)]
-    fn files(&self, same: &dyn Fn(&str, PageStat) -> bool) -> Result<BTreeMap<String, (PageStat, Option<Vec<u8>>)>>;
+    /// is unchanged since its stat is not read (its bytes are none). A file
+    /// past a file's size with its marker lines, or whose bytes `fits` says
+    /// are too long, is listed as over and counts toward no cap. Refused
+    /// whole, naming no file, when the rest are past the folder's caps.
+    fn files(&self, same: &dyn Fn(&str, PageStat) -> bool, fits: &dyn Fn(&str, &[u8]) -> bool) -> Result<Files>;
+
+    /// The size of file `path` on disk; none when it is no file.
+    fn len(&self, path: &str) -> Option<u64>;
 
     /// The bytes of file `path`, its marker lines included; none when it is
     /// missing, no file or longer than a file may be.
@@ -99,8 +131,12 @@ impl FolderDisk for WikiDisk<'_> {
         crate::team_memory::is_synced_wiki_file(path, self.projects)
     }
 
-    fn files(&self, same: &dyn Fn(&str, PageStat) -> bool) -> Result<BTreeMap<String, (PageStat, Option<Vec<u8>>)>> {
-        crate::team_memory::wiki_files(self.shared, self.projects, same)
+    fn files(&self, same: &dyn Fn(&str, PageStat) -> bool, fits: &dyn Fn(&str, &[u8]) -> bool) -> Result<Files> {
+        crate::team_memory::wiki_files(self.shared, self.projects, same, fits)
+    }
+
+    fn len(&self, path: &str) -> Option<u64> {
+        crate::team_memory::wiki_len(self.shared, path)
     }
 
     fn bytes(&self, path: &str) -> Option<Vec<u8>> {

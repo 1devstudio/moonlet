@@ -5,6 +5,7 @@ import { BAD_NAME_HINT, askAgainIn, badNames, copiesOf, copyPage, copyRow, copie
 import { changedLine, latestLine, syncLine, withoutMarker } from "./teamWiki";
 import { badNameLabel, copyLabel, missingCopyLabel } from "./teamWiki";
 import { historyWithout, lessPurged, newerChange, purgeAction, purgeButtons, purgeMessage, readAgainStarted, purgeConfirmed, purgeOf, purgeRule, purgeWords } from "./teamWiki";
+import { heldOf, heldRows, pastCapLine, removeCopyLabel, removeWikiCopy } from "./teamWiki";
 import { ageWords, hitText, listAgain, permanentLine, readerStaleSince, listAgainAfterFailure, NO_READS, readFinished, readStarted } from "./teamWiki";
 
 const page = (path: string, title: string, changed = 0, group?: "index" | "team" | "project", project?: string) => ({
@@ -943,5 +944,46 @@ describe("the menu's words for a purge (10b)", () => {
     expect(purgeAction({ kind: "page", path: "team/naming.md", title: "Naming" })).toBe("Purge page");
     expect(purgeAction({ kind: "copies", path: "team/gone.md" })).toBe("Purge copies");
     expect(purgeAction({ kind: "wiki", pages: 13, more: false })).toBe("Purge wiki");
+  });
+});
+
+describe("pages held back from the sync", () => {
+  const list = {
+    pages: [page("team/big.md", "Big")],
+    held: [
+      { path: "team/big.md", reason: "size" as const },
+      { path: "team/gone.md", reason: "purged" as const },
+    ],
+  };
+
+  it("says why on the page, and offers to remove only a copy a purge left", () => {
+    expect(heldOf(list, "team/big.md")).toEqual({ line: "Over 1 MB, not synced", removable: false });
+    expect(heldOf(list, "team/gone.md")).toEqual({ line: "Removed from every Mac; this Mac still has its own copy", removable: true });
+    expect(heldOf(list, "team/other.md")).toBeNull();
+  });
+
+  it("lists them with why, opening those the list has, and keeps those a search names", () => {
+    expect(heldRows(list)).toEqual([
+      { path: "team/big.md", line: "Over 1 MB, not synced", opens: true },
+      { path: "team/gone.md", line: "Removed from every Mac; this Mac still has its own copy", opens: false },
+    ]);
+    expect(heldRows(list, "gone").map((r) => r.path)).toEqual(["team/gone.md"]);
+  });
+
+  it("names the page before it removes a copy for good", () => {
+    expect(removeCopyLabel("team/gone.md", false)).toBe("Remove");
+    expect(removeCopyLabel("team/gone.md", true)).toBe("Remove team/gone.md for good");
+  });
+
+  it("says why none of the wiki syncs", () => {
+    expect(pastCapLine("content")).toBe("The wiki is over 64 MB, so none of it syncs.");
+    expect(pastCapLine("files")).toBe("The wiki holds over 5,000 files, so none of it syncs.");
+    expect(pastCapLine(undefined)).toBeNull();
+  });
+
+  it("asks the daemon to remove this Mac's copy", async () => {
+    const asked: [string, unknown][] = [];
+    await removeWikiCopy((async (method: string, params: unknown) => (asked.push([method, params]), true)) as never, "ws-1", "team/gone.md");
+    expect(asked).toEqual([["team.wiki_remove_copy", { workspace: "ws-1", path: "team/gone.md" }]]);
   });
 });

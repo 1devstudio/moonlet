@@ -579,6 +579,29 @@ export function middleCut(path: string): [string, string] {
   return [path.slice(0, at), path.slice(at)];
 }
 
+const HELD_LINES = { size: "Over 1 MB, not synced", purged: "Removed from every Mac; this Mac still has its own copy" } as const;
+
+/** What the page at `path` says of being held back from the sync; null when it syncs. Only a copy a purge left can be removed here. */
+export function heldOf(l: Pick<WikiList, "held">, path: string): { line: string; removable: boolean } | null {
+  const h = l.held?.find((h) => h.path === path);
+  return h ? { line: HELD_LINES[h.reason], removable: h.reason === "purged" } : null;
+}
+
+/** The pages held back, or those whose path holds `query`, each with why; one the list has opens. */
+export function heldRows(l: Pick<WikiList, "held" | "pages">, query = ""): { path: string; line: string; opens: boolean }[] {
+  const listed = new Set(l.pages.map((p) => p.path));
+  return (l.held ?? []).filter((h) => holds(h.path, query)).map((h) => ({ path: h.path, line: HELD_LINES[h.reason], opens: listed.has(h.path) }));
+}
+
+/** Why none of the wiki syncs; null when it does. */
+export const pastCapLine = (cap: WikiList["past_cap"]) => (cap === "content" ? "The wiki is over 64 MB, so none of it syncs." : cap === "files" ? "The wiki holds over 5,000 files, so none of it syncs." : null);
+
+/** The Remove of a kept copy: its second click names the page, as what is at that path now is what goes. */
+export const removeCopyLabel = (path: string, asked: boolean) => (asked ? `Remove ${visibleName(path)} for good` : "Remove");
+
+/** Removes this Mac's own copy of a page a purge took from every Mac. */
+export const removeWikiCopy = (call: WikiCall, workspace: string, path: string) => call<true>("team.wiki_remove_copy", { workspace, path });
+
 /** What a screen reader says for a name no host sends: text, never a button. */
 export const badNameLabel = (name: string) => `${visibleName(name)}, not synced, because of its name, type or folder`;
 

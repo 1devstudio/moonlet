@@ -25,6 +25,11 @@ import {
   NO_READS,
   askAgainIn,
   badNames,
+  heldOf,
+  heldRows,
+  pastCapLine,
+  removeCopyLabel,
+  removeWikiCopy,
   changedLine,
   copiesOf,
   copiesOfMissing,
@@ -352,6 +357,19 @@ export function TeamWiki({ host, workspace, page: asked }: { host: string; works
   // As they are once the daemon has answered: the dialog may be closed, or another open, by then.
   const latest = useRef({ asking, opened });
   latest.current = { asking, opened };
+  // The copy whose "Remove" was clicked once.
+  const [removing, setRemoving] = useState<string | null>(null);
+  const removeCopy = (path: string) => {
+    if (removing !== path) return setRemoving(path);
+    setRemoving(null);
+    removeWikiCopy(call, workspace, path).then(
+      () => {
+        setHistory((h) => historyWithout(h, new Set([path])));
+        load();
+      },
+      (e) => setListError(errorMessage(e)),
+    );
+  };
   const purge = async (p: Purge) => {
     await purgeWiki(call, workspace, p);
     const path = p.kind === "wiki" ? null : p.path;
@@ -393,7 +411,7 @@ export function TeamWiki({ host, workspace, page: asked }: { host: string; works
   const listBody = () => {
     if (listError) return null;
     if (!list) return <Skeleton rows={9} />;
-    const leftovers = <Leftovers host={host} bad={bad} copies={gone} shown={shown} onCopy={openCopy} />;
+    const leftovers = <Leftovers host={host} held={heldRows(list, hits?.query)} bad={bad} copies={gone} shown={shown} onPage={open} onCopy={openCopy} />;
     if (hits) {
       const found = hitGroups(hits.found.hits, pages);
       const count = found.reduce((n, g) => n + g.pages.length, 0);
@@ -496,9 +514,18 @@ export function TeamWiki({ host, workspace, page: asked }: { host: string; works
     const since = changed === undefined ? null : readerStaleSince(changed, current, now);
     const permanent = changed === undefined ? null : permanentLine(changed, current);
     const other = asides.find((c) => c.copy.id === current?.two_hosts);
+    const held = list && shown ? heldOf(list, shown) : null;
     return (
       <>
         {meta(changedLine(changed, current))}
+        {held && (
+          <Strip
+            title={held.line}
+            lines={[]}
+            // The only copy left: a second click removes it.
+            link={held.removable && shown ? { text: removeCopyLabel(shown, removing === shown), onOpen: () => removeCopy(shown) } : undefined}
+          />
+        )}
         {since && (
           // One element, named by the whole line: a <p> may not be named.
           <div role="group" className="flex items-center gap-2 pt-2 ui-text-12.5 text-muted" aria-label={`Stale, ${since}`}>
@@ -568,6 +595,7 @@ export function TeamWiki({ host, workspace, page: asked }: { host: string; works
   };
 
   const synced = connected && !listError ? list : null;
+  const past = pastCapLine(synced?.past_cap);
   const group = current ? groupLabel(current) : null;
   const head = list ? headLine(name, pages.length, list.more) : [name];
   return (
@@ -593,6 +621,11 @@ export function TeamWiki({ host, workspace, page: asked }: { host: string; works
           <Alert tone="warning" title={unavailableLine(list.reason, where)}>
             Teammates can't read or write it until this is fixed.
           </Alert>
+        </div>
+      )}
+      {past && (
+        <div className="px-3 pt-1">
+          <Alert tone="warning" title={past} />
         </div>
       )}
       {/* With the host itself out of reach, what it last said of its sync says nothing. */}

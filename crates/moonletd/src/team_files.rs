@@ -13,7 +13,8 @@ use moonlet_core::synced_folder::{Blob, Head, Manifest, Purges};
 use moonlet_core::synced_disk::{FolderDisk, WikiDisk};
 use moonlet_core::synced_store::{Authors, FolderKind, LIVE_CAP, STORE_CAP, Store, WIKI};
 use moonlet_core::team_folder::TeamDisk;
-use moonlet_core::synced_transfer::{Alone, Folder, Member, Offer, OwnRound, PurgeStopped, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, purge_alone, receive, take_round};
+use moonlet_core::synced_disk::PastCap;
+use moonlet_core::synced_transfer::{Alone, Folder, Member, Offer, OwnRound, PurgeStopped, Seen, adopt_round, bundle_head, load_mine, offer_round, own_round, purge_alone, receive, remove_kept_copy, take_round};
 use moonlet_proto::RpcError;
 
 /// One folder as this host holds it: its store, its head, and the purges
@@ -70,8 +71,29 @@ pub struct Account {
     pub authors: Authors,
 }
 
+/// The folders whose last round found them past a cap on all of them, by
+/// kind and workspace.
+#[derive(Default)]
+pub struct PastCaps(std::sync::Mutex<HashMap<(String, String), PastCap>>);
+
+impl PastCaps {
+    fn note<T>(&self, kind: &str, ws: &str, round: &anyhow::Result<T>) {
+        let key = (kind.to_string(), ws.to_string());
+        let mut past = self.0.lock().unwrap();
+        match round.as_ref().err().and_then(|e| e.downcast_ref::<PastCap>()) {
+            Some(cap) => past.insert(key, *cap),
+            None => past.remove(&key),
+        };
+    }
+
+    pub fn get(&self, kind: &str, ws: &str) -> Option<PastCap> {
+        self.0.lock().unwrap().get(&(kind.to_string(), ws.to_string())).copied()
+    }
+}
+
 #[derive(Default)]
 pub struct TeamFolders {
+    pub past_caps: Arc<PastCaps>,
     held: tokio::sync::Mutex<HashMap<(String, String), Held>>,
     /// Each folder's head as its last request left it, by kind and
     /// workspace, for the app's list: a list never waits for a member's put
@@ -145,6 +167,7 @@ impl TeamFolders {
     /// the account's logs; then the head written out there. One request
     /// at a time with the members' puts and fetches.
     pub async fn own_round(&self, kind: &'static FolderKind, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace, members: BTreeSet<String>, me: String) -> Result<OwnRound, RpcError> {
+        let past_caps = self.past_caps.clone();
         self.with_folder(kind.name, workspace, account, join, move |held, a, now| {
             let Held { workspace, store, head, own, own_seen, .. } = held;
             let own = own.get_or_insert_with(|| own_files(store, own_seen));
@@ -153,6 +176,7 @@ impl TeamFolders {
                 let mut member = Member { store, place: disk, seen: own_seen };
                 own_round(&mut member, own, head, &folder, &me, &mut a.clock, now)
             });
+            past_caps.note(kind.name, workspace, &round);
             let round = round.map_err(own_error)?;
             // The round kept the head it took; what the prune drops is
             // kept too, before a member fetches it.
@@ -209,6 +233,21 @@ impl TeamFolders {
         let (seen, out) = run.await.map_err(|_| internal(stopped_early()))??;
         unread.insert(key, seen);
         out
+    }
+
+    /// Removes this host's copy of file `path` of its own folder of
+    /// `workspace`, one a purge left, and its note with it.
+    pub async fn remove_copy(&self, kind: &'static FolderKind, workspace: &str, account: impl FnOnce() -> Result<Account, RpcError>, join: impl FnOnce(&Log), place: OwnPlace, path: String) -> Result<(), RpcError> {
+        self.with_folder(kind.name, workspace, account, join, move |held, _, now| {
+            let Held { workspace, store, own, own_seen, .. } = held;
+            let own = own.get_or_insert_with(|| own_files(store, own_seen));
+            place.spot.with_disk(workspace, now, |disk| {
+                let mut member = Member { store, place: disk, seen: own_seen };
+                // Fixed words: the error may name a file.
+                remove_kept_copy(&mut member, own, &path, true, now).map_err(|_| RpcError::new("invalid_params", "that copy cannot be removed"))
+            })
+        })
+        .await
     }
 
     /// Runs `f` on the folder, loaded first when this host holds it in no
@@ -303,6 +342,7 @@ fn nightly(store: &Store, head: &Head, last: &mut Option<String>, day: &str) {
 /// This host's own copy of each workspace's wiki, as a member (X142 6c).
 #[derive(Default)]
 pub struct MemberFolders {
+    pub past_caps: PastCaps,
     /// By kind and workspace.
     held: tokio::sync::Mutex<HashMap<(String, String), Mine>>,
     /// What the app is shown of each, kept apart so a list never waits
@@ -446,6 +486,7 @@ impl MemberFolders {
             self.note(&key, None);
             return (offer.map(|_| Round::default()), p.clock);
         };
+        self.past_caps.note(kind.name, ws, &offer);
         let offer = match offer {
             Ok(o) => o,
             Err(e) => {
@@ -509,6 +550,38 @@ impl MemberFolders {
                 (Err(stopped_early()), Log::new(""))
             }
         }
+    }
+
+    /// Removes this host's copy of file `path` of workspace `ws`'s folder,
+    /// one a purge left, and its note with it. Gives the clock back.
+    pub async fn remove_copy(&self, kind: &'static FolderKind, ws: &str, p: Place, path: String) -> (anyhow::Result<()>, Log) {
+        let mut held = self.held.lock().await;
+        let key = (kind.name.to_string(), ws.to_string());
+        let taken = held.remove(&key);
+        let ws_owned = ws.to_string();
+        let run = tokio::task::spawn_blocking(move || {
+            let mut p = p;
+            let now = moonlet_core::account::now_ms();
+            let mut m = match taken.map_or_else(|| Mine::load(kind, &ws_owned, &mut p, now), Ok) {
+                Ok(m) => m,
+                Err(e) => return (None, Err(e), p.clock),
+            };
+            // A lost head is not written over.
+            if m.adopt {
+                return (Some(m), Err(anyhow::anyhow!("this folder's record is lost")), p.clock);
+            }
+            let out = p.spot.with_disk(&ws_owned, now, |disk| {
+                let mut member = Member { store: &mut m.store, place: disk, seen: &mut m.seen };
+                remove_kept_copy(&mut member, &m.mine, &path, false, now)
+            });
+            (Some(m), out, p.clock)
+        })
+        .await;
+        let Ok((m, out, clock)) = run else { return (Err(stopped_early()), Log::new("")) };
+        if let Some(m) = m {
+            held.insert(key, m);
+        }
+        (out, clock)
     }
 
     /// Carries the purges out on workspace `ws`'s wiki here, with no round

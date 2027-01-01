@@ -236,6 +236,8 @@ struct HeadFile {
     behind: crate::synced_folder::Behind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     projects: Option<std::collections::BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    held: crate::synced_folder::HeldPages,
 }
 
 /// The bytes of the file at `path`, at most `cap` of them; none when it is
@@ -255,7 +257,7 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 
 fn parse_head(bytes: &[u8]) -> Option<Head> {
     let f: HeadFile = serde_json::from_slice(bytes).ok()?;
-    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect(), behind: f.behind, projects: f.projects })
+    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect(), behind: f.behind, projects: f.projects, held: f.held })
 }
 
 impl Store {
@@ -367,6 +369,16 @@ impl std::fmt::Display for NeedsResync {
 }
 
 impl std::error::Error for NeedsResync {}
+
+/// The files the wiki of the workspace sharing `shared`
+/// (`team/.shared/<workspace>`) holds back on this host, as its store's
+/// record has them: the central host's of its own wiki (`own`), or a
+/// member's. Read only; none when there is no record.
+pub fn held_record(shared: &Path, own: bool) -> crate::synced_folder::HeldPages {
+    let (Some(ws), Some(team)) = (shared.file_name(), shared.parent().and_then(Path::parent)) else { return Default::default() };
+    let file = team.join(".store").join(WIKI.name).join(ws).join(if own { "own.json" } else { "head.json" });
+    read_capped(&file, HEAD_CAP).and_then(|b| parse_head(&b)).map(|head| head.held).unwrap_or_default()
+}
 
 impl Store {
     /// The central host's record of what its own wiki holds (X142
@@ -541,7 +553,16 @@ impl Store {
     /// Drops from `head` the versions `purges` remove; whether any was.
     fn unpurged(&self, head: &mut Head, purges: &Purges) -> bool {
         let before = head.files.len();
-        head.files.retain(|path, v| purges.covering(self.kind.name, &self.workspace, path, v).is_none());
+        let held = &mut head.held;
+        head.files.retain(|path, v| {
+            let kept = purges.covering(self.kind.name, &self.workspace, path, v).is_none();
+            // Noted in the copy too: a load that falls back to it must not
+            // offer the text as a new page.
+            if !kept && let Some(purged) = held.get_mut(path) {
+                *purged = true;
+            }
+            kept
+        });
         for (path, held) in head.behind.iter_mut() {
             if held.as_ref().is_some_and(|v| purges.covering(self.kind.name, &self.workspace, path, v).is_some()) {
                 *held = None;
@@ -560,6 +581,7 @@ fn head_bytes(head: &Head) -> Result<Vec<u8>> {
         taken_as: head.taken_as.clone().into_iter().collect(),
         behind: head.behind.clone(),
         projects: head.projects.clone(),
+        held: head.held.clone(),
     };
     Ok(serde_json::to_vec(&file)?)
 }

@@ -311,14 +311,19 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
         is_team_path(path) && (!in_window(path, self.now_ms) || is_gone(path))
     }
 
-    fn files(&self, same: &dyn Fn(&str, crate::team_memory::PageStat) -> bool) -> anyhow::Result<std::collections::BTreeMap<String, (crate::team_memory::PageStat, Option<Vec<u8>>)>> {
+    fn len(&self, path: &str) -> Option<u64> {
+        let file = crate::team_memory::confined(self.root, &self.rel(path)).ok()?;
+        std::fs::symlink_metadata(file).ok().filter(|m| m.is_file()).map(|m| m.len())
+    }
+
+    fn files(&self, same: &dyn Fn(&str, crate::team_memory::PageStat) -> bool, fits: &dyn Fn(&str, &[u8]) -> bool) -> anyhow::Result<crate::synced_disk::Files> {
         use crate::synced_store::{BLOB_CAP, MARK_ROOM, TEAM};
         use std::io::Read;
         let paths: Vec<String> = self.candidates()?.into_iter().filter(|p| self.knows(p)).collect();
         if paths.len() > TEAM.shape.max_files {
             anyhow::bail!("the team folder holds more than {} files", TEAM.shape.max_files);
         }
-        let (mut out, mut total) = (std::collections::BTreeMap::new(), 0u64);
+        let (mut out, mut total) = (crate::synced_disk::Files::default(), 0u64);
         for path in paths {
             let rel = self.rel(&path);
             let stat = crate::team_memory::confined(self.root, &rel).ok().and_then(|f| std::fs::symlink_metadata(f).ok()).filter(|m| m.is_file()).map(|m| crate::team_memory::page_stat(&m));
@@ -335,7 +340,8 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
                     let stat = crate::team_memory::page_stat(&f.metadata()?);
                     let mut bytes = Vec::new();
                     f.take(BLOB_CAP + MARK_ROOM + 1).read_to_end(&mut bytes)?;
-                    if bytes.len() as u64 > BLOB_CAP + MARK_ROOM {
+                    if bytes.len() as u64 > BLOB_CAP + MARK_ROOM || !fits(&path, &bytes) {
+                        out.over.insert(path);
                         continue;
                     }
                     (stat, Some(bytes))
@@ -345,7 +351,7 @@ impl crate::synced_disk::FolderDisk for TeamDisk<'_> {
             if total > TEAM.content_cap {
                 anyhow::bail!("the team folder is past 64 MiB");
             }
-            out.insert(path, (stat, bytes));
+            out.read.insert(path, (stat, bytes));
         }
         Ok(out)
     }
@@ -943,6 +949,21 @@ mod tests {
             // Its home's are taken.
             c.receive("book.bbbbbb", &bundle("book.bbbbbb", &[(&note("a.md"), b"book's\n")])).unwrap();
             assert!(c.head.files.contains_key(&note("a.md")));
+        }
+
+        /// A file past 1 MiB, but within the room left for marker lines,
+        /// stays on its host and the folder's round goes through.
+        #[test]
+        fn a_file_between_1_mib_and_the_room_for_marks_stays_on_its_host_and_the_rest_goes() {
+            let mut c = Central::new();
+            let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+            let big = "b".repeat(1_048_576 + 32_768);
+            book.write(&note("big.md"), &big);
+            book.write(&note("small.md"), "small\n");
+            book.round(&mut c).unwrap();
+            book.round(&mut c).unwrap();
+            assert_eq!(c.paths(), [note("small.md")]);
+            assert!(book.read(&note("big.md")) == Some(big), "the big file was touched");
         }
 
         #[test]

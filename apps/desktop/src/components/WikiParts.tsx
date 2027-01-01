@@ -130,13 +130,26 @@ function BadNameRow({ name, label, hint }: { name: string; label: string; hint: 
 }
 
 /** The list's last groups, or a search's: the names no host sends, then the copies whose page the list lacks. `shown` is the path open in the reader. */
-export function Leftovers({ host, bad, copies, shown, onCopy }: { host: string; bad: string[]; copies: MissingCopy[]; shown: string | null; onCopy: (c: WikiSetAside) => void }) {
+export function Leftovers({ host, held, bad, copies, shown, onPage, onCopy }: { host: string; held: { path: string; line: string; opens: boolean }[]; bad: string[]; copies: MissingCopy[]; shown: string | null; onPage: (path: string) => void; onCopy: (c: WikiSetAside) => void }) {
   const said = (c: MissingCopy) => `${c.why} · set aside ${c.day} from ${c.host}`;
   return (
     <>
-      {bad.length > 0 && (
+      {(held.length > 0 || bad.length > 0) && (
         <div role="group" aria-label="Not synced">
           <GroupHead host={host} label="Not synced" icon={<AlertTriangle size={15} className="shrink-0 text-muted" />} />
+          {held.map((h) =>
+            h.opens ? (
+              <button key={h.path} type="button" data-row data-held={h.path} aria-label={`${visibleName(h.path)}, ${h.line}`} aria-current={shown === h.path ? "page" : undefined} onClick={() => onPage(h.path)} className={cx(rowCls(shown === h.path), "py-1.5")}>
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <CutPath path={h.path} />
+                  <span className="ui-text-12 leading-snug text-muted">{h.line}</span>
+                </span>
+                <ChevronRight size={13} className="shrink-0 text-muted" />
+              </button>
+            ) : (
+              <BadNameRow key={h.path} name={h.path} label={`${visibleName(h.path)}, ${h.line}`} hint={h.line} />
+            ),
+          )}
           {bad.map((name) => (
             <BadNameRow key={name} name={name} label={badNameLabel(name)} hint={BAD_NAME_HINT} />
           ))}

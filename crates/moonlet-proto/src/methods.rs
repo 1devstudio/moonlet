@@ -161,6 +161,10 @@ pub const TEAM_PURGE_FOLDER: &str = "team.purge_folder";
 pub const TEAM_WIKI_READ: &str = "team.wiki_read";
 /// [`TeamWikiSearch`] → [`WikiHits`](crate::types::WikiHits).
 pub const TEAM_WIKI_SEARCH: &str = "team.wiki_search";
+/// [`TeamWikiPage`] → `true`: removes this host's own copy of a page a
+/// purge took from every host and this one held back (X142). Any other
+/// page is refused.
+pub const TEAM_WIKI_REMOVE_COPY: &str = "team.wiki_remove_copy";
 /// `{}` → [`BoardAsk`]s: the task changes teammates wait for the user to
 /// allow (X132).
 pub const TEAM_BOARD_ASKS: &str = "team.board_asks";
