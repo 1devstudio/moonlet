@@ -390,13 +390,22 @@ impl Store {
     /// since (X142). Saved first, and done again when stopped between the
     /// two files.
     pub fn start_as_central(&mut self) -> Result<()> {
-        let Some(mut record) = self.member_record() else { return Ok(()) };
-        // Else this host's own rounds kept it since, in step with the head.
-        if record.files != self.load_own().files {
-            self.save_own(&record)?;
+        let Some(mut head) = self.member_record() else { return Ok(()) };
+        // Else this host's own rounds kept it since, in step with the
+        // head; but its last round as a member may have left pages
+        // unwritten. Not those of a project it did not know then: its own
+        // rounds may have written them since.
+        let mut own = self.load_own();
+        if head.files != own.files {
+            own = head.clone();
         }
-        (record.projects, record.behind) = Default::default();
-        self.keep_head(&record)
+        let knew = |path: &str| (self.kind.key_of)(path).is_none_or(|p| head.projects.as_ref().is_some_and(|had| had.contains(p)));
+        for (path, held) in head.behind.iter().filter(|(path, _)| knew(path)) {
+            own.behind.entry(path.clone()).or_insert(held.clone());
+        }
+        self.save_own(&own)?;
+        (head.projects, head.behind) = Default::default();
+        self.keep_head(&head)
     }
 
     /// Keeps `own` as the central host's record of its own wiki.

@@ -1108,12 +1108,15 @@ pub fn own_round(m: &mut Member, own: &mut Manifest, head: &mut Head, folder: &F
     // news, not another host's change, though a head from this host's time
     // as a member does not say so (X142). Only one a later version stands
     // on, or a copy set aside keeps: a head read from a night may lack a
-    // version, whose text would be lost.
+    // version, whose text would be lost. The same of one the disk had before
+    // its pages were to be written again (`behind`). Never of an edit made
+    // since: a Mac whose clock is ahead gives a base later than that.
+    let had = m.seen.behind.iter().filter_map(|(path, v)| Some((path, v.as_ref()?)));
     let moved_on = |path: &String, v: &Version| {
         let set_aside = || before.files.values().any(|c| c.of.as_ref().is_some_and(|a| a.lost == v.stamp));
         before.files.get(path).is_some_and(|h| h != v && (h.base.as_ref() >= Some(&v.stamp) || set_aside()))
     };
-    head.seen.extend(own.iter().filter(|(path, v)| moved_on(path, v)).map(|(_, v)| v.stamp.clone()));
+    head.seen.extend(own.iter().chain(had).filter(|(path, v)| moved_on(path, v)).map(|(_, v)| v.stamp.clone()));
     let received = receive(m.store, head, folder, me, &bundle, clock, now_ms).map_err(|e| anyhow::anyhow!("the central host's own {kind} folder was refused: {e:?}"))?;
     // On the disk before anything is written out or kept from it: a head
     // that cannot be written takes nothing. One unchanged is there already.
@@ -2349,6 +2352,11 @@ mod tests {
     /// Hosts lap, air and studio, members of mini, each with the pages of
     /// [`PAGES`].
     fn members_with_pages() -> (Host, Host, Host) {
+        members_of_mini().1
+    }
+
+    /// The same, with mini.
+    fn members_of_mini() -> (Central, (Host, Host, Host)) {
         let mut mini = Central::new();
         mini.members.extend(["air", "studio"].map(String::from));
         for (path, text) in PAGES {
@@ -2359,7 +2367,7 @@ mod tests {
         for host in &mut hosts {
             host.round(&mut mini, T0).unwrap();
         }
-        hosts.into()
+        (mini, hosts.into())
     }
 
     /// Every host's texts of [`PAGES`] after two rounds of each, studio the
@@ -2522,6 +2530,140 @@ mod tests {
             studio.start(T0 + 3);
             assert_eq!(pages_after_rounds(&mut studio, &mut lap, &mut air, T0 + 4), texts([Some("# Wiki\n"), Some("a\n"), None]), "{stopped}");
         }
+    }
+
+    /// studio, its wiki folder gone, stops in its last round as a member
+    /// before it writes `team/a.md`, which lap changed meanwhile. That page
+    /// is `there` on its disk as it becomes the central host.
+    fn stopped_before_a_change(there: &str) -> (Central, Host, Host) {
+        let (mut mini, (mut lap, mut air, mut before)) = members_of_mini();
+        lap.write("team/a.md", "a, from lap\n");
+        lap.round(&mut mini, T0 + 1).unwrap();
+        air.round(&mut mini, T0 + 1).unwrap();
+        before.store.flush(T0 + 1).unwrap();
+        no_wiki_folder(&before.shared());
+        before.cut = Some(Cut::Stop(1));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| before.round(&mut mini, T0 + 2))).is_err());
+        before.write("team/a.md", there);
+        (now_central(before), lap, air)
+    }
+
+    /// X142: an edit made there meets lap's text, never written there, as
+    /// one made at once: both are kept.
+    #[test]
+    fn an_edit_on_a_new_central_host_stopped_as_a_member_keeps_a_text_not_written_yet() {
+        let (mut studio, mut lap, mut air) = stopped_before_a_change("a, from studio\n");
+        for at in [T0 + 3, T0 + 13] {
+            studio.own_round(at);
+            lap.round(&mut studio, at + 1).unwrap();
+            air.round(&mut studio, at + 2).unwrap();
+        }
+        for page in [studio.page("team/a.md"), lap.page("team/a.md"), air.page("team/a.md")] {
+            assert!(page.as_ref().is_some_and(|a| a.ends_with("a, from studio\n")), "{page:?}");
+        }
+        assert_eq!([studio.page("team/b.md"), lap.page("team/b.md"), air.page("team/b.md")], some(["b\n"; 3]));
+        assert_eq!(texts_set_aside(&studio), ["a, from lap\n"]);
+    }
+
+    /// X142: its old text put back there, as with the folder from the Trash,
+    /// is no change: lap's text is written over it on studio too.
+    #[test]
+    fn an_old_page_put_back_on_a_new_central_host_stopped_as_a_member_is_no_edit() {
+        let (mut studio, mut lap, mut air) = stopped_before_a_change("a\n");
+        let all = pages_after_rounds(&mut studio, &mut lap, &mut air, T0 + 3);
+        assert_eq!(all, texts([Some("# Wiki\n"), Some("a, from lap\n"), Some("b\n")]));
+        assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
+    }
+
+    /// X142: a central host again, its own record from then naming the same
+    /// pages as its record as a member: those not written there again in its
+    /// last round as a member are no deletes.
+    #[test]
+    fn a_central_host_again_stopped_as_a_member_deletes_no_page() {
+        for cut in [Cut::Stop(0), Cut::Stop(1), Cut::Stop(2), Cut::NoRoom(1)] {
+            let (mut mini, (mut lap, mut air, mut before)) = members_of_mini();
+            before.store.save_own(&before.seen.record(&before.mine)).unwrap();
+            before.store.flush(T0 + 1).unwrap();
+            no_wiki_folder(&before.shared());
+            before.cut = Some(cut);
+            let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(before.round(&mut mini, T0 + 2).unwrap())));
+            assert_eq!(round.is_err(), matches!(cut, Cut::Stop(_)));
+            let mut studio = now_central(before);
+            let all = pages_after_rounds(&mut studio, &mut lap, &mut air, T0 + 3);
+            assert_eq!(all, texts([Some("# Wiki\n"), Some("a\n"), Some("b\n")]), "{cut:?}");
+        }
+    }
+
+    /// X142 6c: an empty index a chat's start made, which the new central
+    /// host could not write again, at its first round or at its last one as
+    /// a member, is no edit.
+    #[test]
+    fn an_empty_index_on_a_new_central_host_is_no_edit_when_it_could_not_be_written() {
+        for as_member in [false, true] {
+            let (mut mini, (mut lap, mut air, mut before)) = members_of_mini();
+            let wiki = before.shared().join("wiki");
+            a_wiki_folder_a_chat_made(&before.shared());
+            chmod(&wiki, 0o500);
+            let mut studio = if as_member {
+                before.round(&mut mini, T0 + 1).unwrap();
+                now_central(before)
+            } else {
+                let mut studio = now_central(before);
+                studio.own_round(T0 + 2);
+                studio
+            };
+            chmod(&wiki, 0o700);
+            assert_eq!([studio.page("index.md").as_deref(), studio.page("team/a.md").as_deref()], [Some(""), Some("a\n")]);
+            let all = pages_after_rounds(&mut studio, &mut lap, &mut air, T0 + 3);
+            assert_eq!(all, texts([Some("# Wiki\n"), Some("a\n"), Some("b\n")]), "as a member: {as_member}");
+        }
+    }
+
+    /// X142: a page a former member could not write as it did not know the
+    /// project, written by its own rounds as the central host before 0.2.22
+    /// and deleted there since, is deleted.
+    #[test]
+    fn a_page_a_former_member_from_before_wrote_and_deleted_comes_back_on_no_host() {
+        let mut mini = Central::new();
+        mini.members.insert("studio".into());
+        let (mut lap, mut before) = (Host::new("lap"), Host::new("studio"));
+        lap.projects.push("shop".into());
+        lap.write("index.md", "# Wiki\n");
+        lap.write(SHOP, "shop's page");
+        lap.round(&mut mini, T0).unwrap();
+        before.round(&mut mini, T0).unwrap();
+        let as_member = before.seen.record(&before.mine);
+        before.projects.push("shop".into());
+        let mut studio = now_central(before);
+        studio.own_round(T0 + 2);
+        assert_eq!(studio.page(SHOP).as_deref(), Some("shop's page"));
+        // Nothing changed the head, so its file is the member's still.
+        studio.store.keep_head(&as_member).unwrap();
+        std::fs::remove_file(studio.shared().join("wiki").join(SHOP)).unwrap();
+        studio.start(T0 + 3);
+        studio.own_round(T0 + 4);
+        lap.round(&mut studio, T0 + 5).unwrap();
+        assert_eq!([studio.page(SHOP), lap.page(SHOP)], [None, None]);
+    }
+
+    /// X142: an edit on the central host stands on the text it has, also of
+    /// a Mac whose clock is an hour ahead: the text it changed is based on a
+    /// later time than the edit.
+    #[test]
+    fn an_edit_on_the_central_host_stays_after_a_text_of_a_mac_whose_clock_is_ahead() {
+        let mut c = Central::new();
+        let ahead = T0 + 3_600_000;
+        let first = page(stamp(ahead, 0, "lap"), Some(sha(b"first")));
+        let second = Version { base: Some(first.stamp.clone()), ..page(stamp(ahead + 1, 0, "lap"), Some(sha(b"second"))) };
+        for (v, text) in [(first, b"first".as_slice()), (second, b"second")] {
+            c.receive("lap", Manifest::from([("team/a.md".to_string(), v)]), &[text]).unwrap();
+        }
+        c.own_round(T0 + 1);
+        assert_eq!(c.page("team/a.md").as_deref(), Some("second"));
+        c.write("team/a.md", "from central");
+        c.own_round(T0 + 60_000);
+        assert_eq!(c.page("team/a.md").as_deref(), Some("from central"));
+        assert_eq!(c.head.files["team/a.md"].blob, Some(sha(b"from central")));
     }
 
     /// X142 10d: a page the new central host's record names and its disk
