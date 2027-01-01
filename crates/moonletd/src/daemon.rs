@@ -4246,6 +4246,7 @@ impl Daemon {
             purges: self.sessions.folder_purges(),
             clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
             authors: self.sessions.folder_authors(),
+            central: self.link.info().central.is_none(),
         })
     }
 

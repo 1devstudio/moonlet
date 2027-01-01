@@ -68,6 +68,9 @@ pub struct Account {
     pub clock: Log,
     /// Who writes what (X127).
     pub authors: Authors,
+    /// Whether this host is the central host: one just made a member still
+    /// serves the Macs linked to it.
+    pub central: bool,
 }
 
 #[derive(Default)]
@@ -235,15 +238,17 @@ impl TeamFolders {
         let run = tokio::task::spawn_blocking(move || {
             let now = moonlet_core::account::now_ms();
             // Held from before this host was a member for a while: its files
-            // are later (X142).
-            let mut h = match taken.filter(|h| h.store.member_record().is_none()) {
+            // are later (X142). Not while it is one.
+            let mut h = match taken.filter(|h| !a.central || h.store.member_record().is_none()) {
                 Some(h) => h,
                 None => {
                     let loaded = Store::open(&a.team, &kind, &workspace, &a.workspaces)
                         // Fixed words: the error may name this host's paths.
                         .map_err(|_| RpcError::new("invalid_params", "this synced folder cannot be opened"))
                         .and_then(|mut store| {
-                            store.start_as_central().map_err(internal)?;
+                            if a.central {
+                                store.start_as_central().map_err(internal)?;
+                            }
                             let unread = |e: anyhow::Error| match moonlet_core::synced_store::needs_resync(&e) {
                                 true => RpcError::new(UNREAD, format!("{e:#}")),
                                 false => internal(e),
@@ -1074,7 +1079,7 @@ mod tests {
     async fn a_put_is_answered_only_once_its_head_is_on_the_disk() {
         let team = tempfile::tempdir().unwrap();
         let now = moonlet_core::account::now_ms();
-        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() });
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default(), central: true });
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
         folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
@@ -1091,7 +1096,7 @@ mod tests {
     async fn a_put_whose_head_cannot_be_written_is_refused_and_takes_nothing() {
         let team = tempfile::tempdir().unwrap();
         let now = moonlet_core::account::now_ms();
-        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() });
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default(), central: true });
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
         folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
@@ -1116,7 +1121,7 @@ mod tests {
     async fn a_failed_request_keeps_what_the_puts_before_it_took() {
         let team = tempfile::tempdir().unwrap();
         let now = moonlet_core::account::now_ms();
-        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() });
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default(), central: true });
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
         folders.put("wiki", "ws-1", account, |_| {}, "lap".into(), members.clone(), page("team/a.md", "first", now, "lap")).await.unwrap();
@@ -1138,7 +1143,7 @@ mod tests {
         let now = moonlet_core::account::now_ms();
         let account = |purges: Purges| {
             let team = team.path().to_path_buf();
-            move || Ok(Account { team, workspaces: vec!["ws-1".into()], purges: Arc::new(purges), clock: Log::new("central"), authors: Default::default() })
+            move || Ok(Account { team, workspaces: vec!["ws-1".into()], purges: Arc::new(purges), clock: Log::new("central"), authors: Default::default(), central: true })
         };
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
@@ -1163,7 +1168,7 @@ mod tests {
         let team = tempfile::tempdir().unwrap();
         let account = |workspaces: Vec<String>| {
             let team = team.path().to_path_buf();
-            move || Ok(Account { team, workspaces, purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() })
+            move || Ok(Account { team, workspaces, purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default(), central: true })
         };
         let folders = TeamFolders::default();
         let unknown = folders.fetch("wiki", "ws-1", account(vec![]), |_| {}, BTreeSet::new()).await.unwrap_err();
@@ -1191,7 +1196,7 @@ mod tests {
         let mut store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
         store.save_head(&Head { files, ..Head::default() }, now).unwrap();
         let account = || {
-            Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() })
+            Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default(), central: true })
         };
         let members = BTreeSet::from(["lap".to_string()]);
         let folders = TeamFolders::default();
@@ -1217,6 +1222,23 @@ mod tests {
         assert!(load().is_err_and(|e| moonlet_core::synced_store::needs_resync(&e)), "still lost");
     }
 
+    /// X142: a host just made a member still serves the Macs linked to it:
+    /// its own rounds as a member do not make it forget what they sent.
+    #[tokio::test]
+    async fn a_host_just_made_a_member_keeps_what_the_macs_linked_to_it_sent() {
+        let team = tempfile::tempdir().unwrap();
+        let now = moonlet_core::account::now_ms();
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("mini"), authors: Default::default(), central: false });
+        let members = BTreeSet::from(["lap".to_string(), "air".to_string(), "mini".to_string()]);
+        let folders = TeamFolders::default();
+        folders.put("wiki", "ws-1", account, |_| {}, "air".into(), members, page("team/a.md", "from air", now, "air")).await.unwrap();
+        // As its round with its own central host keeps it.
+        let mut store = Store::open(team.path(), "wiki", "ws-1", &["ws-1".to_string()]).unwrap();
+        store.keep_head(&Head { projects: Some(Default::default()), ..Head::default() }).unwrap();
+        let head = decode_bundle(&folders.fetch("wiki", "ws-1", account, |_| {}, BTreeSet::new()).await.unwrap()).unwrap().manifest;
+        assert_eq!(head.keys().collect::<Vec<_>>(), ["team/a.md"]);
+    }
+
     /// X142: a host that was the central host, then a member, and is the
     /// central host again, its daemon running all along, starts from its
     /// latest record as a member: a page deleted on another Mac before its
@@ -1228,7 +1250,7 @@ mod tests {
         let shared = team.path().join(".shared/ws-1");
         moonlet_core::team_memory::ensure_wiki_folders(&shared).unwrap();
         let now = moonlet_core::account::now_ms();
-        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default() });
+        let account = || Ok(Account { team: team.path().to_path_buf(), workspaces: vec!["ws-1".into()], purges: Arc::new(Purges::default()), clock: Log::new("central"), authors: Default::default(), central: true });
         let members = BTreeSet::from(["lap".to_string(), "mini".to_string(), "central".to_string()]);
         let place = || OwnPlace { spot: Spot::Wiki { shared: shared.clone(), projects: vec![], index_dir: team.path().to_path_buf(), index_name: "index.json".into() } };
         let folders = TeamFolders::default();
@@ -1278,6 +1300,7 @@ mod tests {
                 purges: Arc::new(Purges::default()),
                 clock: clock.lock().unwrap().clock_fork(),
                 authors: Default::default(),
+                central: true,
             })
         };
         let join = |fork: &Log| clock.lock().unwrap().clock_join(fork);
