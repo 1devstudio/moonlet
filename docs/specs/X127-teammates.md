@@ -196,6 +196,12 @@ Team sync is not ready yet, so no release build can use it, and every host goes 
 
 **To unlock it:** the tests set aside as "team sync is not ready yet" pass, a change to a central host that is new to the account keeps every teammate's home and access, and `team_sync_available` says yes in a release build. A host that was locked then writes its own teammates to the log as team sync turns on for the first time, as "The first write" says.
 
+For the night (X133), to unlock it too:
+
+- A teammate that moved is asked for its nightly notes from the day its new home was confirmed.
+- After a start, the night of a synced workspace goes by the team as the account has it then.
+- The central host's first night of a workspace begins with the day team sync was turned on for it.
+
 ### The home host (Step 2)
 
 The central host decides where each synced teammate runs: it confirms the first home and moves it at the user's choice, as it does a session's owner, with an owner and a number that only goes up. **Update the central host first:** a central host from before this never confirms a home, so on updated members every teammate of a synced team runs nowhere until it is updated. Tests are in `moonlet-core` `session/account.rs` and `session/team_sync.rs` unless named otherwise.

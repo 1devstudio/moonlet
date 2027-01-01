@@ -2604,9 +2604,15 @@ impl SessionManager {
                 }
             }
             // Noted before anyone is asked, so a daemon that ends meanwhile
-            // asks nobody twice.
-            let _ = self.team.set_night(ws, &today, left.clone());
+            // asks nobody twice; not noted, a restart goes through it again.
             let mut unsent = false;
+            if let Err(e) = self.team.set_night(ws, &today, left.clone()) {
+                tracing::warn!("the night of {ws} cannot be noted, so nobody is asked for its notes tonight: {e:#}");
+                for (t, logged) in asks.drain(..) {
+                    left.entry(t.id.clone()).or_default().notes.extend(logged);
+                }
+                unsent = true;
+            }
             for (t, logged) in asks {
                 let ready = self.cli.get().zip(self.chats.get()).context("no chat can start yet");
                 let sent = ready.and_then(|(bin, chats)| chats.send(self.teammate_chat(&t.id, bin)?, &crate::team_memory::night_message(&logged), &[]));
@@ -11961,6 +11967,30 @@ done
             assert!(text.contains("- Staging is staging.acme.test (from Mira)\n"), "night {d}, its line is lost: {text}");
             assert!(saved.iter().all(|line| text.contains(line.as_str())), "night {d}, a save is lost: {saved:?} in {text}");
         }
+    }
+
+    /// X133: a night that cannot be noted in `team.json` asks nobody, since
+    /// a restart goes through it again: that one asks.
+    #[tokio::test]
+    async fn a_night_that_cannot_be_noted_asks_nobody_until_one_can_be() {
+        let n = Nights::new().await;
+        let bin = Path::new("/opt/moonlet");
+        n.mgr.set_cli(bin);
+        n.mgr.teammate_chat(&n.mira, bin).unwrap();
+        n.log(&n.mira, "2026-12-04", "Shipped ACME-187.\n");
+        let team = n.home.path().join("team.json");
+        std::fs::rename(&team, team.with_extension("aside")).unwrap();
+        std::fs::create_dir_all(team.join("in-the-way")).unwrap();
+        assert_eq!(n.mgr.run_nightly(THREE + 6 * HOUR, 0), 0);
+        assert_eq!(n.asked(&n.mira), Vec::<String>::new());
+
+        std::fs::remove_dir_all(&team).unwrap();
+        std::fs::rename(team.with_extension("aside"), &team).unwrap();
+        let terminals = TerminalManager::new(n.home.path().join("s2.sock"), crate::chat::runtime::tests::fake_claude_env(n.home.path()));
+        let again = SessionManager::load(n.home.path().join("state.json"), n.home.path().join("worktrees"), terminals);
+        again.set_chats(n.chats.clone());
+        again.set_cli(bin);
+        assert_eq!(again.run_nightly(THREE + 11 * HOUR, 0), 1, "after a restart");
     }
 
     /// X142 phase 2: every workspace with a wiki gets a day's copy at the
