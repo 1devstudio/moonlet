@@ -986,10 +986,11 @@ fn lacks(store: &Store, disk: &Disk, base: &Manifest, path: &str) -> bool {
 
 /// What a host records before it writes `taken` out, when `disk` lacks a
 /// page `base` holds, as in a wiki folder that is gone (X142 6c): each page
-/// to be written, with the version it gets, as one its disk may not have
-/// yet (`behind`). Stopped on the way, its next round offers none of them
-/// as deleted, nor one it did write as its own edit. None when no such
-/// page is to be written.
+/// to be written, as one its disk may not have yet (`behind`), with the
+/// version the disk had. Stopped on the way, its next round offers none of
+/// them as deleted, nor one it did write as its own edit, and an edit made
+/// there meanwhile is one of the version the disk had. None when no such page
+/// is to be written.
 fn before_written(m: &Member, disk: &Disk, base: &Manifest, taken: &Taken) -> Option<Head> {
     let lacks = |path: &str| m.place.knows(path) && lacks(m.store, disk, base, path);
     let to_write = taken.files.iter().filter(|(path, v)| v.blob.is_some() && lacks(path)).map(|(path, v)| (path.clone(), v.clone()));
@@ -998,7 +999,7 @@ fn before_written(m: &Member, disk: &Disk, base: &Manifest, taken: &Taken) -> Op
     files.retain(|path, _| !lacks(path));
     files.extend(to_write.clone());
     let mut record = m.seen.record(&files);
-    record.behind.extend(to_write.map(|(path, v)| (path, Some(v))));
+    record.behind.extend(to_write.map(|(path, _)| (path.clone(), base.get(&path).filter(|v| v.blob.is_some()).cloned())));
     Some(record)
 }
 
@@ -4029,6 +4030,13 @@ mod tests {
     /// its store kept.
     fn written_again_in_part(on_central: bool, cut: Cut) -> (Central, Host, Host) {
         let (mut c, mut lap, mini) = three_in_step();
+        cut_short(&mut c, &mut lap, on_central, cut);
+        (c, lap, mini)
+    }
+
+    /// The wiki folder of `lap` or of the central host gone, and its next
+    /// round cut short, as [`written_again_in_part`] says.
+    fn cut_short(c: &mut Central, lap: &mut Host, on_central: bool, cut: Cut) {
         no_wiki_folder(&if on_central { c.shared() } else { lap.shared() });
         lap.store.flush(T0 + 9).unwrap();
         (c.cut, lap.cut) = if on_central { (Some(cut), None) } else { (None, Some(cut)) };
@@ -4036,7 +4044,7 @@ mod tests {
             if on_central {
                 c.own_round(T0 + 10);
             } else {
-                lap.round(&mut c, T0 + 10).unwrap();
+                lap.round(c, T0 + 10).unwrap();
             }
         }));
         assert_eq!(round.is_err(), matches!(cut, Cut::Stop(_)));
@@ -4046,7 +4054,6 @@ mod tests {
             Cut::Stop(_) => (lap.mine, lap.seen) = load_mine(&lap.store, &mut lap.clock, T0 + 11).unwrap(),
             Cut::NoRoom(_) | Cut::ChatStarts => {}
         }
-        (c, lap, mini)
     }
 
     /// Every way [`written_again_in_part`] leaves the first `most` pages at
@@ -4212,6 +4219,31 @@ mod tests {
             if cut_short { std::fs::write(&kept, "a").unwrap() } else { std::fs::remove_file(&kept).unwrap() }
             for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
                 assert_eq!(texts, some(["# Wiki\n", "a\n", "b\n"]), "{host}, cut short: {cut_short}");
+            }
+        }
+    }
+
+    /// X142 6c: another host's newer text, not written before a stop, is no
+    /// text an edit made there then stands on: both are kept.
+    #[test]
+    fn an_edit_after_a_stop_keeps_another_hosts_text_not_written_yet() {
+        for (on_central, cut) in [(false, Cut::Stop(0)), (false, Cut::Stop(1)), (true, Cut::Stop(0)), (true, Cut::Stop(1))] {
+            let about = format!("{cut:?}, on the central host: {on_central}");
+            let (mut c, mut lap, mut mini) = three_in_step();
+            mini.write("team/a.md", "a, from mini\n");
+            mini.round(&mut c, T0 + 3).unwrap();
+            cut_short(&mut c, &mut lap, on_central, cut);
+            if on_central { c.write("team/a.md", "a, from here\n") } else { lap.write("team/a.md", "a, from here\n") }
+            for at in [T0 + 20, T0 + 30] {
+                lap.round(&mut c, at).unwrap();
+                mini.round(&mut c, at + 1).unwrap();
+                c.own_round(at + 2);
+            }
+            let aside: Vec<String> = c.head.files.keys().filter(|p| p.starts_with("conflicts/")).cloned().collect();
+            assert_eq!(aside.len(), 1, "one text is set aside: {about}");
+            for (host, page, copy) in [("central", c.page("team/a.md"), c.page(&aside[0])), ("lap", lap.page("team/a.md"), lap.page(&aside[0])), ("mini", mini.page("team/a.md"), mini.page(&aside[0]))] {
+                assert!(page.is_some_and(|p| p.ends_with("a, from here\n")), "{host}, {about}");
+                assert_eq!(copy.as_deref(), Some("a, from mini\n"), "{host}, {about}");
             }
         }
     }
