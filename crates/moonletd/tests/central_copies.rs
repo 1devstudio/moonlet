@@ -5240,6 +5240,147 @@ async fn a_worktree_that_keeps_changing_pauses_its_copy_until_a_retry() {
     assert_eq!(std::fs::read_to_string(here.join("src/mine.ts")).unwrap(), "mine\n");
 }
 
+/// X73: brought by the user instead, with its copy still paused: what was
+/// edited, made and deleted in the worktree since the session was let go of
+/// stays so, and the session's other files come.
+#[tokio::test]
+async fn a_bring_of_a_copy_paused_before_it_was_made_keeps_the_edits_since() {
+    let origin = Origin::new();
+    let state = tempfile::tempdir().unwrap();
+    let (_mini, book, made, here, go) = copy_waiting_for_its_files(&origin, state.path()).await;
+    std::fs::write(here.join("src/mine.ts"), "mine\n").unwrap();
+    edited_without_end(&here, state.path());
+    std::fs::write(&go, "").unwrap();
+    let reason = pause_reason(&book, &made).await;
+    assert!(reason.contains("kept changing"), "{reason}");
+    std::fs::write(state.path().join("stop"), "").unwrap();
+    std::fs::write(here.join("src/f2.ts"), "edited later\n").unwrap();
+    std::fs::write(here.join("src/later.ts"), "made later\n").unwrap();
+    std::fs::remove_file(here.join("src/cart.ts")).unwrap();
+
+    let back: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    assert_eq!(back["path"], made["path"]);
+    let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).ok();
+    assert_eq!(
+        (read("f2.ts").as_deref(), read("later.ts").as_deref(), read("cart.ts").as_deref()),
+        (Some("edited later\n"), Some("made later\n"), None),
+        "the file edited, made and deleted after the pause"
+    );
+    assert_eq!((read("f1.ts").as_deref(), read("mine.ts").as_deref()), (Some("edited here\n"), Some("mine\n")), "before the pause");
+    assert_eq!((read(&format!("f{MANY}.ts")).as_deref(), read("late.ts").as_deref()), (Some("from studio-mini\n"), Some("late\n")), "studio-mini's");
+}
+
+/// A session of the MacBook's that studio-mini continued while it was away,
+/// with `late.ts` new there. The MacBook is back with the session's folder
+/// on branch `elsewhere`, so its copy paused.
+async fn paused_on_another_branch(origin: &Origin) -> (Daemon, Daemon, Value, PathBuf) {
+    let (mini, mut book) = pair_with_agents(origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    let leave = || git_in(&here, &["checkout", "-q", "-b", "elsewhere"]);
+    lost_while_away_then(&mini, &mut book, &made, leave, |there| std::fs::write(there.join("src/late.ts"), "late\n").unwrap()).await;
+    let reason = pause_reason(&book, &made).await;
+    assert!(reason.contains("elsewhere"), "{reason}");
+    (mini, book, made, here)
+}
+
+/// X73: a bring while the session's folder is on another branch, or on
+/// none, is refused and says what to do. What was saved there stays, and
+/// the session goes on on studio-mini as it was.
+#[tokio::test]
+async fn a_bring_with_the_worktree_on_another_branch_leaves_its_files() {
+    let origin = Origin::new();
+    let (mini, book, made, here) = paused_on_another_branch(&origin).await;
+    std::fs::write(here.join("src/cart.ts"), "edited later\n").unwrap();
+    std::fs::write(here.join("src/later.ts"), "made later\n").unwrap();
+    let theirs = || async {
+        let all: Vec<Value> = mini.call("session.list", json!({})).await;
+        all.into_iter().find(|s| s["id"] == made["id"]).expect("studio-mini no longer runs it")
+    };
+    let before = theirs().await;
+    let way_out = "Commit or move your edits and switch the folder back to moonlet/fix-cart, then click Bring again.";
+
+    for on in ["branch elsewhere", "no branch"] {
+        if on == "no branch" {
+            git_in(&here, &["checkout", "-q", "--detach"]);
+        }
+        let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+        let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).ok();
+        assert_eq!((read("cart.ts").as_deref(), read("later.ts").as_deref()), (Some("edited later\n"), Some("made later\n")), "{on}");
+        let said = format!("{brought:?}");
+        assert!(said.contains(&format!("The folder on this Mac is on {on}, not moonlet/fix-cart. {way_out}")), "{said}");
+        assert_eq!(theirs().await, before, "{on}");
+        assert_eq!(git_out(&path_of(&before), &["branch", "--show-current"]), "moonlet/fix-cart");
+    }
+}
+
+/// X73: with the folder back on the session's branch and nothing edited
+/// there, the session is brought, with studio-mini's files.
+#[tokio::test]
+async fn a_bring_with_the_worktree_back_on_the_sessions_branch_takes_its_files() {
+    let origin = Origin::new();
+    let (_mini, book, made, here) = paused_on_another_branch(&origin).await;
+    git_in(&here, &["checkout", "-q", "moonlet/fix-cart"]);
+    let back: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    assert_eq!(back["path"], made["path"]);
+    assert_eq!(std::fs::read_to_string(here.join("src/late.ts")).unwrap(), "late\n");
+    assert_eq!(git_out(&here, &["branch", "--show-current"]), "moonlet/fix-cart");
+}
+
+/// X73: as the refusal says, the user commits on the other branch and
+/// switches back. What that changed in the folder is no edit made there: the
+/// session's files come, and a file made since stays.
+#[tokio::test]
+async fn a_bring_after_committing_elsewhere_and_switching_back_takes_the_sessions_files() {
+    let origin = Origin::new();
+    let (_mini, book, made, here) = paused_on_another_branch(&origin).await;
+    let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).ok();
+    assert_eq!(read("cart.ts").as_deref(), Some("b\n"), "the agent's work, not committed");
+    git_in(&here, &["add", "-A"]);
+    git_in(&here, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "Keep my edits"]);
+    git_in(&here, &["checkout", "-q", "moonlet/fix-cart"]);
+    assert_eq!(read("cart.ts").as_deref(), Some("a\n"), "the session's commit");
+    std::fs::write(here.join("src/later.ts"), "made later\n").unwrap();
+    let _: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    assert_eq!(
+        [read("cart.ts"), read("late.ts"), read("later.ts")].map(|t| t.unwrap_or_default()),
+        ["b\n", "late\n", "made later\n"]
+    );
+}
+
+/// X73: a session taken for a sleep does not come back by itself to a
+/// folder on another branch: the log says why, and it is not asked for
+/// again.
+#[tokio::test]
+async fn a_session_whose_folder_is_on_another_branch_stays_there_after_a_sleep() {
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    git_in(&path_of(&made), &["checkout", "-q", "-b", "elsewhere"]);
+    let asked = network.asked("session.take");
+    let log = || std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    within(Duration::from_secs(60), "the MacBook to stop asking", || async { log().contains("leaves the session where it runs") }).await;
+    // Two more looks.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let why: Vec<String> = log().lines().filter(|l| l.contains("leaves the session where it runs")).map(str::to_string).collect();
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].contains("The folder on this Mac is on branch elsewhere, not moonlet/fix-cart."), "{why:?}");
+    assert_eq!(network.asked("session.take"), asked);
+    let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
+    assert!(theirs.iter().any(|s| s["id"] == made["id"]), "studio-mini no longer runs it");
+}
+
+/// Why the MacBook's copy of session `made` paused, once it has.
+async fn pause_reason(book: &Daemon, made: &Value) -> String {
+    within_value(Duration::from_secs(30), "the copy paused", || async {
+        let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+        let c = copies.into_iter().find(|c| c["session"] == made["id"])?;
+        (c["state"]["kind"] == json!("paused")).then(|| c["state"]["reason"].as_str().unwrap_or("").to_string())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_bring_while_each_side_has_commits_the_other_lacks_keeps_this_macs_on_a_branch_of_their_own() {
     let origin = Origin::new();

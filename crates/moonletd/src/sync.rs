@@ -2184,6 +2184,17 @@ impl LiveCopies {
         Ok(Holding { id, _one: one })
     }
 
+    /// Refuses a bring while the folder of held copy `h` is not on the
+    /// session's branch (`branch`, where the copy has none yet): its files
+    /// are another branch's, and the session would go on there.
+    pub async fn on_session_branch(&self, h: &Holding, branch: &str) -> Result<(), RpcError> {
+        let k = self.kept(&h.id).unwrap_or_default();
+        let branch = if k.branch.is_empty() { branch } else { &k.branch };
+        let Some(off) = off_branch(Path::new(&k.path), branch).await.map_err(internal)? else { return Ok(()) };
+        let on = if off.is_empty() { "no branch".to_string() } else { format!("branch {off}") };
+        Err(RpcError::new("paused", format!("The folder on this Mac is on {on}, not {branch}. Commit or move your edits and switch the folder back to {branch}, then click Bring again.")))
+    }
+
     /// Brings held copy `h` to the central host's files and commit as they
     /// are now (X73), once it gave the session up and before the copy
     /// becomes the session's worktree here: what it sent while the copy
@@ -2243,15 +2254,18 @@ impl LiveCopies {
         }
         let files = async {
             // A copy that can't be read now may be later: no pause.
-            let local = crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE).await.map_err(|e| internal(unread(e)))?.tree;
+            crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE).await.map_err(|e| internal(unread(e)))?;
             let from = match k.base.clone().or(k.tree.clone()) {
                 Some(from) => from,
                 // Never in sync, and ahead: this Mac's commits are changes of
                 // its own, on the central host's commit.
                 None if ahead => git_sync::commit_tree(&repo, &fetched.head).await.map_err(internal)?,
-                None => local,
+                // Paused before it was made: what is neither as in the
+                // folder's commit nor as last sent was edited here. Not from
+                // `made_from`: the folder can have been on another branch.
+                None => git_sync::commit_tree(&repo, &own).await.map_err(internal)?,
             };
-            let (base, differs) = apply_tries(&self.sessions, &path, Some((&from, &from)), &fetched.tree, &k.host)
+            let (base, differs) = apply_tries(&self.sessions, &path, Some((k.sent_base.as_ref().filter(|_| k.base.is_none() && !ahead).unwrap_or(&from), &from)), &fetched.tree, &k.host)
                 .await
                 .map_err(|e| match e {
                     Stop::Offline => RpcError::new("disconnected", "the central host is not connected"),
