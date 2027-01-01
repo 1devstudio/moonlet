@@ -3728,6 +3728,7 @@ mod tests {
     fn an_unlisted_folder_stops_the_round(on_central: bool, folder: &str, put: Unlisted, why: &str) {
         use std::os::unix::fs::PermissionsExt;
         let (mut c, mut lap, mut mini) = three_in_step();
+        (c.projects, lap.projects) = (vec!["shop".into()], vec!["shop".into()]);
         let wiki = if on_central { c.shared() } else { lap.shared() }.join("wiki");
         std::fs::write(wiki.join("team/a.md"), "a, changed\n").unwrap();
         for sub in ["projects/shop", "conflicts"] {
@@ -3817,6 +3818,52 @@ mod tests {
         every_page_is_everywhere(true, &stray);
     }
 
+    /// X142 6c: nor does a file or a link there named as a project could
+    /// be, when this host knows no such project. The link is not followed.
+    #[test]
+    fn a_stray_file_named_like_an_unknown_project_stops_no_round() {
+        let file = |shared: &std::path::Path| std::fs::write(shared.join("wiki/projects/todo"), "x").unwrap();
+        let link = |shared: &std::path::Path| std::os::unix::fs::symlink(shared.join("elsewhere"), shared.join("wiki/projects/todo")).unwrap();
+        for on_central in [false, true] {
+            every_page_is_everywhere(on_central, &file);
+            every_page_is_everywhere(on_central, &link);
+        }
+    }
+
+    /// X142 10d: a project this host knew and no longer knows deletes no
+    /// page, whatever is where its folder was; known again, it is written.
+    #[test]
+    fn a_project_no_longer_known_deletes_no_page_whatever_is_in_its_place() {
+        for (on_central, a_file) in [(false, false), (false, true), (true, false), (true, true)] {
+            let about = format!("on the central host: {on_central}, a file: {a_file}");
+            let (mut c, mut lap, mut mini) = three_in_step();
+            for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
+                projects.push("shop".into());
+            }
+            mini.write(SHOP, "from mini");
+            mini.round(&mut c, T0 + 3).unwrap();
+            lap.round(&mut c, T0 + 4).unwrap();
+            c.own_round(T0 + 5);
+            if on_central { c.projects.clear() } else { lap.projects.clear() }
+            let folder = if on_central { c.shared() } else { lap.shared() }.join("wiki/projects/shop");
+            std::fs::remove_dir_all(&folder).unwrap();
+            if a_file {
+                std::fs::write(&folder, "x").unwrap();
+            }
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &[SHOP]) {
+                let without = host == if on_central { "central" } else { "lap" };
+                assert_eq!(texts, [(!without).then(|| "from mini".to_string())], "{host}, {about}");
+            }
+            if a_file {
+                std::fs::remove_file(&folder).unwrap();
+            }
+            if on_central { c.projects.push("shop".into()) } else { lap.projects.push("shop".into()) }
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &[SHOP]) {
+                assert_eq!(texts, [Some("from mini".to_string())], "known again: {host}, {about}");
+            }
+        }
+    }
+
     /// X142 6c: `team/` or `index.md` in another letter case is the same
     /// folder or page where the disk takes it so, as a Mac's does.
     #[test]
@@ -3830,6 +3877,31 @@ mod tests {
             let renamed = |shared: &std::path::Path| std::fs::rename(shared.join("wiki").join(from), shared.join("wiki").join(to)).unwrap();
             every_page_is_everywhere(false, &renamed);
             every_page_is_everywhere(true, &renamed);
+        }
+    }
+
+    /// The same of a known project's folder.
+    #[test]
+    fn a_project_folder_in_another_letter_case_deletes_no_page() {
+        let probe = tempfile::tempdir().unwrap();
+        std::fs::write(probe.path().join("a"), "").unwrap();
+        if !probe.path().join("A").exists() {
+            return;
+        }
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini) = three_in_step();
+            for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
+                projects.push("shop".into());
+            }
+            mini.write(SHOP, "from mini");
+            mini.round(&mut c, T0 + 3).unwrap();
+            lap.round(&mut c, T0 + 4).unwrap();
+            c.own_round(T0 + 5);
+            let projects = if on_central { c.shared() } else { lap.shared() }.join("wiki/projects");
+            std::fs::rename(projects.join("shop"), projects.join("Shop")).unwrap();
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &[SHOP]) {
+                assert_eq!(texts, [Some("from mini".to_string())], "{host}, on the central host: {on_central}");
+            }
         }
     }
 

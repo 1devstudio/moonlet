@@ -1543,17 +1543,16 @@ pub fn wiki_files(shared: &Path, projects: &[String], same: &dyn Fn(&str, PageSt
     use std::io::Read;
     let (home, rel) = in_team(shared, "wiki")?;
     // By their own names, not as the wiki lists them: in another letter
-    // case they are the same where the disk takes them so.
+    // case they are the same where the disk takes them so. Of `projects/`
+    // only the folders of `projects`: nothing else there is a page's.
     let (mut folders, mut seen) = (["/team", "/projects", "/conflicts"].map(String::from).to_vec(), 0);
+    folders.extend(projects.iter().filter(|p| is_wiki_slug(p)).map(|p| format!("/projects/{p}")));
     let mut pages = Vec::from_iter(std::fs::symlink_metadata(home.join(&rel).join("index.md")).is_ok_and(|m| m.is_file()).then(|| "index.md".to_string()));
     while let Some(folder) = folders.pop() {
         for (name, is) in listed(&home, &format!("{rel}{folder}"))? {
             seen += 1;
             let path = format!("{folder}/{name}");
             pages.extend(Some(&path[1..]).filter(|p| is.is_file() && is_synced_wiki_file(p, projects)).map(str::to_string));
-            if folder == "/projects" && is_wiki_slug(&name) {
-                folders.push(path);
-            }
         }
         if seen > WIKI_MOST_ENTRIES {
             bail!("the wiki holds more than {WIKI_MOST_ENTRIES} entries");
