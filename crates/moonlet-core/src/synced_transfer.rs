@@ -819,6 +819,7 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
     let mut mine = mine.clone();
     let new_here = |path: &str| (kind.key_of)(path).is_some_and(|p| known(path) && m.seen.projects.as_ref().is_none_or(|had| !had.contains(p)));
     let back: BTreeSet<String> = mine.keys().chain(m.seen.behind.keys()).filter(|path| known(path) && (m.seen.behind.contains_key(*path) || new_here(path))).cloned().collect();
+    let text = |b: &Blob| m.store.len(b) != Some(0);
     for path in back {
         let there = disk.get(&path);
         // Written before a stop, the record not yet: the manifest's page.
@@ -830,7 +831,10 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
             // No record at all: what the disk has is of no version known.
             None => mine.get(&path).filter(|_| m.seen.projects.is_some()).cloned(),
         };
-        match held.filter(|_| there.is_some()) {
+        // An empty file where a text waits to be written is no edit, but the
+        // one a chat's start makes.
+        let edited = |v: &Version| there.is_some_and(text) || there.is_some() && (new_here(&path) || !v.blob.as_ref().is_some_and(text));
+        match held.filter(edited) {
             Some(v) => mine.insert(path, v),
             None => mine.remove(&path),
         };
@@ -850,7 +854,6 @@ fn offered(m: &mut Member, mine: &Manifest, folder: &Folder, clock: &mut Log, no
     // offered as deleted, no mark counts as cleared, and the head's version
     // is written there again. A page new to the folder is offered. Empty
     // pages do not say whether it is gone, but are held with the others.
-    let text = |b: &Blob| m.store.len(b) != Some(0);
     let recorded: Disk = mine.iter().filter(|(path, _)| known(path)).filter_map(|(path, v)| Some((path.clone(), v.blob?))).collect();
     let gone = kind.name == "wiki" && recorded.values().any(text) && !recorded.keys().any(|path| disk.get(path).is_some_and(text));
     as_held.extend(recorded.into_iter().filter(|_| gone));
@@ -1194,11 +1197,13 @@ mod tests {
     }
 
     /// How a round is cut short once it has written so many pages: there is
-    /// no room on the disk for more, or the daemon stops there.
+    /// no room on the disk for more, or the daemon stops there. Or a chat
+    /// starts there just before the first, which makes an empty index.
     #[derive(Debug, Clone, Copy)]
     enum Cut {
         NoRoom(usize),
         Stop(usize),
+        ChatStarts,
     }
 
     /// The wiki on a disk where a round is cut short.
@@ -1240,7 +1245,11 @@ mod tests {
             self.disk.bytes(path)
         }
         fn make_folders(&self) -> anyhow::Result<()> {
-            self.disk.make_folders()
+            self.disk.make_folders()?;
+            if let Some(Cut::ChatStarts) = self.cut {
+                std::fs::write(self.disk.shared.join("wiki/index.md"), "")?;
+            }
+            Ok(())
         }
         fn remove(&self, path: &str) -> anyhow::Result<()> {
             self.disk.remove(path)
@@ -4026,7 +4035,7 @@ mod tests {
         match cut {
             Cut::Stop(_) if on_central => c.restart_own(),
             Cut::Stop(_) => (lap.mine, lap.seen) = load_mine(&lap.store, &mut lap.clock, T0 + 11).unwrap(),
-            Cut::NoRoom(_) => {}
+            Cut::NoRoom(_) | Cut::ChatStarts => {}
         }
         (c, lap, mini)
     }
@@ -4073,6 +4082,51 @@ mod tests {
             assert_eq!(std::fs::read_to_string(shared.join("wiki/index.md")).unwrap(), "# Wiki\n");
             for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
                 assert_eq!(texts, some(["# Wiki\n", "a\n", "b\n"]), "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// X142 6c: an empty index that a chat's start makes while the round
+    /// writes the pages again is no edit of the index.
+    #[test]
+    fn an_empty_index_a_chat_makes_while_pages_are_written_again_is_no_edit() {
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini) = written_again_in_part(on_central, Cut::ChatStarts);
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, some(["# Wiki\n", "a\n", "b\n"]), "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// An index emptied by hand in a folder that was there all along is an
+    /// edit: it is empty on every host.
+    #[test]
+    fn an_index_emptied_by_hand_is_empty_on_every_host() {
+        for on_central in [false, true] {
+            let empty = |shared: &std::path::Path| std::fs::write(shared.join("wiki/index.md"), "").unwrap();
+            for (host, texts) in after_a_change(on_central, &empty, &PATHS) {
+                assert_eq!(texts, some(["", "a\n", "b\n"]), "{host}, on the central host: {on_central}");
+            }
+        }
+    }
+
+    /// X142 10d: so is a page emptied while its project was not known there.
+    #[test]
+    fn a_page_emptied_while_its_project_was_unknown_is_empty_on_every_host() {
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini) = three_in_step();
+            for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
+                projects.push("shop".into());
+            }
+            mini.write(SHOP, "from mini");
+            mini.round(&mut c, T0 + 3).unwrap();
+            after_more_rounds(&mut c, &mut lap, &mut mini, &[]);
+            if on_central { c.projects.clear() } else { lap.projects.clear() }
+            after_more_rounds(&mut c, &mut lap, &mut mini, &[]);
+            if on_central { c.write(SHOP, "") } else { lap.write(SHOP, "") }
+            if on_central { c.projects.push("shop".into()) } else { lap.projects.push("shop".into()) }
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &[SHOP]) {
+                assert_eq!(texts, [Some(String::new())], "{host}, on the central host: {on_central}");
             }
         }
     }
