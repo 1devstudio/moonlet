@@ -565,7 +565,8 @@ struct Sent {
     head: String,
     branch: String,
     /// The account of the central host it was sent to, empty while that had
-    /// named none; `None` in an entry from before this field.
+    /// named none; `None` in an entry from before this field, until
+    /// [`SessionCopies::name_sent`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     central: Option<String>,
 }
@@ -883,6 +884,20 @@ impl SessionCopies {
                 cloning: tokio::sync::Mutex::new(()),
             }
         })
+    }
+
+    /// Names the central host in what was sent before it was noted (X73): the
+    /// one this member is linked to at its first start since, or was linked to
+    /// last. Called at each start, its account there and before its link.
+    /// Saved at once: a later start can come after a change of central host.
+    pub fn name_sent(&self) {
+        let named = self.sessions.central_account().or_else(|| self.sessions.former_central_account());
+        let mut data = self.data.lock().unwrap();
+        let Some(central) = named.filter(|_| data.sent.values().any(|s| s.central.is_none())) else { return };
+        for sent in data.sent.values_mut() {
+            sent.central.get_or_insert_with(|| central.clone());
+        }
+        self.save(data);
     }
 
     /// Sends what is new of every session now, as before a session is
