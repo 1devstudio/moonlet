@@ -443,6 +443,21 @@ describe("a Design mode agent's permission mode", () => {
     expect(startsOf("onboarding")).toBe(2);
   });
 
+  it("starts a new agent for one that came and went while the screen was away", async () => {
+    answers["design.list"] = () => [design({ slug: "left-early", agent: 12 })];
+    // Its chat is listed as it starts, with the design's screen already left.
+    answers["design.agent.start"] = () => {
+      useStore.setState({ terminals: { local: { 12: { id: 12, kind: "agent", chat: true } as unknown as TerminalInfo } } });
+      return design({ slug: "left-early", agent: 12 });
+    };
+    await openAs("left-early", null);
+    // It ends, never shown: the design is opened again.
+    useStore.setState({ terminals: { local: {} } });
+    await openAs("left-early", null);
+    expect(startsOf("left-early")).toBe(2);
+    useStore.setState({ terminals: {} });
+  });
+
   it("starts none for a screen that shows no agent again before one came", async () => {
     answers["design.list"] = () => [design({ slug: "billing", agent: 12 })];
     answers["design.agent.start"] = () => design({ slug: "billing", agent: 12 });

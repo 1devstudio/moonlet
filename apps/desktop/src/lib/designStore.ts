@@ -761,10 +761,11 @@ export async function startDesignAgent(host: string, workspace: string, slug: st
   try {
     const design = await rpc<DesignAgentStarted>(host, M.designAgentStart, { ...designRef(workspace, slug), mode: agentMode(), ...(fresh ? { fresh: true } : {}) }).finally(() => unanswered.splice(unanswered.indexOf(key), 1));
     if (afterFailedRemoval) removalFailed.delete(key);
-    // It was running already, only not listed yet, as while its design is
-    // being made: nothing started, so opening the design starts one once it
-    // is gone, which may be before the designs are listed again.
-    if (design.started === false) opened.delete(key);
+    // Opening the design starts one once this agent is gone, when it was
+    // running already, only not listed yet (as while its design is being
+    // made), which may be before the designs are listed again, and when its
+    // chat is listed: it may end without the screen ever showing it.
+    if (design.started === false || (design.agent !== null && useStore.getState().terminals[host]?.[design.agent]?.chat)) opened.delete(key);
     await loadDesigns(host, workspace, true).catch(() => {});
     return design;
   } finally {
@@ -787,9 +788,9 @@ export function agentStarting(s: DesignState, host: string, workspace: string, s
   return s.agentStarts.includes(itemKey(host, workspace, slug));
 }
 
-/** The designs whose agent opening them started, while no agent has shown
- *  on them since: a start that failed is not tried again on its own (Start
- *  agent is). An agent seen on a design clears it, so the next time that
+/** The designs whose agent opening them started, while no agent of theirs has
+ *  been listed or shown since: a start that failed is not tried again on its own (Start
+ *  agent is). A listed or shown agent clears it, so the next time that
  *  agent is gone (killed, exited, its terminal no longer listed), opening the
  *  design starts a new one. */
 const opened = new Set<string>();
