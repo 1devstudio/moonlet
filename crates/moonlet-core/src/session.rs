@@ -2562,6 +2562,8 @@ impl SessionManager {
             }
             facts.sort_by(|(a, ..), (b, ..)| a.cmp(b));
             if let Some((_, _, shared)) = mates.first().filter(|_| keeps) {
+                // No save of the user's between the read and the write.
+                let _one = self.memory_saves.lock().unwrap_or_else(|e| e.into_inner());
                 // With team sync on, the night's copy is kept each night,
                 // not only before an edit.
                 if synced && let Err(e) = crate::team_memory::keep_team_night(shared, &today) {
@@ -11934,6 +11936,31 @@ done
         assert_eq!(n.mgr.run_nightly(THREE + DAY, 0), 1);
         assert_eq!(n.team_md(), "- Staging is staging.acme.test (from Mira)\n- Deploys go out on Tuesdays (from Mira)\n");
         assert_eq!(n.asked(&n.mira), ["`memory/log/2026-12-04.md`", "`memory/log/2026-12-03.md`"]);
+    }
+
+    /// X133: the user saves `TEAM.md` while the night adds to it: every save
+    /// that was taken is in the file, and so is the night's line.
+    #[tokio::test]
+    async fn a_save_of_the_teams_file_while_the_night_runs_loses_neither() {
+        let n = Nights::new().await;
+        for d in 0..30 {
+            let now = THREE + d * DAY;
+            n.mgr.team_memory_write(&n.mira, "TEAM.md", "", None).unwrap();
+            n.log(&n.mira, &crate::routines::day(now - DAY, 0), "TEAM: Staging is staging.acme.test\n");
+            let mut saved = Vec::new();
+            std::thread::scope(|s| {
+                let night = s.spawn(|| n.mgr.run_nightly(now, 0));
+                while !night.is_finished() && saved.len() < 50 {
+                    let (read, line) = (n.team_md(), format!("- Mine {} (from you)\n", saved.len()));
+                    if n.mgr.team_memory_write(&n.quinn, "TEAM.md", &format!("{read}{line}"), Some(&read)).is_ok() {
+                        saved.push(line);
+                    }
+                }
+            });
+            let text = n.team_md();
+            assert!(text.contains("- Staging is staging.acme.test (from Mira)\n"), "night {d}, its line is lost: {text}");
+            assert!(saved.iter().all(|line| text.contains(line.as_str())), "night {d}, a save is lost: {saved:?} in {text}");
+        }
     }
 
     /// X142 phase 2: every workspace with a wiki gets a day's copy at the
