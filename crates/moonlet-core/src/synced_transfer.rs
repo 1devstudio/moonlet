@@ -2619,6 +2619,33 @@ mod tests {
         }
     }
 
+    /// X142: a page a former member, central host since before 0.2.22, could
+    /// not write yet is written later too: its head, quiet for 30 days, is
+    /// taken for no member's record, so its old text is not offered.
+    #[test]
+    fn a_page_a_former_member_from_before_could_not_write_is_written_after_quiet_days() {
+        let (mut lap, _, before) = members_with_pages();
+        let mut studio = now_central(before);
+        studio.own_round(T0 + 2);
+        lap.write("team/a.md", "a, changed\n");
+        lap.round(&mut studio, T0 + 3).unwrap();
+        // Its head as 0.2.21 left it, naming the projects still.
+        studio.store.keep_head(&Head { projects: Some(BTreeSet::new()), ..studio.head.clone() }).unwrap();
+        studio.start(T0 + 4);
+        let team = studio.shared().join("wiki/team");
+        chmod(&team, 0o500);
+        let skipped = studio.own_round(T0 + 5).skipped;
+        chmod(&team, 0o700);
+        assert_eq!((skipped, studio.page("team/a.md").as_deref()), (1, Some("a\n")));
+        let later = T0 + 31 * 86_400_000;
+        crate::synced_folder::prune(&mut studio.head, later);
+        studio.store.keep_head(&studio.head).unwrap();
+        studio.start(later);
+        studio.own_round(later + 1);
+        assert_eq!(studio.page("team/a.md").as_deref(), Some("a, changed\n"));
+        assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
+    }
+
     /// X142: a page a former member could not write as it did not know the
     /// project, written by its own rounds as the central host before 0.2.22
     /// and deleted there since, is deleted.

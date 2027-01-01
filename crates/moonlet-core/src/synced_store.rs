@@ -375,35 +375,44 @@ impl Store {
         read_capped(&self.dir.join("own.json"), HEAD_CAP).and_then(|b| parse_head(&b)).unwrap_or_default()
     }
 
+    /// The wiki's `head.json` while it names the projects this host knew, as
+    /// a member's record does.
+    fn naming_projects(&self) -> Option<Head> {
+        let head = read_capped(&self.dir.join("head.json"), HEAD_CAP).and_then(|b| parse_head(&b));
+        head.filter(|h| self.kind.name == WIKI.name && h.projects.is_some())
+    }
+
     /// This host's record of its wiki from its time as a member, while
     /// `head.json` still is that (X142): it names the projects this host
     /// knew, and no version as offered. Never a night's: that may be older
     /// than what the disk has.
     pub fn member_record(&self) -> Option<Head> {
-        let record = read_capped(&self.dir.join("head.json"), HEAD_CAP).and_then(|b| parse_head(&b));
-        record.filter(|r| self.kind.name == WIKI.name && r.projects.is_some() && r.seen.is_empty())
+        self.naming_projects().filter(|r| r.seen.is_empty())
     }
 
     /// Before this host loads the folder as the central host's: its record
     /// as a member, if it has one, becomes the record of its own wiki, so
     /// its first round tells what changed here from what changed elsewhere
     /// since (X142). Saved first, and done again when stopped between the
-    /// two files.
+    /// two files. The head then names no projects, also one that took offers
+    /// before: quiet for 30 days it would read as a member's record.
     pub fn start_as_central(&mut self) -> Result<()> {
-        let Some(mut head) = self.member_record() else { return Ok(()) };
-        // Else this host's own rounds kept it since, in step with the
-        // head; but its last round as a member may have left pages
-        // unwritten. Not those of a project it did not know then: its own
-        // rounds may have written them since.
-        let mut own = self.load_own();
-        if head.files != own.files {
-            own = head.clone();
+        let Some(mut head) = self.naming_projects() else { return Ok(()) };
+        if head.seen.is_empty() {
+            // Else this host's own rounds kept it since, in step with the
+            // head; but its last round as a member may have left pages
+            // unwritten. Not those of a project it did not know then: its own
+            // rounds may have written them since.
+            let mut own = self.load_own();
+            if head.files != own.files {
+                own = head.clone();
+            }
+            let knew = |path: &str| (self.kind.key_of)(path).is_none_or(|p| head.projects.as_ref().is_some_and(|had| had.contains(p)));
+            for (path, held) in head.behind.iter().filter(|(path, _)| knew(path)) {
+                own.behind.entry(path.clone()).or_insert(held.clone());
+            }
+            self.save_own(&own)?;
         }
-        let knew = |path: &str| (self.kind.key_of)(path).is_none_or(|p| head.projects.as_ref().is_some_and(|had| had.contains(p)));
-        for (path, held) in head.behind.iter().filter(|(path, _)| knew(path)) {
-            own.behind.entry(path.clone()).or_insert(held.clone());
-        }
-        self.save_own(&own)?;
         (head.projects, head.behind) = Default::default();
         self.keep_head(&head)
     }
