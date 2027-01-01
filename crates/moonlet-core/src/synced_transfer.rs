@@ -703,7 +703,9 @@ pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<
 pub fn offer_round(m: &mut Member, mine: &mut Manifest, folder: &Folder, clock: &mut Log, now_ms: u64, every_blob: bool) -> anyhow::Result<Offer> {
     let purged = purge_member(m, mine, folder)?;
     let (disk, sent, bundle, marks, held_back) = offered(m, mine, folder, clock, now_ms, every_blob)?;
-    let have = held(sent.values().filter_map(|v| v.blob).collect(), &m.seen.left_out, crate::synced_folder::MAX_FILES);
+    // A text the disk does not have is asked for when the store lost it.
+    let lost = |path: &str, b: &Blob| m.place.knows(path) && disk.get(path) != Some(b) && m.store.get(b).is_none();
+    let have = held(sent.iter().filter_map(|(path, v)| v.blob.filter(|b| !lost(path, b))).collect(), &m.seen.left_out, crate::synced_folder::MAX_FILES);
     Ok(Offer { bundle, disk, sent, have, purged, marks, held_back })
 }
 
@@ -4195,6 +4197,22 @@ mod tests {
                 c.own_round(at + 2);
             }
             assert_eq!([c.page("index.md"), lap.page("index.md"), mini.page("index.md")], some(["# Wiki\n"; 3]), "on the central host: {on_central}");
+        }
+    }
+
+    /// X142 6c: a member whose wiki folder is gone and whose store lost or
+    /// cut short a page's text gets that text from the central host.
+    #[test]
+    fn a_member_whose_wiki_folder_is_gone_gets_a_text_its_store_lost() {
+        for cut_short in [false, true] {
+            let (mut c, mut lap, mut mini) = three_in_step();
+            no_wiki_folder(&lap.shared());
+            let id: String = sha(b"a\n").0.iter().map(|b| format!("{b:02x}")).collect();
+            let kept = lap.store.dir().join("objects").join(&id[..2]).join(&id);
+            if cut_short { std::fs::write(&kept, "a").unwrap() } else { std::fs::remove_file(&kept).unwrap() }
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &PATHS) {
+                assert_eq!(texts, some(["# Wiki\n", "a\n", "b\n"]), "{host}, cut short: {cut_short}");
+            }
         }
     }
 
