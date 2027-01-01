@@ -4056,6 +4056,26 @@ mod tests {
         }
     }
 
+    /// X142 6c: a central host whose wiki folder is gone goes on, though a
+    /// purge took the text of a version only its own record still names.
+    #[test]
+    fn a_central_host_whose_wiki_folder_is_gone_goes_on_after_a_purge() {
+        let (mut c, mut lap, mut mini) = three_in_step();
+        lap.write("team/a.md", "a, from lap\n");
+        lap.round(&mut c, T0 + 3).unwrap();
+        let after = c.purge_now(Some("team/b.md"));
+        c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+        no_wiki_folder(&c.shared());
+        for at in [after, after + 10] {
+            c.own_round(at);
+            lap.round(&mut c, at + 1).unwrap();
+            mini.round(&mut c, at + 2).unwrap();
+        }
+        for (host, a, b) in [("central", c.page("team/a.md"), c.page("team/b.md")), ("lap", lap.page("team/a.md"), lap.page("team/b.md")), ("mini", mini.page("team/a.md"), mini.page("team/b.md"))] {
+            assert_eq!((a.as_deref(), b), (Some("a, from lap\n"), None), "{host}");
+        }
+    }
+
     /// Every way [`written_again_in_part`] leaves the first `most` pages at
     /// most, for the member and for the central host.
     fn each_way(most: usize) -> impl Iterator<Item = (bool, Cut)> {
