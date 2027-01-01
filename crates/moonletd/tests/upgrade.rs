@@ -259,6 +259,14 @@ async fn wait_for_record(ready: impl Fn() -> bool, missing: &str) {
     }
 }
 
+/// Ends the job however the test ends: it sleeps longer than every wait here.
+struct EndJob(nix::unistd::Pid);
+impl Drop for EndJob {
+    fn drop(&mut self) {
+        let _ = nix::sys::signal::kill(self.0, nix::sys::signal::Signal::SIGKILL);
+    }
+}
+
 /// X79: a job an exited shell left running is not handed over (only running
 /// terminals are), yet stays recorded by the new daemon, so a crash of that
 /// one still leaves it to the next daemon to end.
@@ -278,7 +286,7 @@ async fn after_an_upgrade_a_crash_still_ends_what_an_exited_shell_left() {
                 command: vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    format!("set -m; (trap '' HUP; exec sleep 60) </dev/null >/dev/null 2>&1 & echo $! > '{}'", job_file.display()),
+                    format!("set -m; (trap '' HUP; exec sleep 600) </dev/null >/dev/null 2>&1 & echo $! > '{}'", job_file.display()),
                 ],
                 ..Default::default()
             },
@@ -294,6 +302,17 @@ async fn after_an_upgrade_a_crash_still_ends_what_an_exited_shell_left() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let job = nix::unistd::Pid::from_raw(job.expect("the shell never started its job"));
+    let _end_job = EndJob(job);
+    // A shell the daemon still counts as running would be handed over.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let list: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
+        if list.iter().any(|t| t.id == shell.id && t.exit.is_some()) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the old daemon never saw the shell exit");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     drop(c);
     let record = moonlet_core::leftovers::file(&socket);
     let names_shell = || moonlet_core::leftovers::load(&record).sessions.iter().any(|s| Some(s.pid) == shell.pid);
@@ -321,9 +340,6 @@ async fn after_an_upgrade_a_crash_still_ends_what_an_exited_shell_left() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if !gone {
-        let _ = nix::sys::signal::kill(job, nix::sys::signal::Signal::SIGKILL);
     }
     let mut c = Client::connect_app(&socket, home.path()).await.unwrap();
     let _: bool = c.request(methods::DAEMON_SHUTDOWN, ()).await.unwrap();
