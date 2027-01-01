@@ -4859,6 +4859,25 @@ async fn a_file_only_another_central_host_got_is_kept_when_the_one_before_took_t
     assert_set_aside(&book, &made).await;
 }
 
+/// X73: the same, with a commit made while studio-max was the central host:
+/// the worktree keeps the commit's file, and studio-mini gets both.
+#[tokio::test]
+async fn a_commit_only_another_central_host_got_keeps_its_files_when_the_session_is_lost() {
+    let origin = Origin::new();
+    let (mini, addr, _max, book, made) = changed_on_studio_max(&origin).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/mine.ts"), "committed\n").unwrap();
+    git_in(&here, &["add", "src/mine.ts"]);
+    git_in(&here, &["-c", "user.email=t@moonlet.test", "-c", "user.name=t", "commit", "-qm", "mine"]);
+    goes_on_there(&mini, &made).await;
+    pair_again(&book, &mini, &addr).await;
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    within(Duration::from_secs(30), "the commit on studio-mini", || async { git_out(&there, &["log", "-1", "--format=%s"]) == "mine" }).await;
+    let read = |dir: &Path| std::fs::read_to_string(dir.join("src/mine.ts")).ok();
+    assert_eq!((read(&here).as_deref(), read(&there).as_deref()), (Some("committed\n"), Some("committed\n")));
+}
+
 /// X73: the same, all sent before an update: what was sent counts as sent to
 /// studio-max, which the MacBook was linked to as it first started after.
 /// studio-max is off by then, so nothing is sent again.

@@ -1406,7 +1406,7 @@ impl LiveCopies {
         // worktree made before and edited since keeps those edits.
         let mut from = self.kept(&k.id).and_then(|kept| kept.made_from).filter(|_| made);
         // Its own worktree, let go of: what the central host last had of it.
-        let sent = self.kept(&k.id).and_then(|kept| kept.sent_base);
+        let mut sent = self.kept(&k.id).and_then(|kept| kept.sent_base);
         // Ahead of the session: what the session changed since its commit
         // goes on top of the worktree's files, this Mac's commits and any
         // edit since, which are then offered; a file both changed differs
@@ -1418,6 +1418,9 @@ impl LiveCopies {
                 .map_err(|e| Stop::Paused(format!("{e:#}")))?
         {
             from = Some(git_sync::commit_tree(&repo, &fetched.head).await.map_err(|e| Stop::Paused(format!("{e:#}")))?);
+            // What was sent can be this Mac's last commit, whose files the
+            // session never had.
+            sent = None;
         }
         let from = from.as_deref().map(|from| (sent.as_deref().unwrap_or(from), from));
         let (base, differs) = apply_tries(&self.sessions, &path, from, &fetched.tree, &k.host).await?;
