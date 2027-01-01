@@ -142,27 +142,29 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     let dropped = |path: &str| (kind.expired)(path, now_ms) || folder.authors.let_go(kind, path);
     kept.retain(|path, _| !dropped(path));
     let sent = check_shaped(kept, &kind.shape, folder.is_file)?;
+    let mut taken = head.clone();
+    taken.files.retain(|path, _| !dropped(path));
+    // What the head holds was offered, and so was what each was changed
+    // from: a record from this host's time as a member does not say so
+    // (X142). Not a stamp the next prune forgets, or each round would write
+    // the head.
+    let kept_from = now_ms.saturating_sub(crate::synced_folder::KEEP_MS);
+    let offered = taken.files.values().flat_map(|v| std::iter::once(&v.stamp).chain(&v.base)).filter(|s| s.ms >= kept_from);
+    taken.seen.extend(offered.cloned().collect::<Vec<_>>());
     // Each version new to the head is one its author may write (X127): a
     // teammate's folder its home's, the history the central host's. One
     // that is not refuses the whole offer, before anything is kept.
-    let new = |path: &String, v: &Version| head.files.get(path) != Some(v) && !head.seen.contains(&v.stamp);
+    let new = |path: &String, v: &Version| taken.files.get(path) != Some(v) && !taken.seen.contains(&v.stamp);
     if sent.files().iter().any(|(path, v)| new(path, v) && !folder.authors.may_offer(kind, path, crate::account::log_owner(&v.stamp.member))) {
         return Err(Refused::NotAllowed);
     }
     // The folder's lock from here on: no sweep removes a blob counted as
     // kept before the head that names it is taken.
     let mut quarantine = store.quarantine().map_err(|_| Refused::NotKept)?;
-    let needed = missing_in_offer(head, &sent, from, folder.members, now_ms, |b| store.len(b).is_some())?;
+    let needed = missing_in_offer(&taken, &sent, from, folder.members, now_ms, |b| store.len(b).is_some())?;
     if needed.iter().any(|b| !bundle.blobs.contains_key(b)) {
         return Err(Refused::MissingBlob);
     }
-    let mut taken = head.clone();
-    taken.files.retain(|path, _| !dropped(path));
-    // What the head holds was offered: a record from this host's time as a
-    // member does not say so (X142). Not a stamp the next prune forgets, or
-    // each round would write the head.
-    let kept_from = now_ms.saturating_sub(crate::synced_folder::KEEP_MS);
-    taken.seen.extend(taken.files.values().map(|v| v.stamp.clone()).filter(|s| s.ms >= kept_from));
     // `index.md` met at once keeps the lines both sides added (X142 7b,
     // U1); a merge past a page's 1 MiB sets the lost text aside instead.
     let mut joined: BTreeMap<Blob, Vec<u8>> = BTreeMap::new();
@@ -2617,6 +2619,36 @@ mod tests {
             let all = pages_after_rounds(&mut studio, &mut lap, &mut air, T0 + 3);
             assert_eq!(all, texts([Some("# Wiki\n"), Some("a\n"), Some("b\n")]), "as a member: {as_member}");
         }
+    }
+
+    /// X142: a Mac away as a page was changed, and since then the central
+    /// host is another: what it still has of the page, its own text or
+    /// another's, is old news there. It gets the change, its other edits go
+    /// out, and nothing is set aside.
+    #[test]
+    fn a_mac_one_change_behind_as_the_central_host_changes_is_not_refused() {
+        let (mut mini, (mut lap, mut air, mut before)) = members_of_mini();
+        air.write("team/air.md", "from air");
+        for host in [&mut air, &mut lap] {
+            host.round(&mut mini, T0 + 1).unwrap();
+        }
+        for page in ["team/a.md", "team/air.md"] {
+            lap.write(page, "changed on lap");
+        }
+        for host in [&mut lap, &mut before] {
+            host.round(&mut mini, T0 + 2).unwrap();
+        }
+        let mut studio = now_central(before);
+        air.write("team/b.md", "b, changed on air");
+        for at in [T0 + 3, T0 + 13] {
+            air.round(&mut studio, at).unwrap();
+            lap.round(&mut studio, at + 1).unwrap();
+            studio.own_round(at + 2);
+        }
+        for host in [&air, &lap] {
+            assert_eq!(["team/a.md", "team/air.md", "team/b.md"].map(|p| host.page(p)), some(["changed on lap", "changed on lap", "b, changed on air"]));
+        }
+        assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
     }
 
     /// X142: a page a former member, central host since before 0.2.22, could
