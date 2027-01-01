@@ -999,6 +999,7 @@ fn before_written(m: &Member, disk: &Disk, base: &Manifest, taken: &Taken) -> Op
     files.retain(|path, _| !lacks(path));
     files.extend(to_write.clone());
     let mut record = m.seen.record(&files);
+    record.projects = Some(m.place.keys().iter().cloned().collect());
     record.behind.extend(to_write.map(|(path, _)| (path.clone(), base.get(&path).filter(|v| v.blob.is_some()).cloned())));
     Some(record)
 }
@@ -4073,6 +4074,29 @@ mod tests {
         }
         for (host, a, b) in [("central", c.page("team/a.md"), c.page("team/b.md")), ("lap", lap.page("team/a.md"), lap.page("team/b.md")), ("mini", mini.page("team/a.md"), mini.page("team/b.md"))] {
             assert_eq!((a.as_deref(), b), (Some("a, from lap\n"), None), "{host}");
+        }
+    }
+
+    /// X142 6c, 10d: pages of a project this host did not know as its wiki
+    /// folder was written again in part, and knows again after the stop, are
+    /// deleted on no host.
+    #[test]
+    fn pages_of_a_project_known_again_after_a_stop_are_deleted_on_no_host() {
+        for on_central in [false, true] {
+            let (mut c, mut lap, mut mini) = three_in_step();
+            for projects in [&mut c.projects, &mut lap.projects, &mut mini.projects] {
+                *projects = vec!["shop".into()];
+            }
+            mini.write("projects/shop/notes.md", "v1");
+            mini.round(&mut c, T0 + 3).unwrap();
+            lap.round(&mut c, T0 + 4).unwrap();
+            c.own_round(T0 + 5);
+            *if on_central { &mut c.projects } else { &mut lap.projects } = vec![];
+            cut_short(&mut c, &mut lap, on_central, Cut::Stop(1));
+            *if on_central { &mut c.projects } else { &mut lap.projects } = vec!["shop".into()];
+            for (host, texts) in after_more_rounds(&mut c, &mut lap, &mut mini, &["team/a.md", "projects/shop/notes.md"]) {
+                assert_eq!(texts, [Some("a\n".to_string()), Some("v1".into())], "{host}, on the central host: {on_central}");
+            }
         }
     }
 
