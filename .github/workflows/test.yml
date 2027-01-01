@@ -10,7 +10,8 @@
 #
 # A stack of pull requests saves Macs. `plan` picks a mode for each run:
 #   full  every job. A pull request into main or labelled full-ci, the top of a
-#         stack (no open pull request is based on its branch), a push to main.
+#         stack (no open pull request is based on its branch), one from a fork, a
+#         push to main.
 #   lite  the Linux jobs only: a lower pull request of a stack.
 #
 # Runs start as GitHub starts them by default, and on pushes to main. Editing
@@ -20,10 +21,11 @@
 #
 # To force the Mac tests on a pull request, add the full-ci label (that starts
 # nothing), then re-run its latest test run: `gh run rerun <id>`, or "Re-run
-# all jobs". The same re-run picks up a base that changed without a push; until
-# then the pull request keeps `check without Mac tests`. A re-run keeps its
-# `pull_request` event, so its checks count (those of a manual run would not),
-# and `plan` reads the base and labels as they are now, not from that event.
+# all jobs". A re-run keeps its `pull_request` event, so its checks count
+# (those of a manual run would not), and `plan` reads the base and labels as
+# they are now. It tests the same merge commit as the first run, though: after
+# a base change without a push it can report `check` for the merge with the old
+# base. Push to test against the new one.
 #
 # The ruleset requires two checks, `check` and `linux-install`. GitHub counts
 # a skipped job as passing, so neither name may come from a skipped job. Their
@@ -68,6 +70,7 @@ jobs:
           ACTION: ${{ github.event.action }}
           NUMBER: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           decide() {
             echo "mode=$1" >> "$GITHUB_OUTPUT"
@@ -83,6 +86,9 @@ jobs:
           base=$(head -n 1 <<< "$pr")
           [ "$base" != main ] || decide full "the base is main."
           ! tail -n +2 <<< "$pr" | grep -qxF full-ci || decide full "labelled full-ci."
+
+          # A fork's branch is not a branch here, so nothing is stacked on it.
+          [ "$HEAD_REPO" = "$REPO" ] || decide full "from a fork."
 
           # A new stack opens its pull requests one by one: give the one
           # above this time to appear.
