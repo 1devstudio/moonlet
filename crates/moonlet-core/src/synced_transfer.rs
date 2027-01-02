@@ -1048,6 +1048,10 @@ fn write_out(m: &mut Member, disk: &Disk, base: &Manifest, mut taken: crate::syn
             None => taken.files.remove(path),
         };
     }
+    // Nor are its marks cleared here yet: its disk still has their lines,
+    // which would read as its text (X142 7a).
+    let marks = base.iter().filter(|(_, v)| v.of.as_ref().is_some_and(|a| skipped.contains(&a.page)));
+    taken.files.extend(marks.map(|(path, v)| (path.clone(), v.clone())));
     // A let-go teammate's file kept on disk stays at the version it holds,
     // so it is not offered again as new.
     let kept: Vec<String> = taken.left_out.iter().filter(|p| stays(m.store.kind(), &taken, p)).cloned().collect();
@@ -3229,6 +3233,33 @@ mod tests {
         lap.round(c, T0 + 4).unwrap();
         c.own_round(T0 + 5);
         c.head.files.keys().find(|p| p.starts_with("conflicts/")).expect("a copy set aside").clone()
+    }
+
+    /// X142 7a: a marked page settled on another host that could not be
+    /// written once, on a member or the central host, is written at the next
+    /// round.
+    #[test]
+    fn a_marked_page_changed_elsewhere_that_could_not_be_written_once_is_written_next() {
+        use std::os::unix::fs::PermissionsExt;
+        for on_central in [false, true] {
+            let mut c = Central::new();
+            let (mut lap, mut mini) = (Host::new("lap"), Host::new("mini"));
+            two_edits_at_once(&mut c, &mut lap, &mut mini);
+            mini.round(&mut c, T0 + 6).unwrap();
+            lap.round(&mut c, T0 + 7).unwrap();
+            let shared = if on_central { c.shared() } else { lap.shared() };
+            let page = || std::fs::read_to_string(shared.join("wiki/team/a.md")).unwrap();
+            assert!(page().starts_with("> **Changed on two hosts.**"));
+            mini.write("team/a.md", "settled on mini");
+            mini.round(&mut c, T0 + 8).unwrap();
+            for (mode, at) in [(0o500, T0 + 9), (0o700, T0 + 20), (0o700, T0 + 30)] {
+                std::fs::set_permissions(shared.join("wiki/team"), std::fs::Permissions::from_mode(mode)).unwrap();
+                lap.round(&mut c, at).unwrap();
+                c.own_round(at + 1);
+            }
+            mini.round(&mut c, T0 + 40).unwrap();
+            assert_eq!([page(), mini.page("team/a.md").unwrap()], ["settled on mini"; 2], "on the central host: {on_central}");
+        }
     }
 
     /// Three hosts that know project `shop`, whose page two members changed
