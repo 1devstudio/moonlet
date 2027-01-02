@@ -4811,7 +4811,13 @@ impl SessionManager {
             // In the mode it would start in now: the one that asked may be
             // gone when it starts.
             asked.mode = req.mode.clone();
+            between_check_and_write(LocalWrite::SessionStart, &t.workspace);
             _starting = Some(self.check_teammate_limits(t, waited.is_none().then_some(&asked), channel.as_deref(), &name)?);
+            // Counted now, kept rules stay: read again, as they may have
+            // gone before (X127).
+            if self.team.get(&t.id).is_none() && !matches!(self.team.kept_rules(&t.id), Ok(Some(_))) {
+                bail!("take this session over first");
+            }
             req.workspace_id = Some(t.workspace.clone());
         }
         let parent_ws = parent
@@ -6165,6 +6171,9 @@ pub(crate) enum LocalWrite {
     Wake,
     /// The start of a teammate's chat, before it is recorded.
     ChatStart,
+    /// A session started under a teammate's rules, before the start is
+    /// counted.
+    SessionStart,
 }
 
 /// A test's step in a [`LocalWrite`] in workspace `.1`, between the check
@@ -9621,6 +9630,25 @@ done
         assert!(mgr.list_projects().is_empty());
         let team = std::fs::read_to_string(home.path().join("team.json")).unwrap();
         assert!(!team.contains("Mira"), "{team}");
+    }
+
+    /// A take over that comes as a session under kept rules is being
+    /// started, before the start is counted, leaves no session naming a
+    /// teammate whose rules are gone: the start is refused.
+    #[tokio::test]
+    async fn a_take_over_as_a_start_is_counted_refuses_the_start() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let first = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        let (m, id) = (mgr.clone(), first.id.clone());
+        between_check_and_write_runs(LocalWrite::SessionStart, &t.workspace, move || {
+            m.take_over_session(&id).unwrap();
+        });
+        let err = mgr.create_session(spawn_req(&r.id, "Search tests", None, Some(first.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), "take this session over first");
+        assert_eq!(mgr.list_sessions().into_iter().map(|s| s.name).collect::<Vec<_>>(), ["Search bug"]);
     }
 
     /// A session keeps its teammate's mode after the teammate is let go: a
