@@ -5472,6 +5472,38 @@ async fn a_bring_after_committing_elsewhere_and_switching_back_takes_the_session
     );
 }
 
+/// X73: studio-mini lost its list of copies, so the MacBook's is made again
+/// and pauses. A file nobody edited on the MacBook is no edit for a bring:
+/// studio-mini's newer version comes.
+#[tokio::test]
+async fn a_bring_of_a_copy_paused_while_it_was_made_again_takes_the_newer_files() {
+    let origin = Origin::new();
+    let state = tempfile::tempdir().unwrap();
+    let (mut mini, book, made) = continued_and_back(&origin).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    std::fs::write(there.join("src/plan.ts"), "first\n").unwrap();
+    write_many(&there, "as it was\n");
+    within(Duration::from_secs(30), "the files in the copy", || async { here.join(format!("src/f{MANY}.ts")).exists() && here.join("src/plan.ts").exists() }).await;
+    // One more, which comes only once the copy counts from those.
+    std::fs::write(there.join("src/next.ts"), "next\n").unwrap();
+    within(Duration::from_secs(30), "the next file in the copy", || async { here.join("src/next.ts").exists() }).await;
+    mini.stop();
+    std::fs::remove_file(mini.home.path().join("sync/copies.json")).unwrap();
+    write_many(&there, "from studio-mini\n");
+    std::fs::write(here.join("src/mine.ts"), "mine\n").unwrap();
+    edited_without_end(&here, state.path());
+    mini.restart().await;
+    let reason = pause_reason(&book, &made).await;
+    assert!(reason.contains("kept changing"), "{reason}");
+    std::fs::write(state.path().join("stop"), "").unwrap();
+    std::fs::write(there.join("src/plan.ts"), "second\n").unwrap();
+
+    let _: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    assert_eq!(std::fs::read_to_string(here.join("src/plan.ts")).unwrap(), "second\n");
+    assert_eq!(std::fs::read_to_string(here.join("src/mine.ts")).unwrap(), "mine\n");
+    every_edit_is_there(&here, state.path(), Some("from studio-mini\n"));
+}
+
 /// X73: a session taken for a sleep does not come back by itself to a
 /// folder on another branch: the log says why, and it is not asked for
 /// again.

@@ -2273,7 +2273,8 @@ impl LiveCopies {
                 // `made_from`: the folder can have been on another branch.
                 None => git_sync::commit_tree(&repo, &own).await.map_err(internal)?,
             };
-            let sent = k.sent_base.as_ref().filter(|_| k.base.is_none() && !ahead).unwrap_or(&from);
+            // Nothing noted as sent: the files it was last made from.
+            let sent = k.sent_base.as_ref().or(k.made_from.as_ref()).filter(|_| k.base.is_none() && !ahead).unwrap_or(&from);
             // What both sides changed keeps this Mac's version, and the
             // session's goes with the worktree it has there: it is set
             // aside here first, before anything is replaced.
