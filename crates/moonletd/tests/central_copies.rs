@@ -1289,6 +1289,26 @@ struct Network {
     lose_once: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     /// The MacBook's requests, on a network made by [`Network::framed_to`].
     asked: std::sync::Arc<Asked>,
+    /// The rest of what it does to what it carries.
+    wire: std::sync::Arc<Wire>,
+}
+
+/// More of what a [`Network`] does to what it carries.
+#[derive(Default)]
+struct Wire {
+    /// How many bytes a second the MacBook's side carries to studio-mini;
+    /// 0 for as fast as it can.
+    slow_up: std::sync::atomic::AtomicU64,
+    /// Down as a real network goes down: it carries nothing and takes
+    /// nothing in either way, so what each end sends fills its sockets'
+    /// buffers and stays there, and it passes no close on.
+    silent: std::sync::atomic::AtomicBool,
+    /// How many bytes it carried to the MacBook.
+    to_mac: std::sync::atomic::AtomicU64,
+    /// Drops studio-mini's pings, all else carried: a MacBook that takes
+    /// what it is sent but never answers a ping. Not on a network made by
+    /// [`Network::framed_to`].
+    no_pings: std::sync::atomic::AtomicBool,
 }
 
 /// What the MacBook asks over a [`Network`].
@@ -1328,8 +1348,10 @@ impl Network {
             links: Default::default(),
             lose_once: Default::default(),
             asked: Default::default(),
+            wire: Default::default(),
         };
         let asked = network.asked.clone();
+        let wire = network.wire.clone();
         let lose_once = network.lose_once.clone();
         let (answers_late, links) = (network.answers_late.clone(), network.links.clone());
         let (addr, cut, which, after, lose, dropped, before, slow, held) = (
@@ -1348,7 +1370,7 @@ impl Network {
                 links.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(central) = tokio::net::TcpStream::connect(&addr).await {
                     let answers_late = framed.then(|| answers_late.clone());
-                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_late, lose_once.clone(), asked.clone()));
+                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_late, lose_once.clone(), asked.clone(), wire.clone()));
                 }
             }
         });
@@ -1388,6 +1410,29 @@ impl Network {
     /// slow link that keeps delivering.
     fn slow_to_the_mac(&self, bytes_per_sec: u64) {
         self.slow.store(bytes_per_sec, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Carries what the MacBook sends at `bytes_per_sec` from now on, a slow
+    /// link that keeps delivering.
+    fn slow_to_studio_mini(&self, bytes_per_sec: u64) {
+        self.wire.slow_up.store(bytes_per_sec, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Goes down as a real network does: nothing goes either way and each
+    /// end's sockets keep what it sent, full, and no close is passed on.
+    fn go_silent(&self) {
+        self.wire.silent.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// From now on, studio-mini's pings never reach the MacBook, all else
+    /// does.
+    fn lose_pings(&self) {
+        self.wire.no_pings.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many bytes it carried to the MacBook so far.
+    fn carried_to_the_mac(&self) -> u64 {
+        self.wire.to_mac.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Carries nothing from studio-mini to the MacBook for `long`, then
@@ -1445,6 +1490,58 @@ impl Network {
     }
 }
 
+/// Finds studio-mini's pings in what it sends, a piece at a time: a long
+/// frame goes on as it comes, a short one once it is whole.
+#[derive(Default)]
+struct Pings {
+    /// The start of a short frame, not whole yet.
+    held: Vec<u8>,
+    /// How many bytes of a long frame are still to come.
+    through: usize,
+}
+
+impl Pings {
+    /// What of `bytes` goes on: all of it, less studio-mini's pings if
+    /// `drop`.
+    fn carry(&mut self, bytes: &[u8], drop: bool) -> Vec<u8> {
+        const PING: &[u8] = br#""method":"worker.ping""#;
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut rest = bytes;
+        loop {
+            if self.through > 0 && !rest.is_empty() {
+                let n = self.through.min(rest.len());
+                out.extend_from_slice(&rest[..n]);
+                self.through -= n;
+                rest = &rest[n..];
+                continue;
+            }
+            // A frame's length, then the frame.
+            let len = match self.held.get(..4) {
+                Some(l) => 4 + u32::from_be_bytes(l.try_into().unwrap()) as usize,
+                None => 4,
+            };
+            if len > 4096 && self.through == 0 {
+                // Long: on it goes, as it comes.
+                self.through = len - self.held.len();
+                out.append(&mut self.held);
+                continue;
+            }
+            if rest.is_empty() {
+                return out;
+            }
+            let n = (len - self.held.len()).min(rest.len());
+            self.held.extend_from_slice(&rest[..n]);
+            rest = &rest[n..];
+            if len > 4 && self.held.len() == len {
+                let frame = std::mem::take(&mut self.held);
+                if !(drop && frame.windows(PING.len()).any(|w| w == PING)) {
+                    out.extend(frame);
+                }
+            }
+        }
+    }
+}
+
 /// Carries one connection of a [`Network`].
 async fn carry(
     member: tokio::net::TcpStream,
@@ -1460,6 +1557,7 @@ async fn carry(
     answers_late: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     lose_once: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     asked: std::sync::Arc<Asked>,
+    wire: std::sync::Arc<Wire>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
     let has = |bytes: &[u8], w: &[u8]| bytes.windows(w.len()).any(|x| x == w);
@@ -1478,15 +1576,18 @@ async fn carry(
     let mut late: std::collections::VecDeque<(tokio::time::Instant, Vec<u8>)> = Default::default();
     // Whether bytes either way were lost, the network down.
     let mut lost = false;
+    // What studio-mini sends, frame by frame, to drop its pings from.
+    let mut pings = Pings::default();
     loop {
         // Back up on the same network, a connection that lost bytes closes.
         if lost && !down() {
             return;
         }
         let next_late = late.front().map(|(due, _)| *due);
+        let silent = wire.silent.load(SeqCst);
         tokio::select! {
             // Wakes the check above while nothing else comes.
-            () = tokio::time::sleep(Duration::from_millis(20)), if lost => {}
+            () = tokio::time::sleep(Duration::from_millis(20)), if lost || silent => {}
             () = tokio::time::sleep_until(next_late.unwrap_or_else(tokio::time::Instant::now)), if next_late.is_some() => {
                 while late.front().is_some_and(|(due, _)| *due <= tokio::time::Instant::now()) {
                     let (_, bytes) = late.pop_front().unwrap();
@@ -1497,7 +1598,7 @@ async fn carry(
                     }
                 }
             }
-            n = from_member.read(&mut a) => {
+            n = from_member.read(&mut a), if !silent => {
                 let n = n.unwrap_or(0);
                 // What reaches a connection the central host closed while
                 // the network was down gets the member's end closed.
@@ -1533,8 +1634,18 @@ async fn carry(
                 }
                 if down() {
                     lost = true;
-                } else if to_central.write_all(&whole).await.is_err() {
-                    return;
+                } else {
+                    // Slowed, a piece at a time with a pause after each.
+                    let rate = wire.slow_up.load(SeqCst);
+                    let piece = if rate == 0 { whole.len().max(1) } else { 8 * 1024 };
+                    for part in whole.chunks(piece) {
+                        if to_central.write_all(part).await.is_err() {
+                            return;
+                        }
+                        if rate > 0 {
+                            tokio::time::sleep(Duration::from_micros(part.len() as u64 * 1_000_000 / rate)).await;
+                        }
+                    }
                 }
                 let mut after = after.lock().unwrap();
                 if after.as_ref().is_some_and(|w| has(&a[..n], w)) {
@@ -1542,11 +1653,14 @@ async fn carry(
                     cut.store(true, SeqCst);
                 }
             }
-            n = from_central.read(&mut b), if !central_closed => match n {
+            n = from_central.read(&mut b), if !central_closed && !silent => match n {
                 Ok(n) if n > 0 => {
                     let framed;
                     let b: &[u8] = match &answers_late {
-                        None => &b[..n],
+                        None => {
+                            framed = pings.carry(&b[..n], wire.no_pings.load(SeqCst));
+                            &framed
+                        }
                         Some(answers_late) => {
                             frames.push(&b[..n]);
                             let mut out = Vec::new();
@@ -1601,6 +1715,7 @@ async fn carry(
                             if to_member.write_all(part).await.is_err() {
                                 return;
                             }
+                            wire.to_mac.fetch_add(part.len() as u64, SeqCst);
                             if rate > 0 {
                                 tokio::time::sleep(Duration::from_micros(part.len() as u64 * 1_000_000 / rate)).await;
                             }
@@ -1763,6 +1878,32 @@ async fn a_chat_too_long_for_one_frame_still_reaches_the_central_hosts_copy() {
         std::fs::read_to_string(&ours).is_ok_and(|t| t == whole)
     })
     .await;
+}
+
+/// A link from the MacBook slower than studio-mini's pings: the MacBook's
+/// answer to each waits behind what it already handed its socket of the
+/// long chat, longer than the 1 s studio-mini waits. The chat's bytes keep
+/// coming all the while, so studio-mini keeps the MacBook linked and its
+/// copy gets the whole chat over the one link.
+#[tokio::test]
+async fn a_chat_too_long_for_one_frame_reaches_the_central_host_over_a_link_slower_than_the_pings() {
+    let origin = Origin::new();
+    let (mini, book, network) = pair_for_long_chats(&origin, &[("MOONLET_WORKER_PING_MS", "1000")], "2000").await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    turn_copied(&mini, &made).await;
+    copy_of(&mini, &made).await;
+
+    let links = network.links();
+    network.slow_to_studio_mini(1_500_000);
+    say_long(&book, &made).await;
+    let chat = chat_file(&mini, &made, &made["terminals"][0]);
+    within(Duration::from_secs(120), "the last reply in studio-mini's copy of the chat", || async {
+        std::fs::read_to_string(&chat).is_ok_and(|c| c.contains("Long done."))
+    })
+    .await;
+    assert_eq!(network.links(), links, "the MacBook linked again: studio-mini dropped it");
 }
 
 #[tokio::test]
@@ -9278,7 +9419,12 @@ async fn says_much(d: &Daemon, there: &Value, terminal: &Value, text: &str, id: 
 /// one, idle, its chat there over one frame (16 MiB), with the MacBook
 /// keeping a live copy of it.
 async fn long_session_on_mini(origin: &Origin) -> (Daemon, Daemon, Value, Network) {
-    let (mini, mut book, network) = pair_for_long_chats(origin, &[], "2000").await;
+    long_session_on_mini_with(origin, &[]).await
+}
+
+/// [`long_session_on_mini`], studio-mini with its `extra` environment.
+async fn long_session_on_mini_with(origin: &Origin, extra: &[(&str, &str)]) -> (Daemon, Daemon, Value, Network) {
+    let (mini, mut book, network) = pair_for_long_chats(origin, extra, "2000").await;
     let made = continued_while_away(origin, &mini, &mut book, async |_, _| {}).await;
     let there = session_on(&mini, &made).await;
     says_much(&mini, &there, &there["terminals"][0], "LONG", CONVERSATION).await;
@@ -9382,6 +9528,101 @@ async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_over_a_slow
     assert!(brought.is_ok(), "the bring answered {brought:?}");
     network.slow_to_the_mac(0);
     assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
+}
+
+/// A link slower than studio-mini's pings: each one waits behind what
+/// studio-mini already handed its socket of the chat, up to 1 MiB in its
+/// writer and some 2 MB in the sockets, about 2 s at 1.5 MB a second,
+/// while studio-mini waits 1 s for its answer, and the chat's 18 MB take
+/// some 12 s. The chat's bytes keep going out all the while, so studio-mini
+/// keeps the MacBook linked and the bring completes. The real pings come
+/// every 10 s: the same on a link ten times slower.
+#[tokio::test]
+async fn a_session_with_a_chat_too_long_for_one_frame_can_be_brought_over_a_link_slower_than_the_pings() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini_with(&origin, &[("MOONLET_WORKER_PING_MS", "1000")]).await;
+    network.slow_to_the_mac(1_500_000);
+    let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    assert!(brought.is_ok(), "the bring answered {brought:?}");
+    network.slow_to_the_mac(0);
+    assert_eq!(runs_whole_and_answers(&mini, &book, &made).await, BOOK);
+}
+
+/// The network goes down for good while studio-mini sends the MacBook a
+/// long chat over a slow link, closing nothing: what studio-mini sends
+/// stops going out, so its pings count again, and it drops the MacBook as
+/// soon as it would with no chat on the way: three missed pings after the
+/// one under way, at most four pings' time, 4 s with pings every 1 s; 5 s
+/// leaves room for the checks of its list.
+#[tokio::test]
+async fn a_member_that_goes_silent_while_a_long_chat_goes_to_it_is_dropped_in_the_usual_time() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini_with(&origin, &[("MOONLET_WORKER_PING_MS", "1000")]).await;
+    network.slow_to_the_mac(1_500_000);
+    let carried = network.carried_to_the_mac();
+    let bring = book.try_call("session.bring", json!({ "session": made["id"] }));
+    let gone = async {
+        // Some 3 MB of the chat's 18 on their way, 2 s at this rate.
+        within(Duration::from_secs(60), "the chat on its way", || async {
+            network.carried_to_the_mac() > carried + 3_000_000
+        })
+        .await;
+        network.go_silent();
+        let cut = std::time::Instant::now();
+        within(Duration::from_secs(60), "the MacBook dropped by studio-mini", || async {
+            let linked: Vec<Value> = mini.call("worker.list", json!({})).await;
+            linked.iter().all(|w| w["id"] != json!(BOOK))
+        })
+        .await;
+        cut.elapsed()
+    };
+    // The bring goes on meanwhile, and may never end: the MacBook hears no
+    // close.
+    let took = tokio::select! {
+        took = gone => took,
+        () = async {
+            let _ = bring.await;
+            std::future::pending::<()>().await
+        } => unreachable!(),
+    };
+    assert!(took < Duration::from_secs(5), "dropped {took:?} after the network went down");
+}
+
+/// A MacBook that takes the long chat studio-mini sends over a slow link
+/// but never answers a ping: moving bytes excuse its missed pings only up
+/// to the ceiling, 18 pings' time with none answered (3 minutes with the
+/// real pings every 10 s, 18 s with these every 1 s). studio-mini drops it
+/// then, some 21 s in, while the chat, some 36 s at this rate, is still on
+/// its way.
+#[tokio::test]
+async fn a_member_that_takes_a_long_chat_but_never_answers_a_ping_is_dropped_after_the_ceiling() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini_with(&origin, &[("MOONLET_WORKER_PING_MS", "1000")]).await;
+    network.slow_to_the_mac(500_000);
+    let carried = network.carried_to_the_mac();
+    let bring = book.try_call("session.bring", json!({ "session": made["id"] }));
+    let dropped = async {
+        within(Duration::from_secs(60), "the chat on its way", || async {
+            network.carried_to_the_mac() > carried + 500_000
+        })
+        .await;
+        network.lose_pings();
+        within(Duration::from_secs(60), "the MacBook dropped by studio-mini", || async {
+            let linked: Vec<Value> = mini.call("worker.list", json!({})).await;
+            linked.iter().all(|w| w["id"] != json!(BOOK))
+        })
+        .await;
+        network.carried_to_the_mac() - carried
+    };
+    // The bring may not end: nothing answers for the MacBook's link.
+    let sent = tokio::select! {
+        sent = dropped => sent,
+        () = async {
+            let _ = bring.await;
+            std::future::pending::<()>().await
+        } => unreachable!(),
+    };
+    assert!(sent < 15_000_000, "dropped only once {sent} bytes of the chat's 18 MB had gone");
 }
 
 /// The central host silent for longer than the MacBook's check of its link
