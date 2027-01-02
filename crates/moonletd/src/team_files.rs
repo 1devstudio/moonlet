@@ -563,8 +563,11 @@ impl MemberFolders {
 
     /// Writes every head that waits for its second, and once a day, after
     /// the night hour (`night`), keeps each as that night's copy, then sweeps. Run on the team's tick,
-    /// never during a round: both wait for the same lock.
-    pub async fn tick(&self, night: Option<&str>) {
+    /// never during a round: both wait for the same lock. Once this host is
+    /// the central host (`member` is false) none is held: its own rounds
+    /// change the wiki, and it loads its latest record when it is a member
+    /// again (X142).
+    pub async fn tick(&self, night: Option<&str>, member: bool) {
         let mut held = self.held.lock().await;
         let now = moonlet_core::account::now_ms();
         for m in held.values_mut() {
@@ -578,6 +581,7 @@ impl MemberFolders {
                 nightly(&m.store, &head, &mut m.night, day);
             }
         }
+        held.retain(|_, _| member);
     }
 }
 
@@ -1218,7 +1222,7 @@ mod tests {
         let folders = MemberFolders::default();
         let mine = Mine { store, mine: Manifest::new(), night: None, seen: Seen::new(), adopt: true, every_blob: false };
         folders.held.lock().await.insert(("wiki".into(), "ws-1".into()), mine);
-        folders.tick(Some("2026-12-12")).await;
+        folders.tick(Some("2026-12-12"), true).await;
         assert!(load().is_err_and(|e| moonlet_core::synced_store::needs_resync(&e)), "still lost");
     }
 

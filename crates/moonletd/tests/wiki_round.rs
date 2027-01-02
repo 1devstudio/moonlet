@@ -1138,6 +1138,39 @@ async fn a_page_purged_on_a_new_central_host_with_an_older_text_of_it_comes_back
     }
 }
 
+/// X142: a Mac that was the central host for a while and is a member again,
+/// its daemon running all along, goes by what its wiki had last: a page
+/// written there then, and deleted on another Mac since, comes back on no
+/// host.
+#[tokio::test]
+async fn a_mac_that_was_the_central_host_for_a_while_brings_back_no_page_deleted_since() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [&mini, &book, &air].map(|d| wiki_of(d, &ws));
+    let [_, on_book, on_air] = &wikis;
+    on(&mut mini, &ws).await;
+    for page in ["plan.md", "other.md"] {
+        std::fs::write(on_book.join("team").join(page), "first\n").unwrap();
+        within(Duration::from_secs(30), "the page on every host", || async { wikis.iter().all(|w| text(w, page).is_some()) }).await;
+    }
+    let link: Value = serde_json::from_slice(&std::fs::read(book.home.path().join("link.json")).unwrap()).unwrap();
+    let latest = || async { listed_page(&listed(&book, &ws).await, "team/plan.md")["latest"].clone() };
+    let first = latest().await;
+    let _: Value = book.call("link.set", json!({ "central": null })).await;
+    std::fs::write(on_book.join("team/plan.md"), "second\n").unwrap();
+    within(Duration::from_secs(30), "the change in the MacBook's own round", || async { ![&first, &Value::Null].contains(&&latest().await) }).await;
+
+    std::fs::remove_file(on_air.join("team/plan.md")).unwrap();
+    within(Duration::from_secs(30), "the page gone from the mini", || async { text(&wikis[0], "plan.md").is_none() }).await;
+    let _: Value = book.call("link.set", json!({ "central": link["central"] })).await;
+    std::fs::write(on_book.join("team/after.md"), "after\n").unwrap();
+    within(Duration::from_secs(30), "the MacBook's next page on the Air", || async { text(on_air, "after.md").is_some() }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for (wiki, host) in wikis.iter().zip(["the mini", "the MacBook", "the Air"]) {
+        assert_eq!(pages(wiki), ["after.md", "other.md"], "{host}");
+    }
+}
+
 /// X142 12: a Mac hears of a purge days after it was made, team files off,
 /// and copied the page at night meanwhile: the page leaves that day's copy
 /// too, and the day's other page stays.
