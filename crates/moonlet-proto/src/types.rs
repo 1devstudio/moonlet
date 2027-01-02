@@ -576,6 +576,11 @@ pub struct UnpushedWork {
     /// Commits not on origin: ahead of the upstream, or on no other branch
     /// or remote when there is none.
     pub commits: u32,
+    /// Of those, the commits on a detached HEAD that no branch has, the
+    /// session's included: removing the folder loses them even when the
+    /// branch is kept. An older daemon leaves it out.
+    #[serde(default)]
+    pub off_branch: u32,
     /// The branch's upstream, such as `origin/moonlet/fix`, if it has one.
     pub upstream: Option<String>,
 }

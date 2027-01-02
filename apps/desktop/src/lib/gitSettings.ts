@@ -166,7 +166,8 @@ export interface UnpushedView {
   /** Uncommitted files past those. */
   more: number;
   summary: string;
-  /** Pushing would save it all: commits, and no uncommitted files. */
+  /** Pushing would save it all: commits, no uncommitted files, and none
+   *  on a detached HEAD that no branch has (`git.push` refuses those). */
   canPush: boolean;
 }
 
@@ -174,20 +175,44 @@ const MAX_FILES = 8;
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** What archiving with `plan` would take that is only on `host` ("this Mac", or a host's name), or null.
- * Files go with a removed folder; commits too, or with a deleted branch. */
-export function unpushedView(work: UnpushedWork, plan: ArchivePlan, branch: string, host: string): UnpushedView | null {
-  const files = plan.removeWorktree ? work.files : [];
-  const commits = plan.removeWorktree || plan.branch !== "keep" ? work.commits : 0;
+ * While `warn` ("Warn before losing unpushed work") is on: uncommitted
+ * files with a removed folder, and commits not pushed when the folder is
+ * removed or the branch deleted. Off, only commits that exist nowhere else
+ * and that the archive loses (see `lostCommits`). Under Ask each time the
+ * commits are marked as lost if the branch is deleted. */
+export function unpushedView(work: UnpushedWork, plan: ArchivePlan, branch: string, host: string, warn = true): UnpushedView | null {
+  const files = warn && plan.removeWorktree ? work.files : [];
+  const commits = lostCommits(work, plan, warn);
   if (!files.length && !commits) return null;
-  const parts = [
-    ...(files.length ? [plural(files.length, "uncommitted file", "uncommitted files")] : []),
-    ...(commits ? [`${plural(commits, "commit", "commits")} not pushed to ${work.upstream ?? `origin/${branch}`}`] : []),
-  ];
+  const parts = [...(files.length ? [plural(files.length, "uncommitted file", "uncommitted files")] : []), ...commitLines(work, plan, warn, `not pushed to ${work.upstream ?? `origin/${branch}`}`)];
   return {
     heading: `This work is only on ${host}`,
     files: files.slice(0, MAX_FILES),
     more: Math.max(0, files.length - MAX_FILES),
     summary: parts.join(" · "),
-    canPush: !files.length && commits > 0,
+    canPush: !files.length && commits > 0 && !work.off_branch,
   };
+}
+
+/** The archive's lines for the commits `lostCommits` counts: those on the
+ * branch "<n> commits <notPushed>" (under Ask each time, "…, lost if the
+ * branch is deleted"), and a detached HEAD's that no branch has "<n>
+ * commits on no branch", which go with the folder, ticked or not. */
+export function commitLines(work: UnpushedWork, plan: ArchivePlan, warn: boolean, notPushed: string): string[] {
+  const total = lostCommits(work, plan, warn);
+  const loose = Math.min(work.off_branch ?? 0, total);
+  const ask = plan.branch === "ask" ? ", lost if the branch is deleted" : "";
+  return [...(total > loose ? [`${plural(total - loose, "commit", "commits")} ${notPushed}${ask}`] : []), ...(loose ? [`${plural(loose, "commit", "commits")} on no branch`] : [])];
+}
+
+/** The commits the archive prompt lists for `plan`. While `warn` is on,
+ * all of them when the folder is removed or the branch may be deleted.
+ * Off, those that exist nowhere else and that the archive loses: the
+ * branch's when it may be deleted; with it kept, only a detached HEAD's
+ * that no branch has (all of them from an older daemon, which can't tell
+ * them apart). */
+export function lostCommits(work: UnpushedWork, plan: ArchivePlan, warn = true): number {
+  if (plan.branch !== "keep") return work.commits;
+  if (!plan.removeWorktree) return 0;
+  return warn ? work.commits : (work.off_branch ?? work.commits);
 }

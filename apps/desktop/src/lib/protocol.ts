@@ -426,8 +426,12 @@ export interface ProcessesKilled {
 export interface UnpushedWork {
   /** Uncommitted files with git's one-letter status (`M`, `A`, `D`, `R`, `?`). */
   files: { status: string; path: string }[];
-  /** Commits not on origin. */
+  /** Commits on the session's branch, or a detached HEAD, that no other
+   *  branch or remote has. */
   commits: number;
+  /** Of those, a detached HEAD's that no branch has: removing the folder
+   *  loses them even when the branch is kept. Absent from an older daemon. */
+  off_branch?: number;
   /** The branch's upstream, such as `origin/moonlet/fix`, if it has one. */
   upstream: string | null;
 }

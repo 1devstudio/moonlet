@@ -53,10 +53,32 @@ describe("archiveSheet (X55)", () => {
 });
 
 describe("archiveSheet without the unpushed warning (X55)", () => {
-  it("archives at once when the host's settings turn the warning off", () => {
-    const sheet = archiveSheet({ session: checkout, base: "main", git: { ...DEFAULT_GIT_SETTINGS, warn_unpushed: false }, prState: null, work: { ...clean, commits: 3 }, hostLabel: "studio" });
+  it("archives at once with the warning off when the branch, and its commits, are kept", () => {
+    const files = [{ status: "M", path: "src/Cart.tsx" }];
+    const sheet = archiveSheet({ session: checkout, base: "main", git: { ...DEFAULT_GIT_SETTINGS, warn_unpushed: false }, prState: null, work: { ...clean, files, commits: 3, off_branch: 0 }, hostLabel: "studio" });
     expect(sheet.action).toBe("Archive");
     expect(sheet.unpushed).toBeNull();
+    // A kept folder loses nothing: the host isn't asked.
+    expect(archiveSheet({ session: checkout, base: "main", git: { ...DEFAULT_GIT_SETTINGS, warn_unpushed: false, archive_worktree: "keep" }, prState: null, work: null, hostLabel: "studio" }).asks).toBe(false);
+  });
+
+  it("says which commits go only if the branch is deleted, under Ask each time", () => {
+    const git = { ...DEFAULT_GIT_SETTINGS, warn_unpushed: false, archive_branch: "ask" as const };
+    const sheet = archiveSheet({ session: checkout, base: "main", git, prState: null, work: { ...clean, commits: 2, off_branch: 0 }, hostLabel: "studio" });
+    expect(sheet.checkbox).toBe("Also delete the branch");
+    expect(sheet.unpushed?.summary).toBe("2 commits not pushed to origin/moonlet/checkout, lost if the branch is deleted");
+  });
+
+  it("lists commits that exist nowhere else with the warning off, when the branch is deleted", () => {
+    const git = { ...DEFAULT_GIT_SETTINGS, warn_unpushed: false, archive_branch: "always" as const };
+    const files = [{ status: "M", path: "src/Cart.tsx" }];
+    const sheet = archiveSheet({ session: checkout, base: "main", git, prState: null, work: { ...clean, files, commits: 2, off_branch: 0 }, hostLabel: "studio" });
+    expect(sheet.asks).toBe(true);
+    expect(sheet.action).toBe("Archive anyway");
+    expect(sheet.unpushed).toEqual({ heading: "This work is only on studio", files: [], more: 0, summary: "2 commits not pushed to origin/moonlet/checkout", canPush: true });
+    expect(sheet.push).toEqual({ label: "Push, then archive" });
+    const failed = archiveSheet({ session: checkout, base: "main", git, prState: null, work: "failed", hostLabel: "studio" });
+    expect(failed.checkFailed).toBe("Couldn't check for commits only on studio. Archiving may remove commits that exist nowhere else.");
   });
 });
 

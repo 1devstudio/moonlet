@@ -205,6 +205,39 @@ describe("warning before losing unpushed work (X55)", () => {
     expect(unpushedView(work, kept, branch, "this Mac")).toBeNull();
   });
 
+  it("lists commits that exist nowhere else whatever the warning says, when the archive loses them", () => {
+    const off = { ...DEFAULT_GIT_SETTINGS, warn_unpushed: false };
+    const deletes = archivePlan({ ...off, archive_branch: "always" }, "open", branch, "main");
+    expect(unpushedView({ ...work, off_branch: 0 }, deletes, branch, "this Mac", false)).toEqual({
+      heading: "This work is only on this Mac",
+      files: [],
+      more: 0,
+      summary: "2 commits not pushed to origin/moonlet/add-search-to-the-product-list",
+      canPush: true,
+    });
+    // The branch is kept, and its commits with it: with the warning off,
+    // nothing is listed; on, its commits not pushed are, as before.
+    expect(unpushedView({ ...work, off_branch: 0 }, plan, branch, "this Mac", false)).toBeNull();
+    expect(unpushedView({ ...work, off_branch: 0 }, plan, branch, "this Mac")?.summary).toBe("3 uncommitted files · 2 commits not pushed to origin/moonlet/add-search-to-the-product-list");
+    // A detached HEAD's own commits go with the folder. A push can't save
+    // them: they are on no branch.
+    const loose = unpushedView({ ...work, off_branch: 1 }, plan, branch, "this Mac", false)!;
+    expect(loose.summary).toBe("1 commit on no branch");
+    expect(unpushedPrompt("s1", plan, loose).alt).toEqual({ label: "Push, then archive", disabled: "Put the commits on a branch first" });
+  });
+
+  it("says which commits go only if the branch is deleted, under Ask each time", () => {
+    const ask = archivePlan({ ...DEFAULT_GIT_SETTINGS, archive_branch: "ask" }, "open", branch, "main");
+    const lost = { files: [], commits: 2, off_branch: 0, upstream: null };
+    const summary = "2 commits not pushed to origin/moonlet/add-search-to-the-product-list, lost if the branch is deleted";
+    expect(unpushedView(lost, ask, branch, "this Mac")?.summary).toBe(summary);
+    expect(unpushedView(lost, ask, branch, "this Mac", false)?.summary).toBe(summary);
+    // A detached HEAD's own commits go with the folder, ticked or not.
+    expect(unpushedView({ ...lost, commits: 3, off_branch: 2 }, ask, branch, "this Mac")?.summary).toBe(
+      "1 commit not pushed to origin/moonlet/add-search-to-the-product-list, lost if the branch is deleted · 2 commits on no branch",
+    );
+  });
+
   it("offers Push, then archive only when commits are all there is", () => {
     const prompt = unpushedPrompt("Add search to the product list", plan, unpushedView(work, plan, branch, "this Mac")!);
     expect(prompt.action).toBe("Archive anyway");

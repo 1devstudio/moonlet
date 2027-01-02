@@ -1090,7 +1090,17 @@ pub async fn unpushed(dir: &Path, branch: Option<&str>, merged_head: Option<&str
     args.extend(exclude.as_deref());
     args.extend(["--branches", "--remotes"]);
     let count = git_text(dir, &args).await?;
-    Ok(UnpushedWork { files: parse_short_status(&status), commits: count.trim().parse().unwrap_or(0), upstream })
+    // What removing the folder alone loses: HEAD's commits no branch has.
+    let mut loose = vec!["rev-list", "--count", "HEAD", "--not"];
+    loose.extend(merged_head);
+    loose.extend(["--branches", "--remotes"]);
+    let off_branch = git_text(dir, &loose).await?;
+    Ok(UnpushedWork {
+        files: parse_short_status(&status),
+        commits: count.trim().parse().unwrap_or(0),
+        off_branch: off_branch.trim().parse().unwrap_or(0),
+        upstream,
+    })
 }
 
 /// `id` when it is a commit id this clone has: anything else would fail a
@@ -2275,6 +2285,23 @@ pub(crate) mod tests {
         git(p, &["commit", "-q", "--allow-empty", "-m", "lint"]).await.unwrap();
         let w = unpushed(p, Some("moonlet/session"), None).await.unwrap();
         assert_eq!((w.commits, w.upstream), (0, None));
+    }
+
+    #[tokio::test]
+    async fn only_a_detached_heads_commits_are_on_no_branch() {
+        // Removing the folder and keeping the branch loses only what the
+        // detached HEAD has: the branch keeps its own commits.
+        let dir = repo().await;
+        let p = dir.path();
+        git(p, &["checkout", "-q", "-b", "moonlet/session"]).await.unwrap();
+        git(p, &["commit", "-q", "--allow-empty", "-m", "mine"]).await.unwrap();
+        let on_branch = unpushed(p, Some("moonlet/session"), None).await.unwrap();
+        assert_eq!((on_branch.commits, on_branch.off_branch), (1, 0));
+        git(p, &["checkout", "-q", "--detach"]).await.unwrap();
+        git(p, &["commit", "-q", "--allow-empty", "-m", "loose 1"]).await.unwrap();
+        git(p, &["commit", "-q", "--allow-empty", "-m", "loose 2"]).await.unwrap();
+        let detached = unpushed(p, Some("moonlet/session"), None).await.unwrap();
+        assert_eq!((detached.commits, detached.off_branch), (3, 2));
     }
 
     #[tokio::test]

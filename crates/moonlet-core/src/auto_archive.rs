@@ -247,6 +247,7 @@ mod tests {
             files,
             commits,
             upstream: None,
+            ..Default::default()
         }
     }
 
