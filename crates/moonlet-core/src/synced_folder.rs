@@ -486,7 +486,10 @@ fn screen(head: &Head, offered: &Checked, from: &str, members: &BTreeSet<String>
 /// dropped version's blob is never fetched (Kevin a112, C2).
 pub fn missing_in_offer(head: &Head, offered: &Checked, from: &str, members: &BTreeSet<String>, now_ms: u64, have: impl Fn(&Blob) -> bool) -> Result<Vec<Blob>, Refused> {
     let dropped = screen(head, offered, from, members, now_ms)?;
-    let named: BTreeSet<Blob> = offered.0.iter().filter(|(path, _)| !dropped.contains(*path)).filter_map(|(_, v)| v.blob).collect();
+    // Nor is the text of a version it has seen and holds no more: nothing is
+    // taken of it.
+    let past = |path: &String, v: &Version| head.seen.contains(&v.stamp) && head.files.get(path) != Some(v);
+    let named: BTreeSet<Blob> = offered.0.iter().filter(|(path, v)| !dropped.contains(*path) && !past(path, v)).filter_map(|(_, v)| v.blob).collect();
     Ok(named.into_iter().filter(|b| !have(b)).collect())
 }
 

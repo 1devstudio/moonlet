@@ -9257,7 +9257,8 @@ while IFS= read -r line; do
   esac
 done
 "#;
-    let d = fake_claude_daemon_with(script, vec![("MOONLET_TEST_TEAM_WATCH_MS".into(), "100".into())]).await;
+    // One at night there, whatever the hour here: what it spent today stays today's.
+    let d = fake_claude_daemon_with(script, vec![("MOONLET_TEST_TEAM_WATCH_MS".into(), "100".into()), ("TZ".into(), common::tz_at(3600).0)]).await;
     let mut app = d.app().await;
     let ws: Vec<Workspace> = app.request(methods::WORKSPACE_LIST, ()).await.unwrap();
     let mira: Teammate = app.request(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await.unwrap();

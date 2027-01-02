@@ -385,11 +385,18 @@ async fn a_central_host_from_before_synced_folders_gets_no_round() {
     let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
     on(&mut mini, &ws).await;
     std::fs::write(on_book.join("team/naming.md"), "# Naming\nkebab-case\n").unwrap();
+    // Both Macs are linked again after the central host's restart: only then
+    // does the MacBook know that team files are on, and could make a round.
+    // The Air, whose central host answers, does make one.
+    within(Duration::from_secs(30), "the MacBook linked again, with team files on", || async {
+        let link: Value = book.call("link.get", json!({})).await;
+        link["state"]["kind"] == json!("connected") && listed(&book, &ws).await["team_files"] == json!(true)
+    })
+    .await;
+    within(Duration::from_secs(30), "a round of the Air", || async { store_of(&air, &ws).exists() }).await;
     tokio::time::sleep(PAST_TWO_CHECKS).await;
     assert_eq!(pages(&on_air), Vec::<String>::new());
     assert!(!store_of(&book, &ws).exists(), "a round was made with a central host that keeps no folders");
-    // The Air, whose central host answers, does make rounds.
-    assert!(store_of(&air, &ws).exists());
     // The MacBook is linked, only to a central host that keeps no folders:
     // its list says nothing of a sync, never that it is offline.
     assert_eq!(listed(&book, &ws).await.get("sync"), None);
@@ -1410,8 +1417,12 @@ fn days_sent(d: &Daemon) -> usize {
 /// still reaches the day; the project added later brings its pages.
 #[tokio::test]
 async fn a_member_takes_a_day_without_the_pages_of_a_project_it_does_not_know() {
-    let (mut mini, addr) = central_with(DAYS).await;
-    let mut book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), DAYS).await;
+    // One at night there, whatever the hour here: no day of the wiki's own is
+    // made while the days sent are counted.
+    let night: &'static str = Box::leak(tz_at(3600).0.into_boxed_str());
+    let timers: Vec<(&'static str, &'static str)> = DAYS.iter().copied().chain([("TZ", night)]).collect();
+    let (mut mini, addr) = central_with(&timers).await;
+    let mut book = mac_with(BOOK, "Alex's MacBook Pro", json!({}), &timers).await;
     link(&book, &mini, &addr, "Alex's MacBook Pro").await;
     for d in [&mini, &book] {
         within(Duration::from_secs(10), "both known", || async { known(d).await == 2 }).await;

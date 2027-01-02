@@ -5,7 +5,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::agent::{Agent, CALLER, stand_in};
-use common::{Daemon, within, within_value};
+use common::{Daemon, tz_at, within, within_value};
 use moonlet_proto::methods;
 use moonlet_proto::types::{Channel, Project, Teammate, TerminalInfo, Workspace};
 use moonlet_proto::{Frame, Message};
@@ -219,7 +219,8 @@ async fn the_app_lists_reads_and_searches_a_workspaces_wiki() {
 #[tokio::test]
 async fn a_teammates_memory_is_read_edited_and_kept() {
     use serde_json::Value;
-    let mut d = Daemon::start(tempfile::tempdir().unwrap(), &[]).await;
+    // One at night there, whatever the hour here: no night is due while this runs.
+    let mut d = Daemon::start(tempfile::tempdir().unwrap(), &[("TZ", &tz_at(3600).0)]).await;
     let ws: Vec<Workspace> = d.call(methods::WORKSPACE_LIST, json!({})).await;
     let mira: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Mira", "role": "CTO"})).await;
     let quinn: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws[0].id, "name": "Quinn", "role": "QA"})).await;
