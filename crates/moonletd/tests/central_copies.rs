@@ -1305,6 +1305,10 @@ struct Wire {
     silent: std::sync::atomic::AtomicBool,
     /// How many bytes it carried to the MacBook.
     to_mac: std::sync::atomic::AtomicU64,
+    /// Drops studio-mini's pings, all else carried: a MacBook that takes
+    /// what it is sent but never answers a ping. Not on a network made by
+    /// [`Network::framed_to`].
+    no_pings: std::sync::atomic::AtomicBool,
 }
 
 /// What the MacBook asks over a [`Network`].
@@ -1420,6 +1424,12 @@ impl Network {
         self.wire.silent.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// From now on, studio-mini's pings never reach the MacBook, all else
+    /// does.
+    fn lose_pings(&self) {
+        self.wire.no_pings.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// How many bytes it carried to the MacBook so far.
     fn carried_to_the_mac(&self) -> u64 {
         self.wire.to_mac.load(std::sync::atomic::Ordering::SeqCst)
@@ -1480,6 +1490,58 @@ impl Network {
     }
 }
 
+/// Finds studio-mini's pings in what it sends, a piece at a time: a long
+/// frame goes on as it comes, a short one once it is whole.
+#[derive(Default)]
+struct Pings {
+    /// The start of a short frame, not whole yet.
+    held: Vec<u8>,
+    /// How many bytes of a long frame are still to come.
+    through: usize,
+}
+
+impl Pings {
+    /// What of `bytes` goes on: all of it, less studio-mini's pings if
+    /// `drop`.
+    fn carry(&mut self, bytes: &[u8], drop: bool) -> Vec<u8> {
+        const PING: &[u8] = br#""method":"worker.ping""#;
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut rest = bytes;
+        loop {
+            if self.through > 0 && !rest.is_empty() {
+                let n = self.through.min(rest.len());
+                out.extend_from_slice(&rest[..n]);
+                self.through -= n;
+                rest = &rest[n..];
+                continue;
+            }
+            // A frame's length, then the frame.
+            let len = match self.held.get(..4) {
+                Some(l) => 4 + u32::from_be_bytes(l.try_into().unwrap()) as usize,
+                None => 4,
+            };
+            if len > 4096 && self.through == 0 {
+                // Long: on it goes, as it comes.
+                self.through = len - self.held.len();
+                out.append(&mut self.held);
+                continue;
+            }
+            if rest.is_empty() {
+                return out;
+            }
+            let n = (len - self.held.len()).min(rest.len());
+            self.held.extend_from_slice(&rest[..n]);
+            rest = &rest[n..];
+            if len > 4 && self.held.len() == len {
+                let frame = std::mem::take(&mut self.held);
+                if !(drop && frame.windows(PING.len()).any(|w| w == PING)) {
+                    out.extend(frame);
+                }
+            }
+        }
+    }
+}
+
 /// Carries one connection of a [`Network`].
 async fn carry(
     member: tokio::net::TcpStream,
@@ -1514,6 +1576,8 @@ async fn carry(
     let mut late: std::collections::VecDeque<(tokio::time::Instant, Vec<u8>)> = Default::default();
     // Whether bytes either way were lost, the network down.
     let mut lost = false;
+    // What studio-mini sends, frame by frame, to drop its pings from.
+    let mut pings = Pings::default();
     loop {
         // Back up on the same network, a connection that lost bytes closes.
         if lost && !down() {
@@ -1593,7 +1657,10 @@ async fn carry(
                 Ok(n) if n > 0 => {
                     let framed;
                     let b: &[u8] = match &answers_late {
-                        None => &b[..n],
+                        None => {
+                            framed = pings.carry(&b[..n], wire.no_pings.load(SeqCst));
+                            &framed
+                        }
                         Some(answers_late) => {
                             frames.push(&b[..n]);
                             let mut out = Vec::new();
@@ -9016,6 +9083,43 @@ async fn a_member_that_goes_silent_while_a_long_chat_goes_to_it_is_dropped_in_th
         } => unreachable!(),
     };
     assert!(took < Duration::from_secs(5), "dropped {took:?} after the network went down");
+}
+
+/// A MacBook that takes the long chat studio-mini sends over a slow link
+/// but never answers a ping: moving bytes excuse its missed pings only up
+/// to the ceiling, 18 pings' time with none answered (3 minutes with the
+/// real pings every 10 s, 18 s with these every 1 s). studio-mini drops it
+/// then, some 21 s in, while the chat, some 36 s at this rate, is still on
+/// its way.
+#[tokio::test]
+async fn a_member_that_takes_a_long_chat_but_never_answers_a_ping_is_dropped_after_the_ceiling() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = long_session_on_mini_with(&origin, &[("MOONLET_WORKER_PING_MS", "1000")]).await;
+    network.slow_to_the_mac(500_000);
+    let carried = network.carried_to_the_mac();
+    let bring = book.try_call("session.bring", json!({ "session": made["id"] }));
+    let dropped = async {
+        within(Duration::from_secs(60), "the chat on its way", || async {
+            network.carried_to_the_mac() > carried + 500_000
+        })
+        .await;
+        network.lose_pings();
+        within(Duration::from_secs(60), "the MacBook dropped by studio-mini", || async {
+            let linked: Vec<Value> = mini.call("worker.list", json!({})).await;
+            linked.iter().all(|w| w["id"] != json!(BOOK))
+        })
+        .await;
+        network.carried_to_the_mac() - carried
+    };
+    // The bring may not end: nothing answers for the MacBook's link.
+    let sent = tokio::select! {
+        sent = dropped => sent,
+        () = async {
+            let _ = bring.await;
+            std::future::pending::<()>().await
+        } => unreachable!(),
+    };
+    assert!(sent < 15_000_000, "dropped only once {sent} bytes of the chat's 18 MB had gone");
 }
 
 /// The central host silent for longer than the MacBook's check of its link

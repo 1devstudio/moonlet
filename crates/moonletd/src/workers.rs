@@ -24,6 +24,19 @@ use crate::server::Conn;
 const PING_EVERY: Duration = Duration::from_secs(10);
 /// Missed pings in a row before a worker is dropped.
 const MISSES: u32 = 3;
+/// The ceiling, in pings' time with none answered, past which bytes still
+/// moving no longer excuse a missed ping: a worker that takes or sends them
+/// but never answers is dropped then. 3 minutes with the real pings every
+/// 10 s; a test's short pings get a short ceiling.
+const CEILING_PINGS: u32 = 18;
+
+/// Whether a ping missed at `now` is excused, not counted: the link was
+/// `moving` bytes meanwhile (X73), and a ping was answered, late or not, at
+/// `answered`, under the ceiling's pings of `every` ago. Both in ms on one
+/// clock.
+fn excused(moving: bool, answered: u64, now: u64, every: Duration) -> bool {
+    moving && now.saturating_sub(answered) < every.as_millis() as u64 * CEILING_PINGS as u64
+}
 /// How long macOS holds a sleep at most once it told the daemon (X73): a
 /// worker that still answers this long after it said it is going to sleep
 /// did not sleep.
@@ -558,11 +571,15 @@ impl Workers {
 
 /// Pings the worker `id` on `conn` until it goes away; three missed pings
 /// in a row close its connection. A ping late while the link moves bytes
-/// is not missed: the worker is there (X73).
+/// is not missed: the worker is there (X73), up to the ceiling with none
+/// answered.
 async fn ping_loop(workers: std::sync::Weak<Workers>, id: String, conn: Arc<Conn>) {
     let mut missed = 0;
-    // When the worker last answered a ping (ms); its link counts from now.
-    let mut answered = now_ms();
+    // When the worker last answered a ping, late or not, in ms from `start`
+    // on the monotonic clock, which a change of the wall clock leaves
+    // alone; its link counts from now.
+    let start = Instant::now();
+    let answered = Arc::new(std::sync::atomic::AtomicU64::new(0));
     loop {
         let Some(w) = workers.upgrade() else { return };
         if !w.current(&id, conn.id) {
@@ -572,13 +589,25 @@ async fn ping_loop(workers: std::sync::Weak<Workers>, id: String, conn: Arc<Conn
         drop(w);
         let sent = Instant::now();
         let sent_ms = now_ms();
-        match conn
-            .request(m::WORKER_PING, serde_json::json!({}), every)
-            .await
-        {
+        // Its answer is still heard after `every`, late, until the ceiling.
+        let ask = tokio::spawn({
+            let (conn, answered) = (conn.clone(), answered.clone());
+            async move {
+                let got = conn.request(m::WORKER_PING, serde_json::json!({}), every * CEILING_PINGS).await;
+                if got.is_ok() {
+                    answered.fetch_max(start.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                got
+            }
+        });
+        let got = match tokio::time::timeout(every, ask).await {
+            Ok(Ok(got)) => got,
+            Ok(Err(_)) => Err(RpcError::new("disconnected", "the ping ended")),
+            Err(_) => Err(RpcError::new("timeout", format!("{} timed out", m::WORKER_PING))),
+        };
+        match got {
             Ok(answer) => {
                 missed = 0;
-                answered = now_ms();
                 if let Some(w) = workers.upgrade() {
                     w.hear(&id, Some(conn.id), Heard::Ping { answered: true });
                 }
@@ -596,7 +625,15 @@ async fn ping_loop(workers: std::sync::Weak<Workers>, id: String, conn: Arc<Conn
             // Late behind bytes still on their way, either way: on a slow
             // link, what was already handed to the socket before it goes
             // first. The worker is there while they move (X73).
-            Err(e) if e.code == "timeout" && conn.moving_since(sent_ms) => {
+            Err(e)
+                if e.code == "timeout"
+                    && excused(
+                        conn.moving_since(sent_ms),
+                        answered.load(std::sync::atomic::Ordering::Relaxed),
+                        start.elapsed().as_millis() as u64,
+                        every,
+                    ) =>
+            {
                 tracing::debug!(worker = %id, missed, "worker.ping late behind bytes still on their way; not counted");
                 missed = 0;
             }
@@ -616,7 +653,9 @@ async fn ping_loop(workers: std::sync::Weak<Workers>, id: String, conn: Arc<Conn
                 if missed >= MISSES {
                     tracing::info!(worker = %id, "the worker stopped answering; dropping it");
                     if let Some(w) = workers.upgrade() {
-                        w.missed.lock().unwrap().insert(conn.id, answered);
+                        // Back on the wall clock.
+                        let since = (start.elapsed().as_millis() as u64).saturating_sub(answered.load(std::sync::atomic::Ordering::Relaxed));
+                        w.missed.lock().unwrap().insert(conn.id, now_ms().saturating_sub(since));
                     }
                     conn.close();
                     if let Some(w) = workers.upgrade() {
@@ -635,6 +674,21 @@ async fn ping_loop(workers: std::sync::Weak<Workers>, id: String, conn: Arc<Conn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A missed ping while the link moves bytes is excused up to the
+    /// ceiling, 18 pings' time since one was last answered: 3 minutes with
+    /// the real pings every 10 s, 18 s with a test's every 1 s.
+    #[test]
+    fn a_ping_missed_while_bytes_move_is_excused_until_none_was_answered_for_18_pings() {
+        const AT: u64 = 1_790_000_000_000;
+        let ten = Duration::from_secs(10);
+        assert!(excused(true, AT, AT + 179_999, ten));
+        assert!(!excused(true, AT, AT + 180_000, ten));
+        assert!(!excused(false, AT, AT + 20_000, ten));
+        let one = Duration::from_secs(1);
+        assert!(excused(true, AT, AT + 17_999, one));
+        assert!(!excused(true, AT, AT + 18_000, one));
+    }
 
     /// X73: what the central host keeps of a member's sleep notice, as it
     /// hears the member next. The notice at 1790000000000 ms.
