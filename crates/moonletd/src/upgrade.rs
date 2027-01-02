@@ -243,6 +243,7 @@ fn one_time_secret() -> Result<String> {
 }
 
 async fn serve_handoff(daemon: Arc<Daemon>, listener: UnixListener, path: PathBuf, mut receiver: Receiver) -> Result<()> {
+    daemon.finish_wiki_round(Duration::from_secs(5)).await;
     // Chats are not handed over: the new daemon resumes them from disk, so
     // one that cannot be saved calls the handoff off.
     if let Err(e) = daemon.chats.shutdown_if_saved().await {

@@ -427,6 +427,11 @@ fn run_daemon(
             loop {
                 tokio::select! {
                     _ = term.recv() => {
+                        // launchd kills this daemon 5 s after the signal, and
+                        // its agents may take 3 s to end. macOS, as it shuts
+                        // down, waits 3 s. The agents may get the signal too:
+                        // the chats are told at once, so none counts as failed.
+                        tokio::join!(d.finish_wiki_round(std::time::Duration::from_millis(1_500)), d.chats.shutdown());
                         d.request_shutdown();
                         return;
                     }

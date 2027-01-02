@@ -225,6 +225,395 @@ async fn a_put_the_central_host_answered_is_in_its_head_when_it_stops_at_once() 
     within(Duration::from_secs(30), "the MacBook's next page on the Air", || async { text(&on_air, "third.md").as_deref() == Some("third\n") }).await;
 }
 
+/// How a daemon is stopped on purpose: SIGTERM, as the Mac shuts down, or
+/// `moonletd stop`.
+const STOPS: [&str; 2] = ["SIGTERM", "stop"];
+
+/// Asks for it, and waits for no answer.
+async fn ask_to_stop(d: &Daemon, how: &str) {
+    if how == "SIGTERM" {
+        return signal(d, nix::sys::signal::Signal::SIGTERM);
+    }
+    let mut c = moonlet_core::client::Client::connect(&d.socket, "moonletd-stop").await.unwrap();
+    tokio::spawn(async move { c.request::<_, bool>("daemon.shutdown", json!({})).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+fn signal(d: &Daemon, signal: nix::sys::signal::Signal) {
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(d.child.id() as i32), signal).unwrap();
+}
+
+/// Waits until `d`, asked to stop, has ended.
+async fn ended(d: &mut Daemon, limit: Duration) -> Duration {
+    let start = std::time::Instant::now();
+    while d.child.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < limit, "the daemon did not end within {limit:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    start.elapsed()
+}
+
+/// The account of [`account_of`], the page `plan.md` on every host; then the
+/// central host is held still and the MacBook changes the page, so its round
+/// waits for an answer.
+async fn a_round_that_waits() -> (Daemon, Daemon, Daemon, [PathBuf; 3]) {
+    a_round_that_waits_with(&[]).await
+}
+
+/// The same, every daemon with `env` too.
+async fn a_round_that_waits_with(env: &[(&'static str, &'static str)]) -> (Daemon, Daemon, Daemon, [PathBuf; 3]) {
+    // Held still it answers no ping, and no host is to take it for gone.
+    let timers = [FAST, &[("MOONLET_WORKER_PING_MS", "10000")], env].concat();
+    let (mut mini, book, air) = account_with(&timers).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [&mini, &book, &air].map(|d| wiki_of(d, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(wikis[1].join("team/plan.md"), "first\n").unwrap();
+    within(Duration::from_secs(30), "the page on every host", || async { wikis.iter().all(|w| text(w, "plan.md").is_some()) }).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    signal(&mini, nix::sys::signal::Signal::SIGSTOP);
+    std::fs::write(wikis[1].join("team/plan.md"), "second\n").unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    (mini, book, air, wikis)
+}
+
+/// X142 6c: a member stopped on purpose in the middle of a round ends it
+/// first, so after the restart it knows what it sent: a later change of the
+/// page is one change, with nothing set aside.
+#[tokio::test]
+async fn a_member_stopped_on_purpose_ends_its_round_first() {
+    for how in STOPS {
+        let (mini, mut book, _air, wikis) = a_round_that_waits().await;
+        ask_to_stop(&book, how).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        signal(&mini, nix::sys::signal::Signal::SIGCONT);
+        ended(&mut book, Duration::from_secs(8)).await;
+        within(Duration::from_secs(30), "the change on the mini", || async { text(&wikis[0], "plan.md").as_deref() == Some("second\n") }).await;
+        std::fs::write(wikis[0].join("team/plan.md"), "third\n").unwrap();
+        within(Duration::from_secs(30), "the last text on the Air", || async { text(&wikis[2], "plan.md").as_deref() == Some("third\n") }).await;
+        book.restart().await;
+        within(Duration::from_secs(30), "the last text on the MacBook", || async { text(&wikis[1], "plan.md").is_some_and(|t| t.ends_with("third\n")) }).await;
+        tokio::time::sleep(PAST_TWO_CHECKS).await;
+        for wiki in &wikis {
+            assert_eq!((text(wiki, "plan.md").as_deref(), set_asides(wiki)), (Some("third\n"), vec![]), "{how}");
+        }
+    }
+}
+
+/// X142 6c: the same for the central host's round of its own wiki: every
+/// page it was writing is there once it has ended.
+#[tokio::test]
+async fn the_central_host_stopped_on_purpose_ends_its_own_round_first() {
+    const PAGES: usize = 120;
+    for how in STOPS {
+        let (mut mini, book, _air) = account_of().await;
+        let ws = workspaces(&mini).await.remove(0);
+        let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+        for n in 0..PAGES {
+            std::fs::write(on_book.join(format!("team/page-{n}.md")), format!("page {n}\n")).unwrap();
+        }
+        on(&mut mini, &ws).await;
+        let start = std::time::Instant::now();
+        while pages(&on_mini).is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(30), "no page on the mini");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let when_asked = pages(&on_mini).len();
+        ask_to_stop(&mini, how).await;
+        ended(&mut mini, Duration::from_secs(8)).await;
+        assert!(when_asked < PAGES, "the round was over already");
+        assert_eq!(pages(&on_mini).len(), PAGES, "{how}, {when_asked} when it was asked to stop");
+    }
+}
+
+/// X142 6c: a central host that does not answer holds a stop up for no more
+/// than its limit, 1.5 s for SIGTERM and 5 s else, and no round starts once a
+/// stop was asked for: a page written since goes nowhere.
+#[tokio::test]
+async fn a_central_host_that_does_not_answer_holds_a_stop_up_for_its_limit_at_most() {
+    for (how, limit) in STOPS.into_iter().zip([1_500, 5_000]) {
+        let (mini, mut book, _air, wikis) = a_round_that_waits().await;
+        ask_to_stop(&book, how).await;
+        std::fs::write(wikis[1].join("team/late.md"), "late\n").unwrap();
+        let took = ended(&mut book, Duration::from_millis(limit + 1_500)).await;
+        assert!(took >= Duration::from_millis(limit - 500), "{how}: it ended after {took:?}");
+        signal(&mini, nix::sys::signal::Signal::SIGCONT);
+        tokio::time::sleep(PAST_TWO_CHECKS).await;
+        assert_eq!(text(&wikis[0], "late.md"), None, "{how}");
+    }
+}
+
+/// X142 6c: asked to stop twice, a daemon lets the round end all the same,
+/// and starts no update meanwhile.
+#[tokio::test]
+async fn a_daemon_asked_to_stop_twice_still_ends_its_round() {
+    for again in STOPS {
+        let (mini, mut book, _air, _) = a_round_that_waits().await;
+        ask_to_stop(&book, "stop").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let update: Result<bool, _> = book.app().await.request("daemon.upgrade", json!({ "binary": env!("CARGO_BIN_EXE_moonletd") })).await;
+        assert!(update.is_err(), "an update started");
+        ask_to_stop(&book, again).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(book.child.try_wait().unwrap().is_none(), "{again}: the round was cut short");
+        signal(&mini, nix::sys::signal::Signal::SIGCONT);
+        ended(&mut book, Duration::from_secs(3)).await;
+    }
+}
+
+/// A `claude` that answers the handshake, writes its pid to its folder and
+/// waits.
+const IDLE_CLAUDE: &str = r#"#!/bin/sh
+echo $$ > agent.pid.new; mv agent.pid.new agent.pid
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*) echo '{"type":"system","subtype":"init","session_id":"s1","model":"fake"}' ;;
+  esac
+done
+"#;
+
+/// X142 6c: as a Mac shuts down, or systemd stops moonlet, the agents are told
+/// to end with the daemon. One that ends while the daemon waits for a round
+/// was stopped, and has not failed.
+#[tokio::test]
+async fn an_agent_that_ends_while_a_stop_waits_for_a_round_has_not_failed() {
+    let user = tempfile::tempdir().unwrap();
+    let env: Vec<(&'static str, &'static str)> = agent::stand_in(user.path(), IDLE_CLAUDE).into_iter().map(|(k, v)| (&*k.leak(), &*v.leak())).collect();
+    let (mini, mut book, _air, _) = a_round_that_waits_with(&env).await;
+    let chat: Value = book.call("terminal.create", json!({ "cwd": user.path(), "kind": "agent", "agent": "claude", "chat": true })).await;
+    let pid_file = user.path().join("agent.pid");
+    within(Duration::from_secs(20), "the agent", || async { pid_file.exists() }).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let agent: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    ask_to_stop(&book, "SIGTERM").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(agent), nix::sys::signal::Signal::SIGTERM);
+    ended(&mut book, Duration::from_secs(8)).await;
+    signal(&mini, nix::sys::signal::Signal::SIGCONT);
+    book.restart().await;
+    let state: Value = book.call("chat.state", json!({ "id": chat["id"] })).await;
+    assert_ne!(state["status"], "error", "{state}");
+    assert!(!state.to_string().contains("The agent exited"), "{state}");
+}
+
+/// X142 6c: `moonletd stop` is answered once the round has ended, so what
+/// starts moonlet again next does not find the old daemon.
+#[tokio::test]
+async fn a_stop_is_answered_when_the_round_has_ended() {
+    let (mini, mut book, _air, _) = a_round_that_waits().await;
+    let mut c = moonlet_core::client::Client::connect(&book.socket, "moonletd-stop").await.unwrap();
+    let answer = tokio::spawn(async move { c.request::<_, bool>("daemon.shutdown", json!({})).await });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!answer.is_finished(), "answered while the round went on");
+    signal(&mini, nix::sys::signal::Signal::SIGCONT);
+    assert!(answer.await.unwrap().unwrap());
+    ended(&mut book, Duration::from_secs(1)).await;
+}
+
+/// X142 6c: once a stop was asked for, the wiki of another workspace does
+/// not start its round after the one that runs.
+#[tokio::test]
+async fn no_other_workspaces_round_starts_after_a_stop() {
+    let timers = [FAST, &[("MOONLET_WORKER_PING_MS", "10000")]].concat();
+    let (mut mini, mut book, _air) = account_with(&timers).await;
+    let first = workspaces(&mini).await.remove(0);
+    let other: moonlet_proto::types::Workspace = mini.call("workspace.create", json!({ "name": "Acme", "color": "clay" })).await;
+    within(Duration::from_secs(10), "the second workspace on the MacBook", || async { workspaces(&book).await.contains(&other.id) }).await;
+    let all = [first, other.id];
+    for ws in &all {
+        on(&mut mini, ws).await;
+    }
+    let wikis: Vec<[PathBuf; 2]> = all.iter().map(|ws| [wiki_of(&mini, ws), wiki_of(&book, ws)]).collect();
+    let all_have = async |page: &str| {
+        within(Duration::from_secs(30), page, || async { wikis.iter().all(|w| text(&w[0], page).is_some()) }).await;
+    };
+    wikis.iter().for_each(|w| std::fs::write(w[1].join("team/first.md"), "first\n").unwrap());
+    all_have("first.md").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    signal(&mini, nix::sys::signal::Signal::SIGSTOP);
+    wikis.iter().for_each(|w| std::fs::write(w[1].join("team/second.md"), "second\n").unwrap());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ask_to_stop(&book, "stop").await;
+    signal(&mini, nix::sys::signal::Signal::SIGCONT);
+    ended(&mut book, Duration::from_secs(8)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let got: Vec<bool> = wikis.iter().map(|w| text(&w[0], "second.md").is_some()).collect();
+    assert_eq!(got.iter().filter(|there| **there).count(), 1, "{got:?}");
+    book.restart().await;
+    all_have("second.md").await;
+}
+
+/// X142 6c: while the central host waits for its update, its members' pages
+/// still go round.
+#[tokio::test]
+async fn members_pages_go_round_while_the_central_hosts_update_is_under_way() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_book, on_air) = (wiki_of(&book, &ws), wiki_of(&air, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/before.md"), "before\n").unwrap();
+    within(Duration::from_secs(30), "the page on the Air", || async { text(&on_air, "before.md").is_some() }).await;
+    let _: bool = mini.app().await.request("daemon.upgrade", json!({ "binary": fails_late(&mini) })).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    std::fs::write(on_book.join("team/meanwhile.md"), "meanwhile\n").unwrap();
+    within(Duration::from_secs(4), "the page on the Air during the update", || async { text(&on_air, "meanwhile.md").is_some() }).await;
+}
+
+/// A new daemon for `d` that never takes over, and ends after 6 s.
+fn fails_late(d: &Daemon) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let fails = d.home.path().join("fails-late");
+    std::fs::write(&fails, "#!/bin/sh\nsleep 6\nexit 1\n").unwrap();
+    std::fs::set_permissions(&fails, std::fs::Permissions::from_mode(0o700)).unwrap();
+    fails
+}
+
+/// The pid of the daemon that answers on `d`'s socket.
+async fn pid(d: &Daemon) -> Option<u32> {
+    let c = moonlet_core::client::Client::connect(&d.socket, "test").await.ok()?;
+    match c.welcome {
+        moonlet_proto::Message::Welcome { pid, .. } => Some(pid),
+        _ => None,
+    }
+}
+
+/// X142 6c: an update waits for a round in the same way, and the new daemon
+/// goes on with the rounds.
+#[tokio::test]
+async fn an_update_waits_for_the_round_that_runs() {
+    let (mini, book, _air, wikis) = a_round_that_waits().await;
+    let before = pid(&book).await;
+    let _: bool = book.app().await.request("daemon.upgrade", json!({ "binary": env!("CARGO_BIN_EXE_moonletd") })).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(pid(&book).await, before, "the update did not wait for the round");
+    signal(&mini, nix::sys::signal::Signal::SIGCONT);
+    within(Duration::from_secs(10), "the new daemon", || async { pid(&book).await.is_some_and(|p| Some(p) != before) }).await;
+    std::fs::write(wikis[1].join("team/last.md"), "last\n").unwrap();
+    within(Duration::from_secs(30), "a page from the new daemon on the mini", || async { text(&wikis[0], "last.md").is_some() }).await;
+}
+
+/// X142 6c: no round starts while an update is under way, and when it fails
+/// they go on.
+#[tokio::test]
+async fn rounds_wait_for_an_update_and_go_on_when_it_fails() {
+    let (mut mini, book, _air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    std::fs::write(on_book.join("team/before.md"), "before\n").unwrap();
+    within(Duration::from_secs(30), "the page on the mini", || async { text(&on_mini, "before.md").is_some() }).await;
+    let before = pid(&book).await;
+    let _: bool = book.app().await.request("daemon.upgrade", json!({ "binary": fails_late(&book) })).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    std::fs::write(on_book.join("team/meanwhile.md"), "meanwhile\n").unwrap();
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    assert_eq!(text(&on_mini, "meanwhile.md"), None, "a round started during the update");
+    within(Duration::from_secs(30), "the page on the mini after the update failed", || async { text(&on_mini, "meanwhile.md").is_some() }).await;
+    assert_eq!(pid(&book).await, before);
+}
+
+/// A chat on `d` that has answered "hello" while its saves fail, as running
+/// out of descriptors would make them: its file, and the folder that blocks
+/// the saves until it is removed.
+async fn a_chat_not_saved(d: &Daemon, cwd: &Path, until: &str) -> (PathBuf, PathBuf) {
+    let chat: Value = d.call("terminal.create", json!({ "cwd": cwd, "kind": "agent", "agent": "claude", "chat": true })).await;
+    let chats = d.home.path().join("chats");
+    let blocked = chats.join(format!(".{}.tmp", chat["id"]));
+    std::fs::create_dir_all(&blocked).unwrap();
+    let _: Value = d.call("chat.send", json!({ "id": chat["id"], "text": "hi", "images": [] })).await;
+    within(Duration::from_secs(20), until, || async {
+        let state: Value = d.call("chat.state", json!({ "id": chat["id"] })).await;
+        state["status"] == until
+    })
+    .await;
+    (chats.join(format!("{}.json", chat["id"])), blocked)
+}
+
+/// The stand-in `claude` of `user` that answers "hello", as daemons' `env`.
+fn answering(user: &Path) -> Vec<(&'static str, &'static str)> {
+    agent::stand_in(user, agent::CALLER).into_iter().map(|(k, v)| (&*k.leak(), &*v.leak())).collect()
+}
+
+/// Whether `d` says it called an update or a takeover off.
+async fn called_off(d: &Daemon) -> bool {
+    let info: Value = d.call("daemon.info", json!({})).await;
+    info["called_off"].is_string()
+}
+
+/// X142 6c: an update called off because a chat cannot be saved lets the
+/// rounds go on, in the daemon that stays.
+#[tokio::test]
+async fn rounds_go_on_after_an_update_called_off_for_an_unsaved_chat() {
+    let user = tempfile::tempdir().unwrap();
+    let (mut mini, book, _air) = account_with(&[FAST, &answering(user.path())].concat()).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    a_chat_not_saved(&book, user.path(), "done").await;
+    let before = pid(&book).await;
+    let _: bool = book.app().await.request("daemon.upgrade", json!({ "binary": env!("CARGO_BIN_EXE_moonletd") })).await.unwrap();
+    within(Duration::from_secs(15), "the update called off", || called_off(&book)).await;
+    std::fs::write(on_book.join("team/after.md"), "after\n").unwrap();
+    within(Duration::from_secs(30), "the page on the mini", || async { text(&on_mini, "after.md").is_some() }).await;
+    assert_eq!(pid(&book).await, before);
+}
+
+/// X142 6c, X113: the same for the daemon started at system start, while the
+/// one a login starts asks again and again; once the chat is saved, the new
+/// daemon goes on with the rounds.
+#[tokio::test]
+async fn rounds_go_on_while_a_takeover_at_login_is_called_off() {
+    use std::os::unix::fs::PermissionsExt;
+    let user = tempfile::tempdir().unwrap();
+    let (mut mini, mut book, _air) = account_with(&[FAST, &answering(user.path())].concat()).await;
+    let ws = workspaces(&mini).await.remove(0);
+    let (on_mini, on_book) = (wiki_of(&mini, &ws), wiki_of(&book, &ws));
+    on(&mut mini, &ws).await;
+    // Started at system start, which the user turned on.
+    let plain = book.exe.clone();
+    let boot = book.home.path().join("at-boot");
+    std::fs::write(&boot, format!("#!/bin/sh\nexec '{}' \"$@\" --boot\n", plain.display())).unwrap();
+    std::fs::set_permissions(&boot, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(book.home.path().join("app.toml"), "start_daemon_at_login = true\nstart_daemon_at_boot = true\n").unwrap();
+    book.exe = boot;
+    book.restart().await;
+    let (_, blocked) = a_chat_not_saved(&book, user.path(), "waiting_for_login").await;
+    let before = pid(&book).await;
+
+    let mut login = book.beside(&plain);
+    within(Duration::from_secs(15), "the takeover called off", || called_off(&book)).await;
+    std::fs::write(on_book.join("team/meanwhile.md"), "meanwhile\n").unwrap();
+    within(Duration::from_secs(30), "the page on the mini", || async { text(&on_mini, "meanwhile.md").is_some() }).await;
+    assert_eq!(pid(&book).await, before);
+
+    std::fs::remove_dir(blocked).unwrap();
+    within(Duration::from_secs(30), "the daemon a login starts", || async { pid(&book).await.is_some_and(|p| Some(p) != before) }).await;
+    std::fs::write(on_book.join("team/after.md"), "after\n").unwrap();
+    within(Duration::from_secs(30), "the new daemon's page on the mini", || async { text(&on_mini, "after.md").is_some() }).await;
+    let _ = login.kill();
+    let _ = login.wait();
+}
+
+/// X142 6c: a chat that cannot be saved as a stop begins, but can before the
+/// round has ended, is on the disk once the daemon has ended.
+#[tokio::test]
+async fn a_chat_that_can_be_saved_again_while_a_stop_waits_for_a_round_is_saved() {
+    for how in STOPS {
+        let user = tempfile::tempdir().unwrap();
+        let (mini, mut book, _air, _) = a_round_that_waits_with(&answering(user.path())).await;
+        let (file, blocked) = a_chat_not_saved(&book, user.path(), "done").await;
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("hello"), "the save failed");
+        ask_to_stop(&book, how).await;
+        // Past the first tries, which take 0.4 s.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(book.child.try_wait().unwrap().is_none(), "{how}: it ended before the round");
+        std::fs::remove_dir(blocked).unwrap();
+        signal(&mini, nix::sys::signal::Signal::SIGCONT);
+        ended(&mut book, Duration::from_secs(8)).await;
+        assert!(std::fs::read_to_string(&file).unwrap().contains("hello"), "{how}: the answer is lost");
+    }
+}
+
 /// A page a teammate writes in the central host's own wiki folder reaches a
 /// member's wiki: the central host runs a round of its own wiki on the
 /// team's tick, into the head it keeps for the members.
