@@ -70,6 +70,13 @@ struct Saved {
     /// What each channel cost (X145), by its id.
     #[serde(default)]
     channel_spend: std::collections::BTreeMap<String, ChannelSpend>,
+    /// The rules of each teammate let go that a session still names
+    /// (X127), by id, as [`kept_rules`] wrote them: read through
+    /// [`Team::kept_rules`] alone, never a teammate of the team. Kept as
+    /// written, so one that cannot be read refuses its sessions and leaves
+    /// the rest of the file readable.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    kept_rules: std::collections::BTreeMap<String, serde_json::Value>,
     /// The workspaces whose teammates are the account log's (X127): team
     /// sync is on for them, and their rows here are the log's, with what
     /// stays on this host.
@@ -392,7 +399,11 @@ impl Team {
     /// whether it reached its limit just now.
     pub fn spend_read(&self, id: &str, today: &str, costs: &[(String, f64)]) -> Result<(bool, bool)> {
         let mut saved = self.saved.lock().unwrap();
-        let daily = saved.teammates[position(&saved.teammates, id)?].spend_per_day;
+        let daily = match position(&saved.teammates, id) {
+            Ok(at) => saved.teammates[at].spend_per_day,
+            // One let go counts against its kept rules (X127).
+            Err(e) => serde_json::from_value::<KeptRules>(saved.kept_rules.get(id).cloned().ok_or(e)?)?.spend_per_day,
+        };
         let spend = saved.spend.entry(id.to_string()).or_default();
         let changed = spend.sample(today, costs);
         let reached = spend.at_limit(today, daily) && spend.stopped.as_deref() != Some(today);
@@ -409,8 +420,8 @@ impl Team {
     /// that come back with what they cost before.
     pub fn spend_seen(&self, id: &str, costs: Vec<(String, f64)>) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
-        // Let go since its session was archived.
-        if position(&saved.teammates, id).is_err() {
+        // Let go since its session was archived, its rules not kept.
+        if position(&saved.teammates, id).is_err() && !saved.kept_rules.contains_key(id) {
             return Ok(());
         }
         saved.spend.entry(id.to_string()).or_default().seen.extend(costs);
@@ -799,18 +810,21 @@ impl Team {
         self.saved.lock().unwrap().asks.clone()
     }
 
-    pub fn let_go(&self, id: &str) -> Result<Teammate> {
+    /// Lets teammate `id` go, keeping its rules for the sessions that name
+    /// it, in the same save; `held` gives a workspace's projects now.
+    pub fn let_go(&self, id: &str, held: &dyn Fn(&str) -> Vec<String>) -> Result<Teammate> {
         let mut saved = self.saved.lock().unwrap();
         let at = position(&saved.teammates, id)?;
         let before = saved.clone();
         let t = saved.teammates.remove(at);
+        saved.kept_rules.insert(t.id.clone(), kept_rules(&t, &held(&t.workspace)));
         saved.tokens.remove(id);
         // Those that reported to it report to the user.
         for other in saved.teammates.iter_mut().filter(|o| o.reports_to.as_deref() == Some(id)) {
             other.reports_to = None;
         }
         saved.asks.retain(|a| a.from != id && a.to != id);
-        saved.spend.remove(id);
+        // What it spent stays with its kept rules, and goes on counting.
         saved.queue.retain(|w| w.teammate != id);
         saved.channel_chats.retain(|c| c.teammate != id);
         self.save_or(&mut saved, before)?;
@@ -938,7 +952,7 @@ impl Team {
     /// waited for it and its secret. Each at home here, or waiting for the
     /// user's choice, is kept as it is then. Returns whether the team changed;
     /// when it cannot be saved, it is as it was.
-    pub fn adopt(&self, synced: std::collections::BTreeSet<String>, untaken: &std::collections::BTreeSet<String>, from_log: Vec<Teammate>, mut stamps: std::collections::BTreeMap<String, Stamps>, homes: &Homes, me: &str) -> Result<bool> {
+    pub fn adopt(&self, synced: std::collections::BTreeSet<String>, untaken: &std::collections::BTreeSet<String>, from_log: Vec<Teammate>, mut stamps: std::collections::BTreeMap<String, Stamps>, homes: &Homes, me: &str, held: &dyn Fn(&str) -> Vec<String>) -> Result<bool> {
         let mut saved = self.saved.lock().unwrap();
         let before = saved.clone();
         saved.unsaved = None;
@@ -1004,8 +1018,8 @@ impl Team {
         without_circles(&mut rows);
         // One let go on any host leaves what it had here, as a let-go does.
         for gone in old.iter().filter(|o| !rows.iter().any(|r| r.id == o.id)) {
+            saved.kept_rules.insert(gone.id.clone(), kept_rules(gone, &held(&gone.workspace)));
             saved.asks.retain(|a| a.from != gone.id && a.to != gone.id);
-            saved.spend.remove(&gone.id);
             saved.queue.retain(|w| w.teammate != gone.id);
             saved.confirmed.remove(&gone.id);
             // What was changed here and is not on the log yet.
@@ -1016,9 +1030,11 @@ impl Team {
         saved.kept.retain(|id, _| rows.iter().any(|r| &r.id == id && (kept_here(id) || !synced.contains(&r.workspace))));
         saved.kept.extend(rows.iter().filter(|r| kept_here(&r.id)).filter_map(|r| Some((r.id.clone(), Kept { row: r.clone(), stamps: stamps.remove(&r.id)? }))));
         saved.synced = synced;
+        // One listed again is on the team, not let go.
+        saved.kept_rules.retain(|id, _| !rows.iter().any(|r| &r.id == id));
         let changed = rows != old;
         saved.teammates = rows;
-        if changed || saved.synced != was || saved.kept != before.kept {
+        if changed || saved.synced != was || saved.kept != before.kept || saved.kept_rules != before.kept_rules {
             self.save_or(&mut saved, before).inspect_err(|_| saved.unsaved = Some(left))?;
         }
         Ok(changed)
@@ -1027,6 +1043,37 @@ impl Team {
     /// Whether the last team from the log could not be saved.
     pub fn is_unsaved(&self) -> bool {
         self.saved.lock().unwrap().unsaved.is_some()
+    }
+
+    /// The rules kept for teammate `id` let go (X127): none when none were
+    /// kept, and an error when they cannot be read whole.
+    pub fn kept_rules(&self, id: &str) -> Result<Option<Teammate>> {
+        let Some(v) = self.saved.lock().unwrap().kept_rules.get(id).cloned() else { return Ok(None) };
+        let rules: KeptRules = serde_json::from_value(v.clone())?;
+        let t: Teammate = serde_json::from_value(v)?;
+        if rules.id != id || t.id != id || rules.all_projects {
+            bail!("the rules kept for {id} are not its own");
+        }
+        Ok(Some(with_spend(t, self.saved.lock().unwrap().spend.get(id), &today())))
+    }
+
+    /// The ids of the teammates let go whose rules are kept (X127).
+    pub fn kept_ids(&self) -> Vec<String> {
+        self.saved.lock().unwrap().kept_rules.keys().cloned().collect()
+    }
+
+    /// Forgets the rules kept for each teammate let go that no session of
+    /// `named` names any more (X127).
+    pub fn keep_rules_of(&self, named: &std::collections::BTreeSet<String>) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        if saved.kept_rules.keys().all(|id| named.contains(id)) {
+            return Ok(());
+        }
+        let before = saved.clone();
+        saved.kept_rules.retain(|id, _| named.contains(id));
+        let Saved { spend, teammates, kept_rules, .. } = &mut *saved;
+        spend.retain(|id, _| teammates.iter().any(|t| &t.id == id) || kept_rules.contains_key(id));
+        self.save_or(&mut saved, before)
     }
 
     /// The team of a workspace could not be taken from the log: it is again
@@ -1610,6 +1657,49 @@ fn free_name(
         bail!("{name} is already on the team");
     }
     Ok(name.to_string())
+}
+
+/// What decides a let-go teammate's access (X127), each field required:
+/// a kept record that lacks one cannot be read.
+// Read to check that each field is there; only three are used.
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct KeptRules {
+    id: String,
+    name: String,
+    workspace: String,
+    project_ids: Vec<String>,
+    all_projects: bool,
+    paused: bool,
+    at_limit: bool,
+    #[serde(deserialize_with = "Option::deserialize")]
+    mode: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    max_sessions: Option<u32>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    limit_today: Option<f64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    spend_per_day: Option<f64>,
+}
+
+/// Teammate `t`'s rules, kept as it is let go (X127): its projects among
+/// `held`, its workspace's now, fixed then, and no instructions, chat,
+/// routines, folders or rights to change anything.
+fn kept_rules(t: &Teammate, held: &[String]) -> serde_json::Value {
+    let mut k = t.clone();
+    k.project_ids = held.iter().filter(|p| t.all_projects || t.project_ids.contains(p)).cloned().collect();
+    k.all_projects = false;
+    (k.instructions, k.chat, k.reports_to, k.chat_mode) = (String::new(), None, None, None);
+    (k.routines, k.write_dirs, k.connectors, k.queue, k.skipped_today) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    (k.board_changes, k.approves_sessions, k.edits_team) = (false, false, false);
+    let mut v = serde_json::to_value(k).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        // Written when none, so a record without them cannot be read.
+        o.insert("max_sessions".into(), serde_json::json!(t.max_sessions));
+        o.insert("limit_today".into(), serde_json::json!(t.limit_today));
+        o.insert("spend_per_day".into(), serde_json::json!(t.spend_per_day));
+    }
+    v
 }
 
 /// Whether the teammate may start a session in `project`; `held` says
@@ -2801,7 +2891,7 @@ mod tests {
         // Empty is the user again; the one let go leaves the others to the user.
         assert_eq!(team.update(reports(&q, "")).unwrap().reports_to, None);
         team.update(reports(&q, &m)).unwrap();
-        team.let_go(&m).unwrap();
+        team.let_go(&m, &|_| Vec::new()).unwrap();
         assert_eq!(team.get(&q).unwrap().reports_to, None);
     }
 
@@ -2820,7 +2910,7 @@ mod tests {
         assert_eq!(again.asks(), vec![done]);
         assert_eq!(again.ask(&q, "Mira", "And 188?", 8_000).unwrap().id, "a2");
         // Its asks go with a teammate let go.
-        again.let_go(&q).unwrap();
+        again.let_go(&q, &|_| Vec::new()).unwrap();
         assert_eq!(again.asks(), []);
     }
 
@@ -2928,7 +3018,7 @@ mod tests {
         let did = team.activity();
         assert_eq!((did.len(), did[0].text.as_str(), did[299].text.as_str()), (300, "did 0", "did 299"));
         // Let go: what the teammate did goes with it.
-        team.let_go(&mira.id).unwrap();
+        team.let_go(&mira.id, &|_| Vec::new()).unwrap();
         assert!(team.activity().is_empty());
     }
 
@@ -3071,10 +3161,10 @@ mod tests {
             2,
         )
         .unwrap();
-        team.let_go("t1").unwrap();
+        team.let_go("t1", &|_| Vec::new()).unwrap();
         let names: Vec<String> = team.list().into_iter().map(|t| t.name).collect();
         assert_eq!(names, ["Otto"]);
-        assert_eq!(refusal(team.let_go("t1")), "no teammate t1");
+        assert_eq!(refusal(team.let_go("t1", &|_| Vec::new())), "no teammate t1");
     }
 
     #[test]
@@ -3087,6 +3177,23 @@ mod tests {
         assert_eq!((t.name.as_str(), t.chat), ("Mira", Some(7)));
     }
 
+    /// The rules kept for a teammate the log no longer lists here go once
+    /// it is listed again: it is on the team, not let go.
+    #[test]
+    fn rules_kept_for_a_teammate_listed_again_go() {
+        let (_dir, team) = team();
+        let mira = team.hire(mira(), "t1".into(), 1).unwrap();
+        let synced = || std::collections::BTreeSet::from([mira.workspace.clone()]);
+        let homes = Homes::from([("t1".to_string(), HomeAt::Here(1))]);
+        let listed = vec![Teammate { home: Some("book".into()), home_epoch: 1, ..mira.clone() }];
+        team.adopt(synced(), &Default::default(), listed.clone(), Default::default(), &homes, "book", &|_| Vec::new()).unwrap();
+        team.adopt(synced(), &Default::default(), Vec::new(), Default::default(), &Homes::new(), "book", &|_| Vec::new()).unwrap();
+        assert_eq!(team.kept_rules("t1").unwrap().map(|t| t.name), Some("Mira".to_string()));
+        team.adopt(synced(), &Default::default(), listed, Default::default(), &homes, "book", &|_| Vec::new()).unwrap();
+        assert_eq!(team.list().into_iter().map(|t| t.name).collect::<Vec<_>>(), ["Mira"]);
+        assert_eq!(team.kept_rules("t1").unwrap().map(|t| t.name), None);
+    }
+
     /// X127, ADR 0017: a synced teammate whose home is another host gets no
     /// chat here, and nothing waits for it.
     #[test]
@@ -3096,12 +3203,12 @@ mod tests {
         let synced = || std::collections::BTreeSet::from([mira.workspace.clone()]);
         let at = |home: &str| vec![Teammate { home: Some(home.into()), home_epoch: 1, ..mira.clone() }];
         let homes = |at: HomeAt| Homes::from([("t1".to_string(), at)]);
-        team.adopt(synced(), &Default::default(), at("air"), Default::default(), &homes(HomeAt::Elsewhere), "book").unwrap();
+        team.adopt(synced(), &Default::default(), at("air"), Default::default(), &homes(HomeAt::Elsewhere), "book", &|_| Vec::new()).unwrap();
         assert_eq!(refusal(team.set_chat("t1", Some(7))), "Mira does not run on this host");
         assert_eq!(refusal(team.set_channel_chat("t1", "c1", 8)), "Mira does not run on this host");
         assert_eq!(refusal(team.wake_waits("t1", "c1", "hi")), "Mira does not run on this host");
         assert_eq!((team.get("t1").unwrap().chat, team.channel_chats()), (None, vec![]));
-        team.adopt(synced(), &Default::default(), at("book"), Default::default(), &homes(HomeAt::Here(1)), "book").unwrap();
+        team.adopt(synced(), &Default::default(), at("book"), Default::default(), &homes(HomeAt::Here(1)), "book", &|_| Vec::new()).unwrap();
         team.set_chat("t1", Some(7)).unwrap();
         team.set_channel_chat("t1", "c1", 8).unwrap();
         assert_eq!((team.get("t1").unwrap().chat, team.channel_chats().len()), (Some(7), 1));
@@ -3451,7 +3558,7 @@ mod tests {
                 .unwrap()
                 .contains(&token)
         );
-        again.let_go("t1").unwrap();
+        again.let_go("t1", &|_| Vec::new()).unwrap();
         assert!(!again.holds_token("t1", &token));
     }
 
@@ -3551,5 +3658,30 @@ mod tests {
         let mut every = was.clone();
         every.all_projects = true;
         assert_eq!(follow(&every, Some(&Teammate { all_projects: false, ..every.clone() }), "book"), at_once, "every project taken");
+    }
+
+    /// A team's file written before a let go kept anything of the teammate
+    /// (captured on 21299281b) still reads, and its teammate is let go.
+    #[test]
+    fn a_team_file_of_an_earlier_version_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("team.json");
+        std::fs::write(&file, r#"{
+  "teammates": [
+    {
+      "id": "t1", "workspace": "w1", "name": "Mira", "role": "CTO", "instructions": "", "color": "clay",
+      "model": null, "effort": null, "mode": null, "project_ids": ["p1"], "all_projects": false,
+      "paused": false, "board_changes": false, "max_sessions": 4, "spend_per_day": 20.0,
+      "spent_today": 0.0, "at_limit": false, "chat": null, "hired_at": 1, "runs_here": true
+    }
+  ],
+  "tokens": {}, "asks": [], "asks_made": 0, "queue_made": 0, "requests_made": 0, "activity": [],
+  "queue": [], "spend": {}, "routines_made": 0, "nights": {}, "channel_chats": [],
+  "waiting_wakes": [], "channel_spend": {}
+}"#).unwrap();
+        let team = Team::load(file.clone());
+        assert_eq!(team.list().into_iter().map(|t| (t.id, t.name, t.project_ids)).collect::<Vec<_>>(), [("t1".to_string(), "Mira".to_string(), vec!["p1".to_string()])]);
+        team.let_go("t1", &|_| Vec::new()).unwrap();
+        assert!(Team::load(file).list().is_empty());
     }
 }

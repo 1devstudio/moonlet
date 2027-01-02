@@ -7219,6 +7219,7 @@ impl Daemon {
                 teammate: None,
                 channel: None,
                 taken_from: None,
+                let_go_name: None,
                 task: None,
                 task_unlinked: false,
                 cloud: false,
@@ -7619,6 +7620,7 @@ impl Daemon {
                 teammate: None,
                 channel: None,
                 taken_from: None,
+                let_go_name: None,
                 task: None,
                 task_unlinked: false,
                 cloud: false,
@@ -9268,18 +9270,20 @@ impl Daemon {
     }
 
     /// The teammate a local process works for (X127): its chat's, or its
-    /// session's. None for the app and for any other caller; an agent being
-    /// ended is refused, also when its teammate was the last, and so is a
-    /// chat whose teammate is not known.
+    /// session's, also once let go. None for the app and for any other
+    /// caller; an agent being ended is refused, also when its teammate was
+    /// the last, and so is a chat whose teammate is not known and a session
+    /// whose teammate's rules cannot be read.
     async fn teammate_caller(&self, conn: &Conn) -> Result<Option<moonlet_proto::types::Teammate>, RpcError> {
         if !unproven_local(conn) {
             return Ok(None);
         }
-        if self.sessions.list_team().is_empty() && self.chats.teammates_chats().is_empty() {
+        if self.sessions.list_team().is_empty() && self.chats.teammates_chats().is_empty() && !self.sessions.names_a_teammate() {
             self.refuse_being_ended(conn)?;
             return Ok(None);
         }
-        Ok(self.calling_terminal(conn).await?.and_then(|t| self.sessions.teammate_behind(t)))
+        let Some(t) = self.calling_terminal(conn).await? else { return Ok(None) };
+        self.sessions.teammate_behind(t).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))
     }
 
     /// Refuses a teammate's process `method` on a session, chat or terminal
@@ -10065,6 +10069,7 @@ impl Daemon {
                     teammate: None,
                     channel: None,
                     taken_from: None,
+                    let_go_name: None,
                     task: None,
                     task_unlinked: false,
                     cloud: false,
@@ -10364,7 +10369,9 @@ impl Daemon {
                 // Callers from before teammates send no params; a terminal
                 // that cannot be read is refused, not taken as no teammate.
                 let r: m::ProjectList = if p.is_null() { m::ProjectList::default() } else { params(p)? };
-                ok(w.projects_for(self.calling_terminal(conn).await?.or(r.terminal)))
+                // The app lists every project, from whatever terminal it runs in.
+                let own = if unproven_local(conn) { self.calling_terminal(conn).await? } else { None };
+                ok(w.projects_for(own.or(r.terminal)).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?)
             }
             m::PROJECT_IDENTITY => {
                 let r: m::GitPath = params(p)?;

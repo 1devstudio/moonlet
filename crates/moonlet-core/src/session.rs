@@ -905,6 +905,7 @@ impl SessionManager {
         let mut list = self.state.lock().unwrap().sessions.clone();
         for w in &mut list {
             w.terminals.retain(|id| live.contains(id));
+            w.let_go_name = self.let_go_name(w);
         }
         list
     }
@@ -2080,13 +2081,65 @@ impl SessionManager {
 
     /// The teammate terminal `t` works for (X127): the one whose chat it
     /// is, or the one that started its session, however many sessions deep.
-    pub fn teammate_behind(&self, t: TerminalId) -> Option<Teammate> {
+    /// Refused as [`Self::rules_of`] refuses.
+    pub fn teammate_behind(&self, t: TerminalId) -> Result<Option<Teammate>> {
         if let Some(m) = self.teammate_of(t) {
-            return Some(m);
+            return Ok(Some(m));
         }
-        let info = self.terminals.list().into_iter().find(|i| i.id == t)?;
-        let s = self.session(info.session_id.as_deref()?).ok()?;
-        self.team.get(&s.teammate?)
+        let session = self.terminals.list().into_iter().find(|i| i.id == t).and_then(|i| i.session_id);
+        match session {
+            Some(id) => self.rules_of(&self.known_session(&id)?),
+            None => Ok(None),
+        }
+    }
+
+    /// Session `id`, which a terminal names: one not known here is refused,
+    /// never taken for the user's own (X127).
+    fn known_session(&self, id: &str) -> Result<Session> {
+        self.session(id).ok().context("this terminal's session is not known here")
+    }
+
+    /// The rules session `s` works by (X127): its teammate's, or those kept
+    /// for it once let go. Refused when neither can be read, or the kept
+    /// ones' workspace is gone: such a session is never the user's own
+    /// until the user takes it over.
+    fn rules_of(&self, s: &Session) -> Result<Option<Teammate>> {
+        let Some(id) = s.teammate.as_deref() else { return Ok(None) };
+        if let Some(t) = self.team.get(id) {
+            return Ok(Some(t));
+        }
+        let kept = self.team.kept_rules(id).ok().flatten();
+        let kept = kept.filter(|t| self.state.lock().unwrap().workspaces.iter().any(|w| w.id == t.workspace));
+        kept.map(Some).context("take this session over first")
+    }
+
+    /// Forgets the rules kept for teammates let go that no session names
+    /// any more (X127); archived sessions count, and so do those still
+    /// being started. One that cannot be saved is forgotten later.
+    fn forget_unnamed_rules(&self) {
+        let mut named: std::collections::BTreeSet<String> = self.state.lock().unwrap().sessions.iter().filter_map(|s| s.teammate.clone()).collect();
+        named.extend(self.starting.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, n)| **n > 0).map(|(id, _)| id.clone()));
+        if let Err(e) = self.team.keep_rules_of(&named) {
+            tracing::warn!("the team's file could not be saved: {e:#}");
+        }
+    }
+
+    /// Whether any session, archived too, names a teammate (X127).
+    pub fn names_a_teammate(&self) -> bool {
+        self.state.lock().unwrap().sessions.iter().any(|s| s.teammate.is_some())
+    }
+
+    /// Session `s` with [`Self::let_go_name`], as the app lists it.
+    fn named(&self, mut s: Session) -> Session {
+        s.let_go_name = self.let_go_name(&s);
+        s
+    }
+
+    /// The name of the teammate let go whose rules session `s` keeps, for
+    /// its bar (X127).
+    fn let_go_name(&self, s: &Session) -> Option<String> {
+        let id = s.teammate.as_deref().filter(|id| self.team.get(id).is_none())?;
+        Some(self.team.kept_rules(id).ok().flatten().map_or(String::new(), |t| t.name))
     }
 
     /// Refuses session `s` to teammate `t` unless it is in the teammate's
@@ -2728,14 +2781,22 @@ impl SessionManager {
         if let Some(ws) = &workspace {
             between_check_and_write(LocalWrite::LetGo, ws);
         }
-        let t = self.team.let_go(id);
+        let t = self.team.let_go(id, &|ws| self.projects_of_workspace(ws));
         drop(starts);
         drop(switch);
         let t = t?;
+        self.forget_unnamed_rules();
         self.leave_channels(&t);
         self.settings_asks.forget_teammate(id);
         self.emit_team();
+        self.emit_sessions();
         Ok(())
+    }
+
+    /// The projects workspace `ws` holds now.
+    pub(crate) fn projects_of_workspace(&self, ws: &str) -> Vec<String> {
+        let st = self.state.lock().unwrap();
+        st.projects.iter().filter(|p| st.holds_project(ws, &p.id, None)).map(|p| p.id.clone()).collect()
     }
 
     /// Takes teammate `t`, let go, out of its channels, each told (ADR
@@ -2761,15 +2822,16 @@ impl SessionManager {
 
     /// The projects a caller sees: all of them, or for a teammate's chat the
     /// ones the teammate may work in (X127).
-    pub fn projects_for(&self, terminal: Option<TerminalId>) -> Vec<Project> {
+    pub fn projects_for(&self, terminal: Option<TerminalId>) -> Result<Vec<Project>> {
         let all = self.list_projects();
-        let Some(t) = terminal.and_then(|t| self.teammate_of(t)) else {
-            return all;
+        // Its chat's teammate, or its session's, also once let go (X127).
+        let Some(t) = terminal.map(|t| self.teammate_behind(t)).transpose()?.flatten() else {
+            return Ok(all);
         };
         let st = self.state.lock().unwrap();
-        all.into_iter()
+        Ok(all.into_iter()
             .filter(|p| crate::team::may_work_in(&t, &p.id, st.holds_project(&t.workspace, &p.id, None)))
-            .collect()
+            .collect())
     }
 
     /// The teammate's chat, started when it has none: Claude Code with no
@@ -2834,7 +2896,7 @@ impl SessionManager {
     /// or its session's.
     pub fn board_workspace(&self, t: TerminalId) -> Result<String> {
         // Its chat, or a session it started.
-        if let Some(m) = self.teammate_behind(t) {
+        if let Some(m) = self.teammate_behind(t)? {
             if m.paused {
                 bail!("{} is paused", m.name);
             }
@@ -2888,7 +2950,12 @@ impl SessionManager {
     /// room for one more.
     fn check_teammate_limits(&self, t: &Teammate, asked: Option<&SessionCreate>, channel: Option<&str>, name: &str) -> Result<StartingSession<'_>> {
         if t.at_limit {
-            bail!("{} reached its daily limit of {}; the user can raise it", t.name, crate::routines::dollars(t.limit_today.unwrap_or_default()));
+            let limit = crate::routines::dollars(t.limit_today.unwrap_or_default());
+            // One let go has no limit left to raise (X127).
+            if self.team.get(&t.id).is_none() {
+                bail!("{} reached its daily limit of {limit} and was let go; take this session over to go on", t.name);
+            }
+            bail!("{} reached its daily limit of {limit}; the user can raise it", t.name);
         }
         let mut starting = self.starting.lock().unwrap();
         if let Some(most) = t.max_sessions {
@@ -2902,7 +2969,8 @@ impl SessionManager {
                 let Some(asked) = asked else {
                     return Err(crate::team::Queued(format!("\"{name}\" waits in {}'s queue", t.name)).into());
                 };
-                if asked.design.is_some() {
+                // One let go has no queue (X127).
+                if asked.design.is_some() || self.team.get(&t.id).is_none() {
                     bail!("{} runs {most} sessions at once at most; wait for one to finish with `session wait <id>`", t.name);
                 }
                 return Err(match self.team.enqueue(&t.id, asked, channel, name, now_ms())? {
@@ -3103,6 +3171,17 @@ impl SessionManager {
                     }
                 }
                 stopped.push(t);
+            }
+        }
+        // The sessions of one let go go on counting against its kept
+        // rules, and stop at its limit (X127).
+        for id in self.team.kept_ids().into_iter().filter(|id| self.team.get(id).is_none()) {
+            let own: Vec<TerminalId> = self.teammate_sessions(&id).into_iter().flat_map(|s| s.terminals).collect();
+            let costs: Vec<(String, f64)> = own.iter().filter_map(|t| Some((t.to_string(), chats.state(*t).ok()?.cost_usd))).collect();
+            if let Ok((_, true)) = self.team.spend_read(&id, &today, &costs) {
+                for t in &own {
+                    let _ = chats.interrupt(*t);
+                }
             }
         }
         // What was spent shows as it grows.
@@ -3333,7 +3412,7 @@ impl SessionManager {
             }
             return Ok((m.workspace, m.name));
         }
-        if let Some(m) = self.teammate_behind(t) {
+        if let Some(m) = self.teammate_behind(t)? {
             bail!("a session {} started does not change teammates' profiles", m.name);
         }
         let info = self.terminals.list().into_iter().find(|i| i.id == t).context("run it from a session's agent")?;
@@ -3578,6 +3657,7 @@ impl SessionManager {
             s.taken_from = Some(from.clone());
             Ok(from)
         })?;
+        self.forget_unnamed_rules();
         let s = self.session(id)?;
         if let Some(t) = self.team.get(&from).filter(|t| !t.paused) {
             let live = t.chat.filter(|chat| self.terminals.list().iter().any(|i| i.id == *chat && i.chat));
@@ -3903,6 +3983,7 @@ impl SessionManager {
         })?;
         self.emit_sections();
         if dropped {
+            self.forget_unnamed_rules();
             self.forget_kept_chats(&held);
             self.emit_projects();
         }
@@ -4085,6 +4166,7 @@ impl SessionManager {
     pub fn remove_project(&self, id: &str) -> Result<()> {
         let held = self.sessions_of_project(id);
         self.mutate(|st| st.drop_project(id))?;
+        self.forget_unnamed_rules();
         self.forget_kept_chats(&held);
         self.terminals.emit(Message::event(
             methods::EV_PROJECTS_CHANGED,
@@ -4342,6 +4424,7 @@ impl SessionManager {
             st.sessions.retain(|o| o.id != id);
             Ok(())
         })?;
+        self.forget_unnamed_rules();
         self.emit_sessions();
         Ok(s)
     }
@@ -4622,7 +4705,12 @@ impl SessionManager {
         F: std::future::Future<Output = Result<()>> + Send + 'static,
         G: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.create_session_with(req, prepare, on_saved, None, None).await
+        let made = self.create_session_with(req, prepare, on_saved, None, None).await;
+        if made.is_err() {
+            // What a start that failed held for a teammate let go (X127).
+            self.forget_unnamed_rules();
+        }
+        made.map(|s| self.named(s))
     }
 
     /// [`Self::create_session_prepared`], or with `fork` a fork's (X112):
@@ -4690,10 +4778,13 @@ impl SessionManager {
         let from_chat = parent.as_ref().and_then(|p| self.teammate_of(p.id));
         // A session the teammate started asks under the same limits, so
         // they hold however many sessions deep the work goes.
-        let teammate = from_chat.clone().or_else(|| {
-            let started_by = parent.as_ref()?.session_id.as_deref().and_then(|id| self.session(id).ok())?.teammate?;
-            self.team.get(&started_by)
-        });
+        // Its teammate's rules, or those kept once it was let go.
+        let parent_session = parent.as_ref().and_then(|p| p.session_id.as_deref()).map(|id| self.known_session(id)).transpose()?;
+        let teammate = match (&from_chat, &parent_session) {
+            (Some(t), _) => Some(t.clone()),
+            (None, Some(s)) => self.rules_of(s)?,
+            (None, None) => None,
+        };
         // The channel whose chat asks, or whose session does (X145).
         // One that waited is asked for by the one-to-one chat now.
         let channel = waited.as_ref().and_then(|w| w.channel.clone()).or_else(|| {
@@ -4720,7 +4811,13 @@ impl SessionManager {
             // In the mode it would start in now: the one that asked may be
             // gone when it starts.
             asked.mode = req.mode.clone();
+            between_check_and_write(LocalWrite::SessionStart, &t.workspace);
             _starting = Some(self.check_teammate_limits(t, waited.is_none().then_some(&asked), channel.as_deref(), &name)?);
+            // Counted now, kept rules stay: read again, as they may have
+            // gone before (X127).
+            if self.team.get(&t.id).is_none() && !matches!(self.team.kept_rules(&t.id), Ok(Some(_))) {
+                bail!("take this session over first");
+            }
             req.workspace_id = Some(t.workspace.clone());
         }
         let parent_ws = parent
@@ -4845,6 +4942,7 @@ impl SessionManager {
             teammate: teammate.as_ref().map(|t| t.id.clone()),
             channel: channel.clone(),
             taken_from: None,
+            let_go_name: None,
             task: req.task.clone(),
             task_unlinked: false,
             cloud: req.cloud,
@@ -5322,7 +5420,8 @@ impl SessionManager {
         // Only a started tab tells the app; a session whose chats alone
         // came back is live too (X22).
         self.emit_sessions();
-        self.session(id)
+        // Named as listed: the reply takes the listed one's place in the app.
+        self.session(id).map(|s| self.named(s))
     }
 
     pub fn update(&self, mut req: SessionUpdate) -> Result<Session> {
@@ -6072,6 +6171,9 @@ pub(crate) enum LocalWrite {
     Wake,
     /// The start of a teammate's chat, before it is recorded.
     ChatStart,
+    /// A session started under a teammate's rules, before the start is
+    /// counted.
+    SessionStart,
 }
 
 /// A test's step in a [`LocalWrite`] in workspace `.1`, between the check
@@ -8916,6 +9018,7 @@ done
             teammate: None,
             channel: None,
             taken_from: None,
+            let_go_name: None,
             task: None,
             task_unlinked: false,
             cloud: false,
@@ -9392,9 +9495,9 @@ done
         let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
         let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(chat))).await.unwrap_err();
         assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
-        let seen: Vec<String> = mgr.projects_for(Some(chat)).into_iter().map(|p| p.id).collect();
+        let seen: Vec<String> = mgr.projects_for(Some(chat)).unwrap().into_iter().map(|p| p.id).collect();
         assert_eq!(seen, [r.id.clone()]);
-        assert_eq!(mgr.projects_for(None).len(), 2);
+        assert_eq!(mgr.projects_for(None).unwrap().len(), 2);
         // Paused: no session, no message.
         mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
         let err = mgr.create_session(spawn_req(&r.id, "Paused", None, Some(chat))).await.unwrap_err();
@@ -9434,9 +9537,354 @@ done
         mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
         let err = mgr.create_session(spawn_req(&r.id, "Paused", None, Some(agent))).await.unwrap_err();
         assert_eq!(err.to_string(), "Mira is paused");
-        // Let go, the sessions are the user's, with no limit.
+        // Let go while paused, its sessions stay paused: they start nothing.
         mgr.let_go_teammate(&t.id).unwrap();
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(agent))).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira is paused");
+        let err = mgr.create_session(spawn_req(&r.id, "Search more", None, Some(agent))).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira is paused");
+    }
+
+    /// A session keeps its teammate's rules after the teammate is let go:
+    /// its agent reaches the teammate's projects only, the sessions it
+    /// starts carry the same teammate, and a take over ends it.
+    #[tokio::test]
+    async fn a_session_keeps_its_teammates_rules_after_the_teammate_is_let_go() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let first = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        let agent = first.terminals[0];
+        mgr.let_go_teammate(&t.id).unwrap();
+        assert!(mgr.list_team().is_empty());
+
+        assert_eq!(mgr.teammate_behind(agent).unwrap().map(|m| (m.id, m.name)), Some((t.id.clone(), "Mira".to_string())));
+        // No chat answers for the rules kept: they are no teammate's.
+        assert_eq!(mgr.teammate_of(chat).map(|m| m.name), None);
+        assert_eq!(mgr.teammate_behind(chat).unwrap().map(|m| m.name), None);
+        assert_eq!(mgr.session(&first.id).unwrap().let_go_name, None);
+        assert_eq!(mgr.list_sessions().into_iter().find(|s| s.id == first.id).unwrap().let_go_name.as_deref(), Some("Mira"));
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(agent))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+        // Its own project works, and the session it starts is held the same.
+        let second = mgr.create_session(spawn_req(&r.id, "Search tests", None, Some(agent))).await.unwrap();
+        assert_eq!((second.teammate.as_deref(), second.let_go_name.as_deref()), (Some(t.id.as_str()), Some("Mira")));
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(second.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+
+        // Taken over, it is the user's own.
+        mgr.take_over_session(&first.id).unwrap();
+        assert_eq!(mgr.teammate_behind(agent).unwrap().map(|m| m.name), None);
         mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(agent))).await.unwrap();
+        // The one it started is still held until taken over too.
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere too", None, Some(second.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+    }
+
+    /// A session started while the user takes over the one that asked for
+    /// it keeps the rules of the teammate let go; one that fails then
+    /// leaves nothing of them.
+    #[tokio::test]
+    async fn a_session_started_while_its_parent_is_taken_over_keeps_the_rules() {
+        let (repo, home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let first = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        let (m, id) = (mgr.clone(), first.id.clone());
+        let taken_meanwhile = move |_| async move { m.take_over_session(&id).map(|_| ()) };
+        let child = mgr.create_session_prepared(spawn_req(&r.id, "Search tests", None, Some(first.terminals[0])), taken_meanwhile, |_| async {}).await.unwrap();
+        assert_eq!(child.teammate.as_deref(), Some(t.id.as_str()));
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(child.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+
+        // The same start failing leaves nothing of Mira once no session names her.
+        let (m, id) = (mgr.clone(), child.id.clone());
+        let fails = move |_| async move {
+            m.take_over_session(&id)?;
+            anyhow::bail!("the design could not be copied")
+        };
+        let req = spawn_req(&r.id, "More tests", None, Some(child.terminals[0]));
+        assert_eq!(mgr.create_session_prepared(req, fails, |_| async {}).await.unwrap_err().to_string(), "the design could not be copied");
+        let team = std::fs::read_to_string(home.path().join("team.json")).unwrap();
+        assert!(!team.contains("Mira"), "{team}");
+    }
+
+    /// Removing the last section of its project deletes the project's
+    /// sessions: the rules kept for a teammate let go that they alone named
+    /// go too.
+    #[tokio::test]
+    async fn the_kept_rules_go_when_the_last_section_of_their_project_drops_it() {
+        let (repo, home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
+        let section = mgr.list_sections().into_iter().find(|c| c.project_ids.contains(&r.id)).unwrap().id;
+        mgr.section_remove_project(&section, &r.id).unwrap();
+        assert!(mgr.list_projects().is_empty());
+        let team = std::fs::read_to_string(home.path().join("team.json")).unwrap();
+        assert!(!team.contains("Mira"), "{team}");
+    }
+
+    /// A take over that comes as a session under kept rules is being
+    /// started, before the start is counted, leaves no session naming a
+    /// teammate whose rules are gone: the start is refused.
+    #[tokio::test]
+    async fn a_take_over_as_a_start_is_counted_refuses_the_start() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let first = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        let (m, id) = (mgr.clone(), first.id.clone());
+        between_check_and_write_runs(LocalWrite::SessionStart, &t.workspace, move || {
+            m.take_over_session(&id).unwrap();
+        });
+        let err = mgr.create_session(spawn_req(&r.id, "Search tests", None, Some(first.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), "take this session over first");
+        assert_eq!(mgr.list_sessions().into_iter().map(|s| s.name).collect::<Vec<_>>(), ["Search bug"]);
+    }
+
+    /// A session keeps its teammate's mode after the teammate is let go: a
+    /// wider one is capped by the teammate's, not by the session's own.
+    #[tokio::test]
+    async fn a_session_keeps_its_teammates_mode_after_the_teammate_is_let_go() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let t = mgr
+            .hire_teammate(TeamHire { workspace: ws, name: "Quinn".into(), role: "QA".into(), mode: Some("acceptEdits".into()), ..Default::default() })
+            .unwrap();
+        let chat = mgr.teammate_chat(&t.id, Path::new("/opt/moonlet")).unwrap();
+        let s = mgr.create_session(spawn_req(&r.id, "Inherits", None, Some(chat))).await.unwrap();
+        assert_eq!(s.mode.as_deref(), Some("acceptEdits"));
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), mode: Some("manual".into()), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        let err = mgr.create_session(spawn_req(&r.id, "Wider", Some("acceptEdits"), Some(s.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), "permission mode acceptEdits is more permissive than the parent's manual");
+    }
+
+    /// A terminal of session `s`, opened now.
+    fn terminal_in(mgr: &SessionManager, s: &Session) -> TerminalId {
+        let made = TerminalCreate { cwd: s.path.clone(), command: vec!["/bin/sleep".into(), "30".into()], session_id: Some(s.id.clone()), ..Default::default() };
+        mgr.terminals.create(made).unwrap().id
+    }
+
+    /// A session keeps its teammate's rules after the teammate is let go,
+    /// over a restart, and while it is archived and restored; they go with
+    /// the last session that names the teammate.
+    #[tokio::test]
+    async fn a_session_keeps_its_teammates_rules_over_a_restart_and_an_archive() {
+        let (repo, home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+
+        let (mgr, chats, _) = started_again(home.path(), mgr, chats, false).await;
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(terminal_in(&mgr, &s)))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+
+        let keep = |id: &str| SessionArchive { id: id.into(), remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None };
+        mgr.archive(keep(&s.id)).await.unwrap();
+        let (mgr, _chats, _) = started_again(home.path(), mgr, chats, false).await;
+        let s = mgr.unarchive(&s.id).await.unwrap();
+        // The reply names who was let go, as the list does, for the bar.
+        assert_eq!(s.let_go_name.as_deref(), Some("Mira"));
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(terminal_in(&mgr, &s)))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+
+        // Its last session gone with its project, Mira's rules go too.
+        let team = std::fs::read_to_string(home.path().join("team.json")).unwrap();
+        assert!(team.contains("Mira"), "{team}");
+        mgr.archive(keep(&s.id)).await.unwrap();
+        mgr.remove_project(&r.id).unwrap();
+        let team = std::fs::read_to_string(home.path().join("team.json")).unwrap();
+        assert!(!team.contains("Mira"), "{team}");
+    }
+
+    /// A let go that cannot be saved leaves the teammate as it was, and the
+    /// one saved after it still holds its sessions.
+    #[tokio::test]
+    async fn a_let_go_that_cannot_be_saved_leaves_its_sessions_held_as_before() {
+        let (repo, home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        let blocked = Unsaveable::new(home.path().join("team.json"));
+        mgr.let_go_teammate(&t.id).unwrap_err();
+        drop(blocked);
+        assert_eq!(mgr.list_team().into_iter().map(|m| m.name).collect::<Vec<_>>(), ["Mira"]);
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(s.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+
+        mgr.let_go_teammate(&t.id).unwrap();
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(s.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+    }
+
+    /// A teammate hired again under the same name gives nothing to the
+    /// sessions of the one let go.
+    #[tokio::test]
+    async fn a_teammate_hired_again_under_the_same_name_gives_nothing_to_the_old_sessions() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let again = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), all_projects: Some(true), ..Default::default() }).unwrap();
+        assert_ne!(again.id, t.id);
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(s.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+    }
+
+    /// Once the workspace of a teammate let go is gone, its sessions reach
+    /// no project at all, also for a teammate of all projects.
+    #[tokio::test]
+    async fn a_session_reaches_no_project_once_its_let_go_teammates_workspace_is_gone() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let holding = mgr.list_sections().into_iter().find(|s| s.project_ids.contains(&r.id)).unwrap().id;
+        let lab = workspace(&mgr, "Lab", vec![holding]);
+        let otto = mgr.hire_teammate(TeamHire { workspace: lab.id.clone(), name: "Otto".into(), role: "QA".into(), all_projects: Some(true), ..Default::default() }).unwrap();
+        let chat = mgr.teammate_chat(&otto.id, Path::new("/opt/moonlet")).unwrap();
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        let personal = mgr.list_workspaces().into_iter().find(|w| w.id != lab.id).unwrap().id;
+        mgr.merge_workspace(&lab.id, &personal).unwrap();
+        assert!(mgr.list_team().is_empty());
+        let err = mgr.create_session(spawn_req(&r.id, "Search more", None, Some(s.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), "take this session over first");
+    }
+
+    /// A session whose teammate is known neither on the team nor as one let
+    /// go (let go by an earlier version) is refused until taken over.
+    #[tokio::test]
+    async fn a_session_of_a_teammate_known_nowhere_is_refused_until_taken_over() {
+        let (repo, home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let (_t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        chats.shutdown().await;
+        std::fs::write(home.path().join("team.json"), "{}").unwrap();
+        let (mgr, _chats, _) = started_again(home.path(), mgr, chats, false).await;
+        assert!(mgr.list_team().is_empty());
+        let agent = terminal_in(&mgr, &s);
+        let err = mgr.create_session(spawn_req(&r.id, "Search more", None, Some(agent))).await.unwrap_err();
+        assert_eq!(err.to_string(), "take this session over first");
+        mgr.take_over_session(&s.id).unwrap();
+        mgr.create_session(spawn_req(&r.id, "Search more", None, Some(agent))).await.unwrap();
+    }
+
+    /// A terminal that names a session this host does not know is refused
+    /// where a teammate's would be checked, never taken for the user's own;
+    /// a terminal of no session is the user's.
+    #[tokio::test]
+    async fn a_terminal_of_a_session_not_known_here_is_refused() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let made = TerminalCreate { cwd: "/tmp".into(), command: vec!["/bin/sleep".into(), "30".into()], session_id: Some("gone".into()), ..Default::default() };
+        let t = mgr.terminals.create(made).unwrap().id;
+        assert_eq!(mgr.teammate_behind(t).unwrap_err().to_string(), "this terminal's session is not known here");
+        let err = mgr.create_session(spawn_req(&r.id, "Search", None, Some(t))).await.unwrap_err();
+        assert_eq!(err.to_string(), "this terminal's session is not known here");
+        let own = shell(&mgr);
+        assert_eq!(mgr.teammate_behind(own).unwrap().map(|m| m.name), None);
+        mgr.create_session(spawn_req(&r.id, "Search", None, Some(own))).await.unwrap();
+    }
+
+    /// A terminal still running for a session deleted with its project
+    /// (opened in it after its archive) names a session this host no longer
+    /// knows: it is refused where a teammate's would be checked.
+    #[tokio::test]
+    async fn a_still_running_terminal_of_a_deleted_session_is_refused() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let s = mgr.create_session(spawn_req(&r.id, "Search", None, None)).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
+        let archived = mgr.session(&s.id).unwrap();
+        let shell = mgr.spawn_in(&archived, TerminalCreate { cwd: "/tmp".into(), command: vec!["/bin/sleep".into(), "30".into()], ..Default::default() }).unwrap().id;
+        mgr.remove_project(&r.id).unwrap();
+        assert!(mgr.session(&s.id).is_err());
+        assert!(mgr.terminals.list().iter().any(|i| i.id == shell && i.session_id.as_deref() == Some(s.id.as_str())), "the terminal still runs");
+        assert_eq!(mgr.teammate_behind(shell).unwrap_err().to_string(), "this terminal's session is not known here");
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(shell))).await.unwrap_err();
+        assert_eq!(err.to_string(), "this terminal's session is not known here");
+    }
+
+    /// Rules kept for a teammate let go that cannot be read whole refuse
+    /// its sessions: they are never the user's own.
+    #[tokio::test]
+    async fn a_session_whose_kept_rules_are_damaged_is_refused() {
+        let (repo, home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        chats.shutdown().await;
+        let file = home.path().join("team.json");
+        let mut team: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        team["kept_rules"][&t.id].as_object_mut().unwrap().remove("paused").unwrap();
+        std::fs::write(&file, team.to_string()).unwrap();
+        let (mgr, _chats, _) = started_again(home.path(), mgr, chats, false).await;
+        let agent = terminal_in(&mgr, &s);
+        assert_eq!(mgr.teammate_behind(agent).unwrap_err().to_string(), "take this session over first");
+        let err = mgr.create_session(spawn_req(&r.id, "Search more", None, Some(agent))).await.unwrap_err();
+        assert_eq!(err.to_string(), "take this session over first");
+        assert_eq!(mgr.list_sessions()[0].let_go_name.as_deref(), Some(""));
+    }
+
+    /// A session keeps its teammate's rules after the teammate is let go:
+    /// a session of another workspace stays out of its reach.
+    #[tokio::test]
+    async fn a_session_of_another_workspace_stays_out_of_reach_after_the_let_go() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let path = repo.path().display().to_string();
+        let r = mgr.add_project(&path).await.unwrap();
+        let work = workspace(&mgr, "Acme", vec![]);
+        let ops = mgr.create_section(&work.id, "AI Operations").unwrap();
+        mgr.section_add_project(&ops.id, &path).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        let theirs = mgr.create_session(new_session(&r.id, Some(&work.id))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        let kept = mgr.teammate_behind(s.terminals[0]).unwrap().expect("the rules kept");
+        mgr.teammate_reaches_session(&kept, &s).unwrap();
+        let err = mgr.teammate_reaches_session(&kept, &theirs).unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", r.name));
+        let err = mgr.teammate_reaches_terminal(&kept, theirs.terminals[0]).unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", r.name));
+    }
+
+    /// The rules kept for an all-projects teammate are the projects its
+    /// workspace held at the let go: a project added later is not theirs.
+    #[tokio::test]
+    async fn the_rules_kept_for_a_teammate_of_all_projects_are_fixed_at_the_let_go() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![]).await;
+        assert!(t.all_projects);
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        let later = crate::git::tests::repo().await;
+        let l = mgr.add_project(&later.path().display().to_string()).await.unwrap();
+        let err = mgr.create_session(spawn_req(&l.id, "Later", None, Some(s.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", l.name));
+        mgr.create_session(spawn_req(&r.id, "Search more", None, Some(s.terminals[0]))).await.unwrap();
     }
 
     #[tokio::test]
@@ -12390,6 +12838,85 @@ done
         assert_eq!((raised.limit_today, raised.at_limit), (Some(50.0), false));
         mgr.create_session(spawn_req(&r.id, "Search", None, Some(chat))).await.unwrap();
     }
+
+    /// A session keeps its teammate's daily limit after the teammate is
+    /// let go: what it spends goes on counting, and at the limit it starts
+    /// nothing more.
+    #[tokio::test]
+    async fn a_session_keeps_its_teammates_daily_limit_after_the_teammate_is_let_go() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), spend_per_day: Some(0.02), ..Default::default() }, bin).unwrap();
+        // Each fake agent's turn costs $0.01.
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        wait_until("the chat's turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        mgr.sample_team_spend();
+        let s = mgr.create_session(SessionCreate { agent: Some("claude".into()), ..spawn_req(&r.id, "Search", None, Some(chat)) }).await.unwrap();
+        let agent = s.terminals[0];
+        mgr.let_go_teammate(&t.id).unwrap();
+        mgr.create_session(spawn_req(&r.id, "Below the limit", None, Some(agent))).await.unwrap();
+        chats.send(agent, "hi", &[]).unwrap();
+        wait_until("the session's turn never ended", || chats.state(agent).is_ok_and(|st| st.status == "done")).await;
+        mgr.sample_team_spend();
+        let err = mgr.create_session(spawn_req(&r.id, "At the limit", None, Some(agent))).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira reached its daily limit of $0.02 and was let go; take this session over to go on");
+    }
+
+    /// At the daily limit of a teammate let go, only the sessions still
+    /// under its kept rules stop: one the user took over goes on, over the
+    /// limit too, and so does one that session started.
+    #[tokio::test]
+    async fn at_the_limit_only_the_sessions_under_the_kept_rules_stop() {
+        let (repo, _home, mgr, chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let ws = mgr.list_workspaces()[0].id.clone();
+        let bin = Path::new("/opt/moonlet");
+        let t = mgr.hire_teammate(TeamHire { workspace: ws, name: "Mira".into(), role: "CTO".into(), ..Default::default() }).unwrap();
+        mgr.update_teammate(TeamUpdate { id: t.id.clone(), spend_per_day: Some(0.02), ..Default::default() }, bin).unwrap();
+        // Each fake agent's chat costs $0.01.
+        let chat = mgr.teammate_chat(&t.id, bin).unwrap();
+        wait_until("the chat's turn never ended", || chats.state(chat).is_ok_and(|st| st.status == "done")).await;
+        mgr.sample_team_spend();
+        let agent_req = |name: &str, by: TerminalId| SessionCreate { agent: Some("claude".into()), ..spawn_req(&r.id, name, None, Some(by)) };
+        let kept = mgr.create_session(agent_req("Kept", chat)).await.unwrap().terminals[0];
+        let waits = mgr.create_session(agent_req("Kept too", chat)).await.unwrap().terminals[0];
+        let taken = mgr.create_session(agent_req("Taken", chat)).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        mgr.take_over_session(&taken.id).unwrap();
+        let taken = taken.terminals[0];
+        let started = mgr.create_session(agent_req("Started by taken", taken)).await.unwrap();
+        assert_eq!(started.teammate, None);
+        let started = started.terminals[0];
+
+        // What the taken-over sessions spend is not the kept rules'.
+        for t in [taken, started] {
+            chats.send(t, "hi", &[]).unwrap();
+            wait_until("the turn never ended", || chats.state(t).is_ok_and(|st| st.status == "done")).await;
+        }
+        mgr.sample_team_spend();
+        mgr.create_session(spawn_req(&r.id, "Below the limit", None, Some(kept))).await.unwrap();
+
+        for t in [waits, taken, started] {
+            chats.send(t, "run a command", &[]).unwrap();
+            wait_until("the agent asks", || chats.state(t).is_ok_and(|st| st.pending.len() == 1)).await;
+        }
+        chats.send(kept, "hi", &[]).unwrap();
+        wait_until("the turn never ended", || chats.state(kept).is_ok_and(|st| st.status == "done")).await;
+        mgr.sample_team_spend();
+        // An interrupt answers what the agent asks at once.
+        assert!(chats.state(waits).unwrap().pending.is_empty(), "the kept session's turn was not stopped");
+        for t in [taken, started] {
+            assert_eq!(chats.state(t).unwrap().pending.len(), 1, "a session the user took over goes on");
+        }
+        let err = mgr.create_session(spawn_req(&r.id, "At the limit", None, Some(kept))).await.unwrap_err();
+        assert_eq!(err.to_string(), "Mira reached its daily limit of $0.02 and was let go; take this session over to go on");
+        mgr.create_session(spawn_req(&r.id, "Goes on", None, Some(taken))).await.unwrap();
+        mgr.create_session(spawn_req(&r.id, "Goes on too", None, Some(started))).await.unwrap();
+    }
+
 
     /// X132: a routine runs as a message in its teammate's chat: at its
     /// time, when a task lands in its column, and when a session's pull

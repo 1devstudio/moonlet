@@ -105,10 +105,15 @@ export function hireParams(workspace: string, f: HireForm): TeamHire {
 }
 
 /** The teammate that started `s` and the line saying so; null for a session
- *  of the user's own, as one is once its teammate is let go. */
-export function startedBy(s: Pick<Session, "teammate">, team: readonly Teammate[]): { id: string; name: string; color: WorkspaceColor; initial: string; text: string } | null {
+ *  of the user's own. One let go is still named, greyed (X127): the
+ *  session keeps its access until the user takes it over. */
+export function startedBy(s: Pick<Session, "teammate" | "let_go_name">, team: readonly Teammate[]): { id: string; name: string; color: WorkspaceColor; initial: string; text: string; letGo: boolean } | null {
   const t = s.teammate ? team.find((m) => m.id === s.teammate) : undefined;
-  return t ? { id: t.id, name: t.name, color: t.color, initial: initial(t.name), text: `Started by ${t.name}` } : null;
+  if (t) return { id: t.id, name: t.name, color: t.color, initial: initial(t.name), text: `Started by ${t.name}`, letGo: false };
+  if (!s.teammate || s.let_go_name == null) return null;
+  const name = s.let_go_name;
+  if (!name) return { id: s.teammate, name: "a teammate", color: "grey", initial: "?", text: "Started by a teammate who was let go. Take this session over first.", letGo: true };
+  return { id: s.teammate, name, color: "grey", initial: initial(name), text: `Started by ${name}, who was let go. It keeps ${name}'s access.`, letGo: true };
 }
 
 /** The line under a teammate's name: role, workspace and who it reports to. */

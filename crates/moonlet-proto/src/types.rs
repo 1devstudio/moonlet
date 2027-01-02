@@ -752,6 +752,10 @@ pub struct Session {
     /// the user's own, and that teammate reaches it no more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_from: Option<String>,
+    /// The name of the teammate let go whose rules this session keeps
+    /// (X127), empty when they cannot be read; filled as it is listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub let_go_name: Option<String>,
     /// The tracker issue this session works on, when linked by hand or
     /// started from it (X46). Links found from the branch name or the PR are
     /// worked out by the app and not stored.
