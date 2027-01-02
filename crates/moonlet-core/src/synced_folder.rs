@@ -424,6 +424,10 @@ pub struct Head {
     /// first as its base. Kept as long as the stamp it was taken as is in
     /// the 30 days: for an older version such a change is set aside, not lost.
     pub taken_as: BTreeMap<Stamp, Stamp>,
+    /// The stamp of each version another took the place of, and when (ms):
+    /// offered once more it is old news, however old the version is. Kept
+    /// 30 days from then.
+    pub replaced: BTreeMap<Stamp, u64>,
     /// Of a host's record of its own wiki only, never of the head the
     /// central host hands out: the pages it does not write.
     pub behind: Behind,
@@ -544,7 +548,7 @@ fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTree
             continue;
         }
         let current = head.files.get(path);
-        if current == Some(o) || head.seen.contains(&o.stamp) {
+        if current == Some(o) || head.seen.contains(&o.stamp) || head.replaced.contains_key(&o.stamp) {
             continue;
         }
         // A name the head has in another letter case is that file, changed
@@ -612,7 +616,9 @@ fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTree
         if let Some((on, blob)) = joined {
             let v = Version { stamp: clock.stamp_now(now_ms), blob: Some(blob), base: Some(on), of: None };
             head.seen.insert(v.stamp.clone());
-            head.files.insert(path.clone(), v);
+            if let Some(old) = head.files.insert(path.clone(), v) {
+                head.replaced.insert(old.stamp, now_ms);
+            }
             continue;
         }
         // An empty text that loses holds nothing to keep: such as a clear
@@ -630,8 +636,10 @@ fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTree
             head.files.insert(set_aside_path(shape, path, &l.stamp), copy);
             merged.aside.push((path.clone(), l));
         }
-        if let Some(w) = winner {
-            head.files.insert(path.clone(), w);
+        if let Some(w) = winner
+            && let Some(old) = head.files.insert(path.clone(), w)
+        {
+            head.replaced.insert(old.stamp, now_ms);
         }
     }
     merged
@@ -672,7 +680,8 @@ pub const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Forgets the deletes and seen stamps older than [`KEEP_MS`], and the
 /// copies set aside whose mark was cleared longer ago (X142 7a), or whose
 /// page was deleted longer ago and not made again: no host has a page to
-/// clear that mark on (X142 10d).
+/// clear that mark on (X142 10d). A replaced stamp goes by when it was
+/// replaced.
 pub fn prune(head: &mut Head, now_ms: u64) {
     let cut = now_ms.saturating_sub(KEEP_MS);
     let cleared = |v: &Version| v.of.as_ref().is_some_and(|a| a.cleared);
@@ -681,6 +690,7 @@ pub fn prune(head: &mut Head, now_ms: u64) {
     head.files.retain(|_, v| (v.blob.is_some() && !cleared(v) && marks_a_page(v)) || v.stamp.ms >= cut);
     head.seen.retain(|s| s.ms >= cut);
     head.taken_as.retain(|_, s| s.ms >= cut);
+    head.replaced.retain(|_, at| *at >= cut);
 }
 
 /// A file removed from every host for good: the hash of its folder kind,

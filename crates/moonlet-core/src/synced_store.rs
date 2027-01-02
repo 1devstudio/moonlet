@@ -225,13 +225,15 @@ pub struct Store {
 /// The most of `head.json` or a night's copy that is read.
 const HEAD_CAP: u64 = 16 * 1024 * 1024;
 
-/// `head.json`: the head with its clamped stamps as pairs, as JSON keys are
-/// text.
+/// `head.json`: the head with its clamped and replaced stamps as pairs, as
+/// JSON keys are text.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct HeadFile {
     files: Vec<(String, crate::synced_folder::Version)>,
     seen: Vec<moonlet_proto::types::Stamp>,
     taken_as: Vec<(moonlet_proto::types::Stamp, moonlet_proto::types::Stamp)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replaced: Vec<(moonlet_proto::types::Stamp, u64)>,
     #[serde(default, skip_serializing_if = "crate::synced_folder::Behind::is_empty")]
     behind: crate::synced_folder::Behind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,7 +257,7 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 
 fn parse_head(bytes: &[u8]) -> Option<Head> {
     let f: HeadFile = serde_json::from_slice(bytes).ok()?;
-    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect(), behind: f.behind, projects: f.projects })
+    Some(Head { files: f.files.into_iter().collect(), seen: f.seen.into_iter().collect(), taken_as: f.taken_as.into_iter().collect(), replaced: f.replaced.into_iter().collect(), behind: f.behind, projects: f.projects })
 }
 
 impl Store {
@@ -600,6 +602,7 @@ fn head_bytes(head: &Head) -> Result<Vec<u8>> {
         files: head.files.clone().into_iter().collect(),
         seen: head.seen.iter().cloned().collect(),
         taken_as: head.taken_as.clone().into_iter().collect(),
+        replaced: head.replaced.clone().into_iter().collect(),
         behind: head.behind.clone(),
         projects: head.projects.clone(),
     };
@@ -837,6 +840,17 @@ mod tests {
         let mut clock = Log::new("mini.bbbbbb");
         assert_eq!(open(team.path()).load(&mut clock, T0, &Purges::default()).unwrap(), head);
         assert_eq!(clock.stamp_now(T0), stamp(T0 + 60_000, 1, "mini.bbbbbb"));
+    }
+
+    /// A `head.json` from before the head kept what it replaced (X142).
+    #[test]
+    fn a_head_from_before_replaced_versions_were_kept_is_read() {
+        let team = tempfile::tempdir().unwrap();
+        let store = open(team.path());
+        let old = r#"{"files":[["team/a.md",{"stamp":{"ms":1794823200000,"n":0,"member":"lap.aaaaaa"},"blob":null,"base":null}]],"seen":[],"taken_as":[]}"#;
+        std::fs::write(store.dir().join("head.json"), old).unwrap();
+        let head = store.load(&mut Log::new("mini.bbbbbb"), T0, &Purges::default()).unwrap();
+        assert_eq!(head.files.keys().collect::<Vec<_>>(), ["team/a.md"]);
     }
 
     #[test]
