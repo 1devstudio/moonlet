@@ -2114,10 +2114,11 @@ impl SessionManager {
     }
 
     /// Forgets the rules kept for teammates let go that no session names
-    /// any more (X127); archived sessions count. One that cannot be saved
-    /// is forgotten later.
+    /// any more (X127); archived sessions count, and so do those still
+    /// being started. One that cannot be saved is forgotten later.
     fn forget_unnamed_rules(&self) {
-        let named = self.state.lock().unwrap().sessions.iter().filter_map(|s| s.teammate.clone()).collect();
+        let mut named: std::collections::BTreeSet<String> = self.state.lock().unwrap().sessions.iter().filter_map(|s| s.teammate.clone()).collect();
+        named.extend(self.starting.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, n)| **n > 0).map(|(id, _)| id.clone()));
         if let Err(e) = self.team.keep_rules_of(&named) {
             tracing::warn!("the team's file could not be saved: {e:#}");
         }
@@ -4703,7 +4704,12 @@ impl SessionManager {
         F: std::future::Future<Output = Result<()>> + Send + 'static,
         G: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.create_session_with(req, prepare, on_saved, None, None).await.map(|s| self.named(s))
+        let made = self.create_session_with(req, prepare, on_saved, None, None).await;
+        if made.is_err() {
+            // What a start that failed held for a teammate let go (X127).
+            self.forget_unnamed_rules();
+        }
+        made.map(|s| self.named(s))
     }
 
     /// [`Self::create_session_prepared`], or with `fork` a fork's (X112):
@@ -9565,6 +9571,37 @@ done
         // The one it started is still held until taken over too.
         let err = mgr.create_session(spawn_req(&o.id, "Elsewhere too", None, Some(second.terminals[0]))).await.unwrap_err();
         assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+    }
+
+    /// A session started while the user takes over the one that asked for
+    /// it keeps the rules of the teammate let go; one that fails then
+    /// leaves nothing of them.
+    #[tokio::test]
+    async fn a_session_started_while_its_parent_is_taken_over_keeps_the_rules() {
+        let (repo, home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let first = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        let (m, id) = (mgr.clone(), first.id.clone());
+        let taken_meanwhile = move |_| async move { m.take_over_session(&id).map(|_| ()) };
+        let child = mgr.create_session_prepared(spawn_req(&r.id, "Search tests", None, Some(first.terminals[0])), taken_meanwhile, |_| async {}).await.unwrap();
+        assert_eq!(child.teammate.as_deref(), Some(t.id.as_str()));
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(child.terminals[0]))).await.unwrap_err();
+        assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
+
+        // The same start failing leaves nothing of Mira once no session names her.
+        let (m, id) = (mgr.clone(), child.id.clone());
+        let fails = move |_| async move {
+            m.take_over_session(&id)?;
+            anyhow::bail!("the design could not be copied")
+        };
+        let req = spawn_req(&r.id, "More tests", None, Some(child.terminals[0]));
+        assert_eq!(mgr.create_session_prepared(req, fails, |_| async {}).await.unwrap_err().to_string(), "the design could not be copied");
+        let team = std::fs::read_to_string(home.path().join("team.json")).unwrap();
+        assert!(!team.contains("Mira"), "{team}");
     }
 
     /// A session keeps its teammate's mode after the teammate is let go: a
