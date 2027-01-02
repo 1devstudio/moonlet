@@ -15,6 +15,7 @@
 //! Both roles keep their copies in `~/.moonlet/sync/copies.json`, and the
 //! objects of each base under `refs/moonlet/sync/<copy id>`.
 
+use moonlet_core::open_files::ChildLimit;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -3132,6 +3133,7 @@ impl LiveCopies {
         let out = std::fs::File::create(log)?;
         let err = out.try_clone()?;
         let mut cmd = tokio::process::Command::new(moonlet_core::pty::user_shell());
+        cmd.original_open_files();
         cmd.args(["-lic", command])
             .current_dir(&k.path)
             .env_clear()

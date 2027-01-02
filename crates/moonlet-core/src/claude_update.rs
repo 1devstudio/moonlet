@@ -1,6 +1,7 @@
 //! The installed Claude Code version and `claude update` (X36). Both run
 //! the `claude` agents run: found on the daemon's login-shell PATH.
 
+use crate::open_files::ChildLimit;
 use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
@@ -24,6 +25,7 @@ pub fn parse_version(out: &str) -> Option<String> {
 pub fn command(env: &BTreeMap<String, String>) -> Result<Command> {
     let exe = crate::paths::find_program("claude", env).context("claude not found on PATH")?;
     let mut cmd = Command::new(exe);
+    cmd.original_open_files();
     cmd.env_clear()
         .envs(env)
         .stdin(Stdio::null())

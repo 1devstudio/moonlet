@@ -54,13 +54,50 @@ pub async fn bind(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
+/// How often a failing accept is said.
+const SAY_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+/// Failing accepts, which come ten a second while out of descriptors.
+#[derive(Default)]
+struct AcceptFailures {
+    said_at: Option<std::time::Instant>,
+    /// Failed since the last line.
+    since: u64,
+}
+
+impl AcceptFailures {
+    /// Counts one at `now`. When it is to be said, how many there were
+    /// since the last line, this one with them.
+    fn failed(&mut self, now: std::time::Instant) -> Option<u64> {
+        self.since += 1;
+        if self.said_at.is_some_and(|at| now.duration_since(at) < SAY_AGAIN_AFTER) {
+            return None;
+        }
+        self.said_at = Some(now);
+        Some(std::mem::take(&mut self.since))
+    }
+}
+
 pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener, socket: PathBuf) -> Result<()> {
     let my_uid = nix::unistd::getuid().as_raw();
     let mut shutdown = daemon.shutdown_signal();
+    let mut failures = AcceptFailures::default();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+                let stream = match accepted {
+                    Ok((stream, _)) => stream,
+                    // Out of descriptors, or a client that left again: the
+                    // daemon and its terminals outlive it. Waiting, not
+                    // spinning, while there is no room for the connection.
+                    Err(e) => {
+                        if let Some(times) = failures.failed(std::time::Instant::now()) {
+                            tracing::warn!(times, "cannot accept a connection: {e}");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
                 let peer_pid = match stream.peer_cred() {
                     Ok(cred) if cred.uid() == my_uid => cred.pid().and_then(|p| u32::try_from(p).ok()),
                     other => {
@@ -788,6 +825,18 @@ async fn write_loop<W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failing_accept_is_said_at_once_then_once_a_minute_with_how_often_it_failed() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut failures = AcceptFailures::default();
+        assert_eq!(failures.failed(at(0)), Some(1));
+        assert_eq!(failures.failed(at(100)), None);
+        assert_eq!(failures.failed(at(59_900)), None);
+        assert_eq!(failures.failed(at(60_000)), Some(3));
+        assert_eq!(failures.failed(at(60_100)), None);
+    }
 
     /// What went out, in order: pings, pack chunks and the pack's end.
     async fn written(mut out: tokio::io::DuplexStream) -> Vec<&'static str> {

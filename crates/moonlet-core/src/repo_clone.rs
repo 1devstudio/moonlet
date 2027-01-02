@@ -2,6 +2,7 @@
 //! git, the user's repositories, where a clone goes, and the clone itself
 //! with git's progress.
 
+use crate::open_files::ChildLimit;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -745,6 +746,7 @@ async fn run_clone_watched(
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
     let mut cmd = Command::new(program);
+    cmd.original_open_files();
     cmd.args(args).envs(env.iter().copied());
     for var in [
         "GIT_DIR",

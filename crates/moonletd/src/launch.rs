@@ -1,6 +1,7 @@
 //! Starting the daemon detached from its caller, and capturing the user's
 //! login environment so PTYs and git see the same PATH as a terminal would.
 
+use moonlet_core::open_files::ChildLimit;
 use std::collections::BTreeMap;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -25,6 +26,7 @@ pub async fn ensure_running(socket: &Path) -> Result<()> {
         moonlet_core::paths::ensure_private_dir(dir)?;
     }
     let mut cmd = Command::new(exe);
+    cmd.original_open_files();
     cmd.arg("daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -389,6 +391,7 @@ fn capture_login_environment() -> Capture {
     let shell = moonlet_core::pty::user_shell();
     base.entry("SHELL".into()).or_insert_with(|| shell.clone());
     let child = Command::new(&shell)
+        .original_open_files()
         .args(["-l", "-i", "-c", "/usr/bin/env -0"])
         .env_clear()
         .envs(&base)

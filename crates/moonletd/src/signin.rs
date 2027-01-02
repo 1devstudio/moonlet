@@ -5,6 +5,7 @@
 //! request the browser makes there to the member, which hands it to the
 //! command's port and answers what the command answered.
 
+use moonlet_core::open_files::ChildLimit;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -69,6 +70,7 @@ pub fn parent_in_stat(stat: &str) -> Option<u32> {
 #[cfg(not(target_os = "linux"))]
 async fn listening(port: u16) -> Vec<u32> {
     let out = tokio::process::Command::new("lsof")
+        .original_open_files()
         .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fpn"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -121,6 +123,7 @@ async fn listening(port: u16) -> Vec<u32> {
 #[cfg(not(target_os = "linux"))]
 async fn parent_of(pid: u32) -> Option<u32> {
     let out = tokio::process::Command::new("ps")
+        .original_open_files()
         .args(["-o", "ppid=", "-p", &pid.to_string()])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -667,6 +670,7 @@ impl Approvals {
 /// Whether `check` exits 0 within 10 s, run by `sh` with `env`.
 pub async fn signed_in(check: &str, env: &BTreeMap<String, String>) -> bool {
     let run = tokio::process::Command::new("/bin/sh")
+        .original_open_files()
         .args(["-c", check])
         .env_clear()
         .envs(env)

@@ -1,6 +1,7 @@
 //! Git operations, run with the git CLI on the host that owns the work tree
 //! (D1, D2, A4). The same code serves local and remote hosts.
 
+use crate::open_files::ChildLimit;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,6 +38,7 @@ pub(crate) async fn run_raw(
 /// variables cleared, then `env`, never asking anything.
 pub(crate) fn command(program: &str, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(program);
+    cmd.original_open_files();
     // Repository-location variables inherited from whoever started the
     // daemon (a git hook, say) would point every call at another repo.
     for var in [

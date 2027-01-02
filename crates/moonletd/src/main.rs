@@ -138,6 +138,8 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // Before anything opens a file; logged once the daemon has its log.
+    let open_files = moonlet_core::open_files::raise();
     // A release build ignores the test seams, whoever starts it with them.
     // SAFETY: no other thread exists yet.
     unsafe { moonlet_core::seams::drop_in_release() };
@@ -159,7 +161,7 @@ fn main() -> Result<()> {
         .enable_all()
         .build()?;
     match cli.cmd.unwrap_or(Cmd::Daemon { handoff: None, boot: false }) {
-        Cmd::Daemon { handoff, .. } => run_daemon(rt, socket, handoff),
+        Cmd::Daemon { handoff, .. } => run_daemon(rt, socket, handoff, open_files),
         Cmd::Upgrade => rt.block_on(upgrade::request_upgrade(&socket, std::env::current_exe()?)),
         Cmd::Restart { force } => match rt.block_on(restart::restart(&socket, std::env::current_exe()?, force))? {
             restart::Outcome::Restarted => Ok(()),
@@ -247,8 +249,14 @@ fn run_daemon(
     rt: tokio::runtime::Runtime,
     socket: PathBuf,
     handoff: Option<PathBuf>,
+    open_files: std::io::Result<Option<(u64, u64)>>,
 ) -> Result<()> {
     init_logging();
+    match open_files {
+        Ok(Some((old, new))) => tracing::info!(old, new, "raised the open-file limit"),
+        Ok(None) => {}
+        Err(e) => tracing::warn!("cannot raise the open-file limit: {e}"),
+    }
     // A panic says where it happened, never its words: they may quote a
     // page of the team's wiki or another file (X142 10c).
     std::panic::set_hook(Box::new(|info| {
@@ -257,14 +265,17 @@ fn run_daemon(
         // Not `eprintln!`: it panics itself when stderr cannot be written,
         // and a panic in here ends the daemon.
         use std::io::Write;
-        let _ = writeln!(std::io::stderr(), "thread '{}' panicked at {at}", thread.name().unwrap_or("<unnamed>"));
+        let thread = thread.name().unwrap_or("<unnamed>");
+        let _ = writeln!(std::io::stderr(), "thread '{thread}' panicked at {at}");
+        // And in moonletd.log: a daemon launchd started has no stderr.
+        tracing::error!("thread '{thread}' panicked at {at}");
     }));
     // A dead client must never kill the daemon.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
-    rt.block_on(async move {
+    let served: Result<()> = rt.block_on(async move {
         let mut handoff = handoff;
         let mut bound = None;
         let mut from_boot = None;
@@ -456,8 +467,19 @@ fn run_daemon(
         if !boot::started_at_boot() {
             daemon.chats.start_waiting();
         }
+        // Tests: a daemon that ends by itself while serving.
+        match std::env::var("MOONLET_TEST_END_SERVING").as_deref() {
+            Ok("error") => anyhow::bail!("the test ended it"),
+            Ok("panic") => panic!("the test ended it"),
+            _ => {}
+        }
         server::serve(daemon, listener, socket).await
-    })?;
+    });
+    // In moonletd.log too, not only on the stderr `main` prints it to.
+    if let Err(e) = &served {
+        tracing::error!("moonletd stops: {e:#}");
+    }
+    served?;
     tracing::info!("moonletd stopped");
     // After a handoff the PTYs live on in the new daemon; otherwise exiting
     // drops every PTY master and sessions end with SIGHUP.

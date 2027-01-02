@@ -3,6 +3,7 @@
 //! worktree on its own branch plus the terminals running in it. State is
 //! persisted to `~/.moonlet/state.json` so it survives daemon restarts.
 
+use crate::open_files::ChildLimit;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -5107,6 +5108,7 @@ impl SessionManager {
             && Path::new(&ws.path).exists()
         {
             let mut cmd = tokio::process::Command::new(user_shell());
+            cmd.original_open_files();
             cmd.args(["-lc", &script])
                 .current_dir(&ws.path)
                 .envs(self.script_env(&ws, &repo))

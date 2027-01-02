@@ -7,6 +7,7 @@
 //! to `ssh <host> moonletd proxy` on one of the desktop app's SSH hosts.
 //! Settings live in `~/.moonlet/mobile.json`; only token hashes are kept.
 
+use moonlet_core::open_files::ChildLimit;
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
@@ -123,6 +124,7 @@ const ASK_AGAIN: Duration = Duration::from_secs(2);
 /// `tailscale status --json` from `program`: `Err(())` when it cannot run.
 async fn tailscale_status(program: &std::path::Path) -> Result<Vec<u8>, ()> {
     let run = tokio::process::Command::new(program)
+        .original_open_files()
         .args(["status", "--json"])
         // The app's executable acts as the CLI only when told to.
         .env("TAILSCALE_BE_CLI", "1")

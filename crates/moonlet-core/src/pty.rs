@@ -5,6 +5,7 @@
 //! `SCM_RIGHTS` during a live upgrade. A process adopted that way is not our
 //! child, so exit is detected by EOF/EIO on the master plus `kill(pid, 0)`.
 
+use crate::open_files::ChildLimit;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
@@ -56,6 +57,7 @@ impl Pty {
         let stderr = Stdio::from(slave);
 
         let mut cmd = Command::new(&spec.program);
+        cmd.original_open_files();
         cmd.args(&spec.args)
             .current_dir(&spec.cwd)
             .stdin(stdin)

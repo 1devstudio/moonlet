@@ -33,6 +33,7 @@ pub mod identity;
 pub mod leftovers;
 pub mod job_summary;
 pub mod node;
+pub mod open_files;
 pub mod paths;
 pub mod pr_cache;
 pub mod pr_links;

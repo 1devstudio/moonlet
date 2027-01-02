@@ -2,6 +2,7 @@
 //! running one. Without `--force` its terminals are handed over (S3); with
 //! it, a stuck daemon is killed and a new one started.
 
+use moonlet_core::open_files::ChildLimit;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -136,6 +137,7 @@ fn moonletd_pid(pid: i32) -> Option<i32> {
 /// A field of `ps -o` for `pid`; none when there is no such process.
 fn ps(pid: i32, field: &str) -> Option<String> {
     let out = std::process::Command::new("/bin/ps")
+        .original_open_files()
         .args(["-p", &pid.to_string(), "-o", &format!("{field}=")])
         .output()
         .ok()?;
