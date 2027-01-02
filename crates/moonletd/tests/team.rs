@@ -733,3 +733,69 @@ async fn the_hooks_of_an_agent_being_ended_are_still_heard() {
     assert_eq!(agent.child_calls(methods::SESSION_PR_CREATED, pr).await, Ok(json!(true)));
     assert!(agent.lives(), "it was asked too late");
 }
+
+/// Mira, hired into `workspace` for `project` alone, and the agent of a
+/// session her chat's agent started there.
+async fn miras_session(d: &Daemon, workspace: &str, project: &Project) -> (Teammate, serde_json::Value, Agent) {
+    let mira: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": workspace, "name": "Mira", "role": "CTO", "project_ids": [project.id], "all_projects": false})).await;
+    let chat: serde_json::Value = d.call(methods::TEAM_CHAT, json!({"id": mira.id})).await;
+    let chat = Agent::of(d.home.path(), chat["chat"].as_u64().unwrap()).await;
+    let session = chat.calls(methods::SESSION_CREATE, json!({"project_id": project.id, "name": "Search", "agent": "claude"})).await.unwrap();
+    assert_eq!(session["teammate"], json!(mira.id));
+    let agent = Agent::of(d.home.path(), session["terminals"][0].as_u64().unwrap()).await;
+    (mira, session, agent)
+}
+
+/// What the session's `agent` reaches: whether it may start a session in
+/// `site`, and the names of the sessions it lists.
+async fn reaches(agent: &Agent, site: &Project) -> (Result<serde_json::Value, String>, Vec<serde_json::Value>) {
+    let made = agent.calls(methods::SESSION_CREATE, json!({"project_id": site.id, "name": "Elsewhere"})).await.map(|s| s["name"].clone());
+    let sessions = agent.calls(methods::SESSION_LIST, json!({})).await.unwrap();
+    (made, sessions.as_array().unwrap().iter().map(|s| s["name"].clone()).collect())
+}
+
+/// A session keeps its teammate's rules after the teammate is let go: its
+/// agent, not being ended, reaches the teammate's projects alone, its
+/// hook still links its PR, no agent takes it over, and once the user
+/// does, it reaches every project.
+#[tokio::test]
+async fn a_sessions_agent_keeps_its_teammates_rules_after_the_teammate_is_let_go() {
+    let (d, ws) = with_callers().await;
+    let (jaunt, site) = (jaunt(&d).await, project(&d, "site").await);
+    let noa: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Noa", "role": "QA"})).await;
+    let noas: serde_json::Value = d.call(methods::TEAM_CHAT, json!({"id": noa.id})).await;
+    let noas = Agent::of(d.home.path(), noas["chat"].as_u64().unwrap()).await;
+    let (mira, session, agent) = miras_session(&d, &ws, &jaunt).await;
+    let users: serde_json::Value = d.call(methods::SESSION_CREATE, json!({"project_id": site.id, "name": "Filters", "agent": "claude"})).await;
+    let users = Agent::of(d.home.path(), users["terminals"][0].as_u64().unwrap()).await;
+    let held = (Err("Mira may not work in site".to_string()), vec![json!("Search")]);
+    assert_eq!(reaches(&agent, &site).await, held);
+
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    assert_eq!(reaches(&agent, &site).await, held);
+    let made = agent.calls(methods::SESSION_CREATE, json!({"project_id": jaunt.id, "name": "Search tests"})).await.unwrap();
+    assert_eq!((made["name"].clone(), made["teammate"].clone()), (json!("Search tests"), json!(mira.id)));
+    let pr = json!({"session": session["id"], "terminal": agent.terminal, "command": "gh pr view", "stdout": ""});
+    assert_eq!(agent.child_calls(methods::SESSION_PR_CREATED, pr).await, Ok(json!(true)));
+    let take = json!({"id": session["id"]});
+    for other in [&agent, &noas, &users] {
+        assert_eq!(other.calls(methods::TEAM_TAKE_OVER, take.clone()).await, Err("only the moonlet app does that".to_string()));
+    }
+    assert!(agent.lives());
+
+    let _: serde_json::Value = d.call(methods::TEAM_TAKE_OVER, take).await;
+    let (made, sessions) = reaches(&agent, &site).await;
+    assert_eq!((made, sessions.contains(&json!("Filters"))), (Ok(json!("Elsewhere")), true));
+}
+
+/// The same when the teammate let go was the last of the team.
+#[tokio::test]
+async fn a_sessions_agent_keeps_its_teammates_rules_after_the_last_teammate_is_let_go() {
+    let (d, ws) = with_callers().await;
+    let (jaunt, site) = (jaunt(&d).await, project(&d, "site").await);
+    let (mira, _session, agent) = miras_session(&d, &ws, &jaunt).await;
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    let team: Vec<Teammate> = d.call(methods::TEAM_LIST, json!({})).await;
+    assert!(team.is_empty());
+    assert_eq!(reaches(&agent, &site).await, (Err("Mira may not work in site".to_string()), vec![json!("Search")]));
+}

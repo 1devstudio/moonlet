@@ -3552,4 +3552,29 @@ mod tests {
         every.all_projects = true;
         assert_eq!(follow(&every, Some(&Teammate { all_projects: false, ..every.clone() }), "book"), at_once, "every project taken");
     }
+
+    /// A team's file written before a let go kept anything of the teammate
+    /// (captured on 21299281b) still reads, and its teammate is let go.
+    #[test]
+    fn a_team_file_of_an_earlier_version_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("team.json");
+        std::fs::write(&file, r#"{
+  "teammates": [
+    {
+      "id": "t1", "workspace": "w1", "name": "Mira", "role": "CTO", "instructions": "", "color": "clay",
+      "model": null, "effort": null, "mode": null, "project_ids": ["p1"], "all_projects": false,
+      "paused": false, "board_changes": false, "max_sessions": 4, "spend_per_day": 20.0,
+      "spent_today": 0.0, "at_limit": false, "chat": null, "hired_at": 1, "runs_here": true
+    }
+  ],
+  "tokens": {}, "asks": [], "asks_made": 0, "queue_made": 0, "requests_made": 0, "activity": [],
+  "queue": [], "spend": {}, "routines_made": 0, "nights": {}, "channel_chats": [],
+  "waiting_wakes": [], "channel_spend": {}
+}"#).unwrap();
+        let team = Team::load(file.clone());
+        assert_eq!(team.list().into_iter().map(|t| (t.id, t.name, t.project_ids)).collect::<Vec<_>>(), [("t1".to_string(), "Mira".to_string(), vec!["p1".to_string()])]);
+        team.let_go("t1").unwrap();
+        assert!(Team::load(file).list().is_empty());
+    }
 }
