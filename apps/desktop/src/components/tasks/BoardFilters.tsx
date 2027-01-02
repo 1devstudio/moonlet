@@ -76,7 +76,7 @@ function Popover({ anchor, onClose, align = "right", children }: { anchor: RefOb
   );
 }
 
-const PANEL = "rounded-xl border border-border-strong bg-[#232323] shadow-2xl";
+const PANEL = "rounded-xl border border-border-strong bg-popover shadow-2xl";
 const ROW = "flex w-full items-center gap-2.5 rounded-md px-2.5 py-[6px] text-left ui-text-13";
 
 /** A field's values with "Filter…": each with its glyph, count and a check when picked; a click picks or unpicks it, and the list stays. */

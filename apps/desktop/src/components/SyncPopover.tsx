@@ -114,7 +114,7 @@ function SyncPopover({ anchorKey, copy, s }: { anchorKey: string; copy: Copy; s:
     setLog(logTail(f?.content ?? "", !!f?.truncated));
   };
   return createPortal(
-    <div ref={panel} role="dialog" aria-label="Keep in sync" style={style} className="z-50 flex flex-col gap-3 overflow-y-auto rounded-xl border border-border-strong bg-[#232323] p-3 shadow-2xl">
+    <div ref={panel} role="dialog" aria-label="Keep in sync" style={style} className="z-50 flex flex-col gap-3 overflow-y-auto rounded-xl border border-border-strong bg-popover p-3 shadow-2xl">
       <div className="flex items-start gap-2">
         <span className="min-w-0 flex-1 ui-text-13 text-fg">{syncLine(copy, { branch: s.branch, home, path: false, link: link ?? undefined })}</span>
         {paused && (
@@ -227,7 +227,7 @@ function SyncPopover({ anchorKey, copy, s }: { anchorKey: string; copy: Copy; s:
               </Button>
             )}
           </span>
-          {log !== null && <pre className="max-h-48 overflow-auto rounded-lg bg-[#1a1a1a] p-2 font-mono ui-text-11.5 text-muted">{log}</pre>}
+          {log !== null && <pre className="max-h-48 overflow-auto rounded-lg bg-panel-2 p-2 font-mono ui-text-11.5 text-muted">{log}</pre>}
         </div>
       )}
       <div className="border-t border-border pt-2">

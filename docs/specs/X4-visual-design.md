@@ -24,6 +24,17 @@ moonlet's look matches the reference: a neutral near-black UI with Claude's oran
 | `error` | `#ef5f5f` | Failed |
 | `add` / `del` | `#3ecf6e` / `#ef5f5f` | Only in summaries; per-row counts are muted |
 | `merged` | `#a371f7` | A merged pull request (GitHub's purple). Open PRs use `done`, closed PRs use `error` |
+| `popover` / `popover-hover` | `#232323` / `#2c2c2c` | Menus and popovers / a checked option in one |
+| `fg-soft` | `#cfcfcf` | Resting row text in lists and nav |
+| `on-fill` | `#121212` | Text on a coloured fill |
+| `warn-bg` / `warn-border` | `#2a2210` / `#4a3b17` | Warning boxes |
+| `error-bg` / `-hover` / `-soft` | `#2a1416` / `#3a1b1e` / `#1c1213` | Error boxes and danger buttons / their hover / a failed or destructive block |
+| `error-border` | `#5a2a2e` | Borders of those |
+| `info-bg` / `info-bg-soft` | `rgba(91,156,255,0.16)` / `0.12` | Design mode: selected control / hand-edits pill |
+| `info-fg` / `info-fg-strong` | `#8db8ff` / `#cfe0ff` | Text on those |
+| `edited` | `#e8a24f` | Design inspector: a value changed by hand |
+| `blocked-wash` / `blocked-tint` | `rgba(242,201,76,0.05)` / `0.1` | Faint yellow fills behind something that needs the user |
+| `cat-todo` / `cat-progress` / `cat-review` | `#4a4a4a` / `#7d7d7d` / `#b5b5b5` | Board category bars |
 
 ## Layout and components
 

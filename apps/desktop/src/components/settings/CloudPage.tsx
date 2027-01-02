@@ -244,7 +244,7 @@ export function CloudPage() {
                     {failing.map(
                       ({ m, e }) =>
                         e && (
-                          <div key={m.id} className="flex items-center gap-3 bg-[#1c1213] px-4 py-3">
+                          <div key={m.id} className="flex items-center gap-3 bg-error-bg-soft px-4 py-3">
                             <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-error" />
                             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                               <span className="ui-text-12.5 text-error">{e.text}</span>
