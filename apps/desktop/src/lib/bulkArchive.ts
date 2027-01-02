@@ -3,7 +3,7 @@
 // or stopped. Pure, as the single archive prompt in confirmOptions.ts is.
 
 import type { BulkSession, ConfirmOptions } from "./confirmOptions";
-import { archiveFlags, unpushedView, type ArchivePlan } from "./gitSettings";
+import { archiveFlags, commitLines, lostCommits, unpushedView, type ArchivePlan } from "./gitSettings";
 import type { AgentState, SessionProcesses, UnpushedWork } from "./protocol";
 import { stoppedByStopAll } from "./sessionProcesses";
 
@@ -15,6 +15,9 @@ export interface BulkArchiveItem {
   where: string;
   state: AgentState | null;
   plan: ArchivePlan;
+  /** Its host's "Warn before losing unpushed work" (default on): off, only
+   *  commits that exist nowhere else are listed. */
+  warn?: boolean;
   work: UnpushedWork | null;
   running: SessionProcesses | null;
 }
@@ -23,17 +26,16 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /** Work only on this machine the archive would take, as X55 counts it. */
 function onlyHere(i: BulkArchiveItem): { files: number; commits: number; canPush: boolean } | null {
-  const view = i.work && unpushedView(i.work, i.plan, "", "");
+  const view = i.work && unpushedView(i.work, i.plan, "", "", i.warn ?? true);
   if (!view) return null;
   const files = view.files.length + view.more;
-  const commits = i.plan.removeWorktree || i.plan.branch !== "keep" ? i.work!.commits : 0;
-  return { files, commits, canPush: view.canPush };
+  return { files, commits: lostCommits(i.work!, i.plan, i.warn ?? true), canPush: view.canPush };
 }
 
 function note(i: BulkArchiveItem): { note: string; warn: boolean } {
   const lost = onlyHere(i);
   if (lost) {
-    const parts = [...(lost.files ? [plural(lost.files, "uncommitted file", "uncommitted files")] : []), ...(lost.commits ? [`${plural(lost.commits, "commit", "commits")} not pushed`] : [])];
+    const parts = [...(lost.files ? [plural(lost.files, "uncommitted file", "uncommitted files")] : []), ...commitLines(i.work!, i.plan, i.warn ?? true, "not pushed")];
     return { note: parts.join(", "), warn: true };
   }
   if (i.state === "working") return { note: "agent working, stops", warn: true };
@@ -74,7 +76,8 @@ function lostLine(items: BulkArchiveItem[], push: string): string {
   const one = lost[0];
   const work = [...(one.here.files ? [plural(one.here.files, "uncommitted file", "uncommitted files")] : []), ...(one.here.commits ? [plural(one.here.commits, "commit", "commits")] : [])].join(" and ");
   const what = lost.length === 1 ? `${one.i.name} has ${work} only on ${one.i.where}` : `${lost.length} sessions have work only on their host`;
-  return canPush ? ` ${what}: ${push} saves them to origin first.` : ` ${what}: commit them to push them first.`;
+  if (canPush) return ` ${what}: ${push} saves them to origin first.`;
+  return lost.some((l) => l.here.files) ? ` ${what}: commit them to push them first.` : ` ${what}: put them on a branch to push them first.`;
 }
 
 /** The confirm for archiving `items` at once (X106). */
@@ -88,7 +91,7 @@ export function bulkArchivePrompt(items: BulkArchiveItem[]): ConfirmOptions & { 
     action: lost.length ? "Archive anyway" : `Archive ${items.length}`,
     variant: (checked) => (lost.length || deletes(checked) ? "danger" : "primary"),
     ...(items.some((i) => i.plan.branch === "ask") && { checkbox: { label: "Also delete the branches" } }),
-    ...(lost.length > 0 && { alt: lost.every((l) => l.canPush) ? { label: push } : { label: push, disabled: "Commit the changes first" } }),
+    ...(lost.length > 0 && { alt: lost.every((l) => l.canPush) ? { label: push } : { label: push, disabled: lost.some((l) => l.files) ? "Commit the changes first" : "Put the commits on a branch first" } }),
     sessions: items.map((i) => ({ name: i.name, state: i.state, ...note(i) })),
   };
 }

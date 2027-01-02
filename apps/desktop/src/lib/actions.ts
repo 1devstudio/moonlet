@@ -378,16 +378,16 @@ export async function archiveSession(target?: { host: string; ws: Session }) {
   const c = target ?? current();
   if (!c) return;
   const s = useStore.getState();
-  const { git, plan, params, found } = archiveLookup(c);
+  const { git, plan, params, found, asks } = archiveLookup(c);
   // Work only on this machine that the archive would take (X55).
   // A copy's work is on the member running it (X88).
   const where = c.host === "local" ? "this Mac" : (s.hosts[c.host]?.label ?? c.ws.owner?.name ?? c.host);
   // The prompt opens at once and fills in what the host found (X55).
   const prompt = found.then(([work, running]) => {
-    const view = work && unpushedView(work, plan, c.ws.branch, where);
+    const view = work && unpushedView(work, plan, c.ws.branch, where, git.warn_unpushed);
     return withRunning(view ? unpushedPrompt(c.ws.name, plan, view) : archivePrompt(c.ws.name, plan), runningLine(running));
   });
-  const checking = git.warn_unpushed ? "Checking for unpushed work…" : "Checking what still runs…";
+  const checking = asks ? "Checking for unpushed work…" : "Checking what still runs…";
   const answer = await askConfirm({ ...archivePrompt(c.ws.name, plan), checking }, prompt);
   if (!answer) return;
   const [, running] = await found;
@@ -405,8 +405,10 @@ export async function archiveSession(target?: { host: string; ws: Session }) {
 }
 
 /** What archiving session `c` would do by its host's Git settings (X55),
- * and what the host finds: its work only there (when the settings warn) and
- * what still runs in it beyond its tabs (X83), each null when it can't say. */
+ * and what the host finds: its work only there and what still runs in it
+ * beyond its tabs (X83), each null when it can't say. The work is asked
+ * (`asks`) when the settings warn, and whenever the folder goes: commits
+ * that exist nowhere else are listed whatever the settings say. */
 function archiveLookup(c: PickedSession) {
   const s = useStore.getState();
   const base = s.projects[c.host]?.find((p) => p.id === c.ws.project_id)?.base_branch ?? c.ws.base;
@@ -414,14 +416,15 @@ function archiveLookup(c: PickedSession) {
   const pr = s.prs[sesKey(c.host, c.ws.id)];
   const plan = archivePlan(git, pr?.state, c.ws.branch, base);
   const params = unpushedParams(c.ws, pr);
+  const asks = git.warn_unpushed || plan.removeWorktree;
   const found = Promise.all([
-    git.warn_unpushed ? rpc<UnpushedWork>(c.host, M.gitUnpushed, params).catch(() => null) : null,
+    asks ? rpc<UnpushedWork>(c.host, M.gitUnpushed, params).catch(() => null) : null,
     rpc<SessionProcesses>(c.host, M.sessionProcesses, { id: c.ws.id }).then(
       (r) => (Array.isArray(r?.processes) && Array.isArray(r?.leftovers) ? r : null),
       () => null,
     ),
   ]);
-  return { git, plan, params, found };
+  return { git, plan, params, found, asks };
 }
 
 /** Archive for several sessions at once (X106): one confirm listing them
@@ -440,10 +443,10 @@ export async function archiveSessions(picked: PickedSession[]) {
     state: sessionState(s, c.host, c.ws.id),
     where: c.host === "local" ? "this Mac" : (s.hosts[c.host]?.label ?? c.ws.owner?.name ?? c.host),
   }));
-  const asItem = (x: (typeof sessions)[number], work: UnpushedWork | null, running: SessionProcesses | null): BulkArchiveItem => ({ name: x.c.ws.name, where: x.where, state: x.state, plan: x.plan, work, running });
+  const asItem = (x: (typeof sessions)[number], work: UnpushedWork | null, running: SessionProcesses | null): BulkArchiveItem => ({ name: x.c.ws.name, where: x.where, state: x.state, plan: x.plan, warn: x.git.warn_unpushed, work, running });
   const hostAnswers = Promise.all(sessions.map((x) => x.found));
   const prompt = hostAnswers.then((all) => bulkArchivePrompt(sessions.map((x, i) => asItem(x, all[i][0], all[i][1]))));
-  const checking = sessions.some((x) => x.git.warn_unpushed) ? "Checking for unpushed work…" : "Checking what still runs…";
+  const checking = sessions.some((x) => x.asks) ? "Checking for unpushed work…" : "Checking what still runs…";
   const answer = await askConfirm({ ...bulkArchivePrompt(sessions.map((x) => asItem(x, null, null))), checking }, prompt);
   if (!answer) return;
   useStore.setState({ pick: NO_PICK });
@@ -456,7 +459,7 @@ export async function archiveSessions(picked: PickedSession[]) {
   });
   await runPooled(sessions, BULK_LIMIT, async (x, i) => {
     const [work, running] = all[i];
-    const pushes = !!answer.alt && !!work && !!unpushedView(work, x.plan, x.c.ws.branch, "");
+    const pushes = !!answer.alt && !!work && !!unpushedView(work, x.plan, x.c.ws.branch, "", x.git.warn_unpushed);
     if (pushes) {
       try {
         await rpc(x.c.host, M.gitPush, x.params);

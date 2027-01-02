@@ -17,7 +17,7 @@ import { checksDot } from "../lib/checks";
 import { continueFailed, continueOffer, continueWait, readOnlyLine } from "../lib/copies";
 import { dismissNote, useHeld } from "../lib/held";
 import { parseCopyHost } from "@desktop/lib/copyHost";
-import { archiveSheet, archivedNote } from "../lib/archive";
+import { archiveAsks, archiveSheet, archivedNote } from "../lib/archive";
 import { useBusy } from "../lib/busy";
 import { CHECK_COLOR } from "../lib/palette";
 import { Sheet } from "../components/Sheet";
@@ -50,15 +50,19 @@ export function ArchiveSheet({ host, session, pr, onClose }: { host: string; ses
   const d = useApp((s) => s.data[host]);
   const hostLabel = useApp((s) => session.owner?.name ?? s.hosts[host]?.label ?? host);
   const git = d?.git ?? null;
-  const warn = git?.warn_unpushed ?? true;
+  const base = d?.projects.find((p) => p.id === session.project_id)?.base_branch ?? session.base;
+  const asks = archiveAsks({ session, base, git, prState: pr?.state });
   // undefined while git.unpushed runs; null when not asked.
-  const [work, setWork] = useState<UnpushedWork | null | "failed" | undefined>(warn ? undefined : null);
+  const [work, setWork] = useState<UnpushedWork | null | "failed" | undefined>(asks ? undefined : null);
   const [checked, setChecked] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const { busy, error, run } = useBusy();
   const params = unpushedParams(session, pr);
   useEffect(() => {
-    if (!warn) return;
+    if (!asks) {
+      setWork(null);
+      return;
+    }
     // The PR can load after the sheet opens: only the latest answer counts.
     let live = true;
     setWork(undefined);
@@ -68,8 +72,7 @@ export function ArchiveSheet({ host, session, pr, onClose }: { host: string; ses
     return () => {
       live = false;
     };
-  }, [host, params.path, params.branch, params.merged_head, warn]);
-  const base = d?.projects.find((p) => p.id === session.project_id)?.base_branch ?? session.base;
+  }, [host, params.path, params.branch, params.merged_head, asks]);
   const sheet = archiveSheet({ session, base, git, prState: pr?.state, work: work ?? null, hostLabel });
   const archive = (push: boolean) =>
     run(async () => {

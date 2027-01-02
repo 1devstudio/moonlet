@@ -72,6 +72,24 @@ describe("archiveSessions (X106)", () => {
     expect(useStore.getState().pick).toEqual({ keys: [], anchor: null });
   });
 
+  it("lists commits that exist nowhere else with the warning off, when the branch is deleted (X55)", async () => {
+    useStore.setState({ gitSettings: { local: { ...DEFAULT_GIT_SETTINGS, archive_branch: "always", warn_unpushed: false } } });
+    reply = { ok: false, checked: false };
+    daemon.rpc.mockImplementation(async (_h: string, method: string, params: { path?: string }) => {
+      if (method === "git.unpushed") return { files: [{ status: "M", path: "a.ts" }], commits: params.path === "/w/s1" ? 2 : 0, off_branch: 0, upstream: null };
+      if (method === "session.processes") return { processes: [], leftovers: [] };
+      return true;
+    });
+    const done = archiveSessions([
+      { host: "local", ws },
+      { host: "local", ws: s2 },
+    ]);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(asked?.alt).toEqual({ label: "Push 1, then archive all" });
+    expect((asked as { sessions?: { note: string }[] })?.sessions?.map((x) => x.note)).toEqual(["2 commits not pushed", ""]);
+  });
+
   it("archives at most 5 at once, every row showing the archive scene from the start", async () => {
     const seven = Array.from({ length: 7 }, (_, i): Session => ({ ...ws, id: `p${i}`, name: `p${i}`, branch: `moonlet/p${i}`, path: `/w/p${i}` }));
     useStore.setState({ sessions: { local: seven } });
@@ -151,8 +169,8 @@ describe("archiveSession", () => {
     expect(archived()).toEqual([]);
   });
 
-  it("says it checks what still runs when the unpushed-work warning is off (X55)", async () => {
-    useStore.setState({ gitSettings: { local: { ...DEFAULT_GIT_SETTINGS, archive_branch: "ask", warn_unpushed: false } } });
+  it("says it checks what still runs when nothing can be lost (X55)", async () => {
+    useStore.setState({ gitSettings: { local: { ...DEFAULT_GIT_SETTINGS, archive_worktree: "keep", warn_unpushed: false } } });
     daemon.rpc.mockImplementation((_h: string, method: string) => (method === "session.processes" ? new Promise(() => {}) : Promise.resolve(true)));
     void archiveSession();
     await vi.advanceTimersByTimeAsync(0);
@@ -321,12 +339,22 @@ describe("archiveSession", () => {
     expect(archived()).toEqual([]);
   });
 
-  it("doesn't look for unpushed work with the warning off (X55)", async () => {
-    useStore.setState({ gitSettings: { local: { ...DEFAULT_GIT_SETTINGS, archive_branch: "ask", warn_unpushed: false } } });
+  it("doesn't look for unpushed work with the warning off and the folder kept (X55)", async () => {
+    useStore.setState({ gitSettings: { local: { ...DEFAULT_GIT_SETTINGS, archive_worktree: "keep", warn_unpushed: false } } });
     const done = archiveSession();
     await vi.runAllTimersAsync();
     await done;
     expect(daemon.rpc.mock.calls.map((c) => c[1])).toEqual(["session.processes", "session.archive"]);
+  });
+
+  it("lists commits that exist nowhere else with the warning off, not the files (X55)", async () => {
+    useStore.setState({ gitSettings: { local: { ...DEFAULT_GIT_SETTINGS, archive_branch: "always", warn_unpushed: false } } });
+    answers(true, { files: [{ status: "M", path: "src/app.ts" }], commits: 2, off_branch: 0, upstream: "origin/moonlet/s1" });
+    reply = { ok: false, checked: false };
+    await archiveSession();
+    await vi.runAllTimersAsync();
+    expect(asked?.action).toBe("Archive anyway");
+    expect(asked?.unpushed).toEqual({ heading: "This work is only on this Mac", files: [], more: 0, summary: "2 commits not pushed to origin/moonlet/s1", canPush: true });
   });
 
   it("does nothing when the modal is cancelled", async () => {

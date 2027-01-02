@@ -77,13 +77,14 @@ export function archivePrompt(name: string, plan: ArchivePlan = ASK): ConfirmOpt
 }
 
 /** The archive prompt with work that would be lost (X55): "Archive anyway",
- * and "Push, then archive" when pushing saves it all. */
+ * and "Push, then archive" when pushing saves it all, else saying what to
+ * do first. */
 export function unpushedPrompt(name: string, plan: ArchivePlan, view: UnpushedView): ConfirmOptions {
   return {
     ...archivePrompt(name, plan),
     action: "Archive anyway",
     variant: "danger",
-    alt: view.canPush ? { label: "Push, then archive" } : { label: "Push, then archive", disabled: "Commit the changes first" },
+    alt: view.canPush ? { label: "Push, then archive" } : { label: "Push, then archive", disabled: view.files.length ? "Commit the changes first" : "Put the commits on a branch first" },
     unpushed: view,
   };
 }

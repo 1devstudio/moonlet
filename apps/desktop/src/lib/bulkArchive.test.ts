@@ -47,6 +47,47 @@ describe("bulkArchivePrompt (X106)", () => {
     ]);
   });
 
+  it("lists commits that exist nowhere else with the warning off, when the branch is deleted", () => {
+    const removeDelete: ArchivePlan = { removeWorktree: true, branch: "delete", why: "policy", remote: false };
+    const files = [{ status: "M", path: "src/Cart.tsx" }];
+    const prompt = bulkArchivePrompt([
+      { name: "Rate-limit webhook retries", state: "done", plan: removeDelete, where: "this Mac", warn: false, work: { files, commits: 2, off_branch: 0, upstream: null }, running: null },
+      { name: "Fix footer links", state: "done", plan: removeKeep, where: "this Mac", warn: false, work: { files, commits: 3, off_branch: 0, upstream: null }, running: null },
+    ]);
+    expect(prompt.action).toBe("Archive anyway");
+    expect(prompt.alt).toEqual({ label: "Push 1, then archive all" });
+    expect(confirmView(prompt, false).message).toBe(
+      "Their terminals stop and their worktree folders are removed. 1 of their branches is deleted, the others kept. Rate-limit webhook retries has 2 commits only on this Mac: Push 1, then archive all saves them to origin first.",
+    );
+    expect(prompt.sessions).toEqual([
+      { name: "Rate-limit webhook retries", state: "done", note: "2 commits not pushed", warn: true },
+      { name: "Fix footer links", state: "done", note: "done", warn: false },
+    ]);
+  });
+
+  it("notes commits kept with the branch while the warning is on, and those lost only with a deleted branch", () => {
+    const prompt = bulkArchivePrompt([
+      { name: "Fix footer links", state: "done", plan: removeKeep, where: "this Mac", work: { files: [], commits: 2, off_branch: 0, upstream: null }, running: null },
+      { name: "Changelog page", state: "done", plan: removeAsk, where: "this Mac", warn: false, work: { files: [], commits: 1, off_branch: 0, upstream: null }, running: null },
+    ]);
+    expect(prompt.sessions).toEqual([
+      { name: "Fix footer links", state: "done", note: "2 commits not pushed", warn: true },
+      { name: "Changelog page", state: "done", note: "1 commit not pushed, lost if the branch is deleted", warn: true },
+    ]);
+    const detached = bulkArchivePrompt([{ name: "Changelog page", state: "done", plan: removeAsk, where: "this Mac", work: { files: [], commits: 3, off_branch: 2, upstream: null }, running: null }, { name: "Fix footer links", state: "done", plan: removeKeep, where: "this Mac", work: null, running: null }]);
+    expect(detached.sessions[0].note).toBe("1 commit not pushed, lost if the branch is deleted, 2 commits on no branch");
+  });
+
+  it("can't push first while a session's commits are on no branch", () => {
+    const prompt = bulkArchivePrompt([
+      { name: "Fix footer links", state: "done", plan: removeKeep, where: "this Mac", warn: false, work: { files: [], commits: 3, off_branch: 1, upstream: null }, running: null },
+      { name: "Changelog page", state: "done", plan: removeKeep, where: "this Mac", work: { files: [], commits: 0, off_branch: 0, upstream: null }, running: null },
+    ]);
+    expect(prompt.alt).toEqual({ label: "Push 1, then archive all", disabled: "Put the commits on a branch first" });
+    expect(confirmView(prompt, false).message).toBe("Their terminals stop and their worktree folders are removed. Branches are kept. Fix footer links has 1 commit only on this Mac: put them on a branch to push them first.");
+    expect(prompt.sessions[0].note).toBe("1 commit on no branch");
+  });
+
   it("can't push first while a session has uncommitted files", () => {
     const prompt = bulkArchivePrompt([
       { name: "Fix checkout button on mobile", state: "blocked", plan: removeKeep, where: "this Mac", work: { files: [{ status: "M", path: "src/Cart.tsx" }, { status: "?", path: "src/new.ts" }], commits: 1, upstream: null }, running: null },
