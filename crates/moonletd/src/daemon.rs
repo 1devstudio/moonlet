@@ -8425,7 +8425,8 @@ impl Daemon {
             // Its worktree, where it is, becomes the live copy (X60): the
             // new owner's files replace the ones there, whose gap was kept;
             // one changed there since that look keeps its version.
-            if let Err(e) = self.sync.start_in_place(&s, made_from) {
+            let branch = moonlet_core::sync::branch(Path::new(&s.path)).await.ok().flatten().unwrap_or_default();
+            if let Err(e) = self.sync.start_in_place(&s, made_from, branch) {
                 tracing::warn!(session = %s.id, "cannot keep a copy of it: {}", e.message);
             }
         }

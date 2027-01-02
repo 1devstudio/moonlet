@@ -183,7 +183,9 @@ struct Kept {
     /// finished: what the files were before anyone edited them there.
     #[serde(default)]
     made_from: Option<String>,
-    /// The session's branch, which the copy is on too.
+    /// The session's branch, which the copy is on too. Until a session's own
+    /// worktree is made its copy (X73): the branch it was let go of on, which
+    /// its agent can have made.
     #[serde(default)]
     branch: String,
     /// The copy's commit after the last round, so a commit is offered once.
@@ -226,6 +228,7 @@ impl Kept {
     /// so it is made again from the session.
     fn forget_folder(&mut self) {
         self.path.clear();
+        self.branch.clear();
         self.base = None;
         self.base_head = None;
         self.sent_base = None;
@@ -428,6 +431,7 @@ struct InPlace {
     repo: String,
     sent_base: Option<String>,
     made_from: Option<String>,
+    branch: String,
 }
 
 /// A live copy [`LiveCopies::hold`] holds: nothing else changes it.
@@ -982,8 +986,9 @@ impl LiveCopies {
     /// (X73): its worktree becomes the copy where it is, with the central
     /// host's files. `looked` is the files last sent to the central host and
     /// the worktree's as it was let go of: a file changed there since keeps
-    /// its version. A copy of it not made yet takes the worktree too.
-    pub fn start_in_place(self: &Arc<Self>, s: &moonlet_proto::types::Session, looked: Option<(String, String)>) -> Result<Copy, RpcError> {
+    /// its version. `branch` is the one the worktree is on, empty for none. A
+    /// copy of it not made yet takes the worktree too.
+    pub fn start_in_place(self: &Arc<Self>, s: &moonlet_proto::types::Session, looked: Option<(String, String)>, branch: String) -> Result<Copy, RpcError> {
         let path = PathBuf::from(&s.path);
         if !path.is_dir() {
             tracing::warn!(session = %s.id, "its worktree is gone: a new copy is made instead");
@@ -991,7 +996,7 @@ impl LiveCopies {
         }
         let repo = self.sessions.project(&s.project_id).map(|p| p.path).unwrap_or_default();
         let (sent_base, made_from) = looked.unzip();
-        self.start_at(s.id.clone(), Some(InPlace { path: s.path.clone(), repo, sent_base, made_from }))
+        self.start_at(s.id.clone(), Some(InPlace { path: s.path.clone(), repo, sent_base, made_from, branch }))
     }
 
     fn start_at(self: &Arc<Self>, session: String, in_place: Option<InPlace>) -> Result<Copy, RpcError> {
@@ -1022,6 +1027,7 @@ impl LiveCopies {
                 k.repo = w.repo;
                 k.sent_base = w.sent_base;
                 k.made_from = w.made_from;
+                k.branch = w.branch;
                 k.paused = None;
                 k.clone()
             } else {
@@ -1034,6 +1040,7 @@ impl LiveCopies {
                     repo: w.repo,
                     sent_base: w.sent_base,
                     made_from: w.made_from,
+                    branch: w.branch,
                     ..Kept::default()
                 };
                 if !data.auto.contains(&kept.session) {
@@ -2184,9 +2191,10 @@ impl LiveCopies {
         Ok(Holding { id, _one: one })
     }
 
-    /// Refuses a bring while the folder of held copy `h` is not on the
-    /// session's branch (`branch`, where the copy has none yet): its files
-    /// are another branch's, and the session would go on there.
+    /// Refuses a bring while the folder of held copy `h` is on another
+    /// branch than the copy's, or than the one it was let go of on: its
+    /// files are that branch's, and the session would go on there. With
+    /// neither noted, `branch`, the session's.
     pub async fn on_session_branch(&self, h: &Holding, branch: &str) -> Result<(), RpcError> {
         let k = self.kept(&h.id).unwrap_or_default();
         let branch = if k.branch.is_empty() { branch } else { &k.branch };

@@ -5271,19 +5271,141 @@ async fn a_bring_of_a_copy_paused_before_it_was_made_keeps_the_edits_since() {
 }
 
 /// A session of the MacBook's that studio-mini continued while it was away,
-/// with `late.ts` new there. The MacBook is back with the session's folder
-/// on branch `elsewhere`, so its copy paused.
+/// with `late.ts` new there. The MacBook is back and let go of it, and its
+/// folder was switched to branch `elsewhere` right after that, so its copy
+/// paused before it was made.
 async fn paused_on_another_branch(origin: &Origin) -> (Daemon, Daemon, Value, PathBuf) {
     let (mini, mut book) = pair_with_agents(origin).await;
+    let go = book.home.path().join("go");
     origin.add_to(&mini).await;
     let project = origin.add_to(&book).await;
     let made = session_with_a_turn(&book, &project).await;
     let here = path_of(&made);
-    let leave = || git_in(&here, &["checkout", "-q", "-b", "elsewhere"]);
-    lost_while_away_then(&mini, &mut book, &made, leave, |there| std::fs::write(there.join("src/late.ts"), "late\n").unwrap()).await;
+    lost_while_away_then(&mini, &mut book, &made, || {}, |there| {
+        std::fs::write(there.join("src/late.ts"), "late\n").unwrap();
+        when_git_writes(there, "*moonlet-sync-index", &format!("n=0\nwhile [ ! -e '{}' ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done", go.display()));
+    })
+    .await;
+    within(Duration::from_secs(30), "the copy begun", || async {
+        let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+        copies.iter().any(|c| c["session"] == made["id"] && c["path"].as_str().is_some_and(|p| Path::new(p) == here))
+    })
+    .await;
+    git_in(&here, &["checkout", "-q", "-b", "elsewhere"]);
+    std::fs::write(&go, "").unwrap();
     let reason = pause_reason(&book, &made).await;
     assert!(reason.contains("elsewhere"), "{reason}");
     (mini, book, made, here)
+}
+
+/// Commits all of `dir`'s files as `message`; gives the commit.
+fn commit_all(dir: &Path, message: &str) -> String {
+    git_in(dir, &["add", "-A"]);
+    git_in(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message]);
+    git_out(dir, &["rev-parse", "HEAD"])
+}
+
+/// A session whose agent made branch `feature/x` in its folder, committed
+/// `agent.ts` and `draft.ts` there and left `draft.ts` edited. The MacBook sleeps, and
+/// studio-mini goes on with it. Gives the folders there and here, and the
+/// agent's commit.
+async fn asleep_on_the_agents_branch(origin: &Origin) -> (Daemon, Daemon, Value, PathBuf, PathBuf, String) {
+    let (mini, book) = pair_with_agents(origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = busy_session(&mini, &book, &project).await;
+    let here = path_of(&made);
+    git_in(&here, &["checkout", "-q", "-b", "feature/x"]);
+    std::fs::write(here.join("src/agent.ts"), "committed by the agent\n").unwrap();
+    std::fs::write(here.join("src/draft.ts"), "a first draft\n").unwrap();
+    let commit = commit_all(&here, "The agent's commit");
+    std::fs::write(here.join("src/draft.ts"), "left edited by the agent\n").unwrap();
+    let copy = copy_of(&mini, &made).await;
+    reads(&copy.join("src/agent.ts"), "committed by the agent\n").await;
+    reads(&copy.join("src/draft.ts"), "left edited by the agent\n").await;
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+    continued_for_the_sleep(&mini, &made).await;
+    within(Duration::from_secs(30), "the MacBook to let go of it", || has_live_copy(&book, &made)).await;
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    assert_eq!(git_out(&there, &["rev-parse", "HEAD"]), commit);
+    (mini, book, made, there, here, commit)
+}
+
+/// X73: a session whose agent switched its folder to a branch of its own
+/// comes back by itself after a sleep, on that branch, with what both sides
+/// did.
+#[tokio::test]
+async fn a_session_on_its_agents_own_branch_comes_back_after_a_sleep() {
+    let origin = Origin::new();
+    let (mini, book, made, there, here, commit) = asleep_on_the_agents_branch(&origin).await;
+    std::fs::write(there.join("src/third.ts"), "from studio-mini\n").unwrap();
+    let _: Value = book.call("power.simulate", json!({ "event": "wake" })).await;
+    back_on_the_mac(&mini, &book, &made).await;
+    let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).unwrap_or_default();
+    assert_eq!(
+        [read("agent.ts"), read("draft.ts"), read("third.ts")],
+        ["committed by the agent\n", "left edited by the agent\n", "from studio-mini\n"]
+    );
+    assert_eq!(git_out(&here, &["branch", "--show-current"]), "feature/x");
+    assert_eq!(git_out(&here, &["rev-parse", "HEAD"]), commit);
+}
+
+/// X73: and with a commit made on studio-mini: the agent's branch has it
+/// too, on top of the agent's own.
+#[tokio::test]
+async fn a_session_on_its_agents_own_branch_comes_back_with_the_other_hosts_commit() {
+    let origin = Origin::new();
+    let (mini, book, made, there, here, commit) = asleep_on_the_agents_branch(&origin).await;
+    std::fs::write(there.join("src/third.ts"), "committed on studio-mini\n").unwrap();
+    git_in(&there, &["add", "src/third.ts"]);
+    git_in(&there, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "studio-mini's commit"]);
+    let theirs = git_out(&there, &["rev-parse", "HEAD"]);
+    std::fs::write(there.join("src/fourth.ts"), "edited on studio-mini\n").unwrap();
+    let _: Value = book.call("power.simulate", json!({ "event": "wake" })).await;
+    back_on_the_mac(&mini, &book, &made).await;
+    let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).unwrap_or_default();
+    assert_eq!(
+        [read("agent.ts"), read("draft.ts"), read("third.ts"), read("fourth.ts")],
+        ["committed by the agent\n", "left edited by the agent\n", "committed on studio-mini\n", "edited on studio-mini\n"]
+    );
+    assert_eq!(git_out(&here, &["branch", "--show-current"]), "feature/x");
+    assert_eq!(git_out(&here, &["rev-parse", "HEAD", "HEAD~1"]), format!("{theirs}\n{commit}"));
+}
+
+/// X73: with a commit on each side the other lacks, it stays on studio-mini
+/// until the user brings it. The MacBook's commit then is on a branch of its
+/// own, and what was edited in the folder stays.
+#[tokio::test]
+async fn a_session_on_its_agents_own_branch_with_commits_on_both_sides_is_brought_by_hand() {
+    let origin = Origin::new();
+    let (mini, book, made, there, here, commit) = asleep_on_the_agents_branch(&origin).await;
+    std::fs::write(there.join("src/third.ts"), "committed on studio-mini\n").unwrap();
+    git_in(&there, &["add", "src/third.ts"]);
+    git_in(&there, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "studio-mini's commit"]);
+    let theirs = git_out(&there, &["rev-parse", "HEAD"]);
+    std::fs::write(here.join("src/mine.ts"), "committed on the MacBook\n").unwrap();
+    git_in(&here, &["add", "src/mine.ts"]);
+    git_in(&here, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "the MacBook's commit"]);
+    let mine = git_out(&here, &["rev-parse", "HEAD"]);
+    std::fs::write(here.join("src/later.ts"), "edited on the MacBook\n").unwrap();
+    let _: Value = book.call("power.simulate", json!({ "event": "wake" })).await;
+    let log = || std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    within(Duration::from_secs(60), "the MacBook to leave it there", || async { log().contains("leaves the session where it runs") }).await;
+    let why = log().lines().find(|l| l.contains("leaves the session where it runs")).unwrap().to_string();
+    assert!(why.contains("feature/x here and studio-mini's each have commits the other lacks"), "{why}");
+
+    let back: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    assert_eq!(back["kept_on"], json!("feature/x-this-mac"));
+    back_on_the_mac(&mini, &book, &made).await;
+    let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).unwrap_or_default();
+    assert_eq!(
+        [read("agent.ts"), read("draft.ts"), read("third.ts"), read("later.ts")],
+        ["committed by the agent\n", "left edited by the agent\n", "committed on studio-mini\n", "edited on the MacBook\n"]
+    );
+    assert_eq!(git_out(&here, &["branch", "--show-current"]), "feature/x");
+    assert_eq!(git_out(&here, &["rev-parse", "HEAD", "HEAD~1"]), format!("{theirs}\n{commit}"));
+    assert_eq!(git_out(&here, &["rev-parse", "feature/x-this-mac"]), mine);
+    assert_eq!(git_out(&here, &["show", "feature/x-this-mac:src/mine.ts"]), "committed on the MacBook");
 }
 
 /// X73: a bring while the session's folder is on another branch, or on
