@@ -5451,6 +5451,50 @@ async fn a_bring_with_the_worktree_back_on_the_sessions_branch_takes_its_files()
     assert_eq!(git_out(&here, &["branch", "--show-current"]), "moonlet/fix-cart");
 }
 
+/// X73: a session let go of on a branch its agent made, or on none. Its
+/// copy pauses and asks for the session's own branch: switched to that by
+/// hand, the session is brought. The agent's branch keeps its commit, and
+/// what was edited in the folder stays.
+#[tokio::test]
+async fn a_bring_with_the_worktree_switched_to_the_branch_its_pause_asks_for_works() {
+    for on_none in [false, true] {
+        let origin = Origin::new();
+        let (mini, mut book) = pair_with_agents(&origin).await;
+        origin.add_to(&mini).await;
+        let project = origin.add_to(&book).await;
+        let made = session_with_a_turn(&book, &project).await;
+        let here = path_of(&made);
+        git_in(&here, &["checkout", "-q", "-b", "feature/x"]);
+        std::fs::write(here.join("src/agent.ts"), "committed by the agent\n").unwrap();
+        let commit = commit_all(&here, "The agent's commit");
+        reads(&copy_of(&mini, &made).await.join("src/agent.ts"), "committed by the agent\n").await;
+        let left = || {
+            std::fs::write(here.join("src/left.ts"), "left edited\n").unwrap();
+            if on_none {
+                git_in(&here, &["checkout", "-q", "--detach"]);
+            }
+        };
+        lost_while_away_then(&mini, &mut book, &made, left, |there| std::fs::write(there.join("src/late.ts"), "late\n").unwrap()).await;
+        let reason = pause_reason(&book, &made).await;
+        let on = if on_none { "a detached HEAD" } else { "feature/x" };
+        assert_eq!(reason, format!("the copy is on {on}, not moonlet/fix-cart."));
+
+        std::fs::write(here.join("src/later.ts"), "edited later\n").unwrap();
+        git_in(&here, &["checkout", "-q", "moonlet/fix-cart"]);
+        let brought = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+        assert!(brought.is_ok(), "let go of on {on}: {brought:?}");
+        back_on_the_mac(&mini, &book, &made).await;
+        let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).unwrap_or_default();
+        assert_eq!(
+            [read("agent.ts"), read("late.ts"), read("left.ts"), read("later.ts")],
+            ["committed by the agent\n", "late\n", "left edited\n", "edited later\n"],
+            "let go of on {on}"
+        );
+        assert_eq!(git_out(&here, &["branch", "--show-current"]), "moonlet/fix-cart");
+        assert_eq!(git_out(&here, &["rev-parse", "feature/x"]), commit);
+    }
+}
+
 /// X73: as the refusal says, the user commits on the other branch and
 /// switches back. What that changed in the folder is no edit made there: the
 /// session's files come, and a file made since stays.

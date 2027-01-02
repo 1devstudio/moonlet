@@ -2193,10 +2193,15 @@ impl LiveCopies {
 
     /// Refuses a bring while the folder of held copy `h` is on another
     /// branch than the copy's, or than the one it was let go of on: its
-    /// files are that branch's, and the session would go on there. With
-    /// neither noted, `branch`, the session's.
+    /// files are that branch's, and the session would go on there. On
+    /// `branch`, the session's own, it always may: a paused copy asks for
+    /// that one, and the copy is on it from then on.
     pub async fn on_session_branch(&self, h: &Holding, branch: &str) -> Result<(), RpcError> {
         let k = self.kept(&h.id).unwrap_or_default();
+        if !branch.is_empty() && off_branch(Path::new(&k.path), branch).await.map_err(internal)?.is_none() {
+            self.update_kept(&h.id, |k| k.branch = branch.to_string());
+            return Ok(());
+        }
         let branch = if k.branch.is_empty() { branch } else { &k.branch };
         let Some(off) = off_branch(Path::new(&k.path), branch).await.map_err(internal)? else { return Ok(()) };
         let on = if off.is_empty() { "no branch".to_string() } else { format!("branch {off}") };
