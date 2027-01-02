@@ -557,7 +557,8 @@ impl Workers {
 }
 
 /// Pings the worker `id` on `conn` until it goes away; three missed pings
-/// in a row close its connection.
+/// in a row close its connection. A ping late while the link moves bytes
+/// is not missed: the worker is there (X73).
 async fn ping_loop(workers: std::sync::Weak<Workers>, id: String, conn: Arc<Conn>) {
     let mut missed = 0;
     // When the worker last answered a ping (ms); its link counts from now.
@@ -570,6 +571,7 @@ async fn ping_loop(workers: std::sync::Weak<Workers>, id: String, conn: Arc<Conn
         let every = w.ping_every;
         drop(w);
         let sent = Instant::now();
+        let sent_ms = now_ms();
         match conn
             .request(m::WORKER_PING, serde_json::json!({}), every)
             .await
@@ -591,13 +593,19 @@ async fn ping_loop(workers: std::sync::Weak<Workers>, id: String, conn: Arc<Conn
                     e.info.running = serde_json::from_value(answer["running"].clone()).unwrap_or_default();
                 }
             }
+            // Late behind bytes still on their way, either way: on a slow
+            // link, what was already handed to the socket before it goes
+            // first. The worker is there while they move (X73).
+            Err(e) if e.code == "timeout" && conn.moving_since(sent_ms) => {
+                tracing::debug!(worker = %id, missed, "worker.ping late behind bytes still on their way; not counted");
+                missed = 0;
+            }
             Err(e) => {
                 missed += 1;
                 // One ping missed can be a busy link, as in the middle of
                 // a sleep's hold, and so can one missed behind a frame the
                 // worker was sending meanwhile; two in a row with nothing
                 // heard are a silent one (X73).
-                let sent_ms = now_ms().saturating_sub(sent.elapsed().as_millis() as u64);
                 if missed >= 2
                     && conn.heard_at() < sent_ms
                     && let Some(w) = workers.upgrade()

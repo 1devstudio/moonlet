@@ -135,6 +135,40 @@ pub async fn serve(daemon: Arc<Daemon>, listener: UnixListener, socket: PathBuf)
 /// timeout starts: about what a slow link writes in a second or two.
 const QUEUED_BEFORE_WAITING: usize = 256 * 1024;
 
+/// What a connection carries either way, as it goes (X73): bytes still on
+/// their way are a link that is there, though a ping's answer waits behind
+/// them.
+#[derive(Default)]
+pub struct Carried {
+    /// When the writer last got bytes out (ms since the epoch).
+    wrote_at: AtomicU64,
+    /// Bytes of the frames the writer took that are not out yet.
+    unwritten: AtomicUsize,
+    /// When bytes last came in (ms since the epoch).
+    read_at: AtomicU64,
+}
+
+/// A connection's reader that notes in [`Carried`] what comes in.
+struct Counted<R> {
+    inner: R,
+    carried: Arc<Carried>,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Counted<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.carried.read_at.store(moonlet_core::paths::now_ms(), Ordering::Relaxed);
+        }
+        polled
+    }
+}
+
 /// Per-connection context passed to request handlers.
 pub struct Conn {
     pub id: ClientId,
@@ -165,6 +199,8 @@ pub struct Conn {
     /// When the client last sent a frame (ms): a link that carries frames
     /// is busy, not silent, though a ping's answer is late (X73).
     heard: AtomicU64,
+    /// What the connection carries either way, as it goes (X73).
+    carried: Arc<Carried>,
     /// A cloud machine's connection (X63).
     pub cloud: std::sync::atomic::AtomicBool,
     /// A member's worker link: decided when it authenticated with its
@@ -203,6 +239,7 @@ impl Conn {
             next_transfer: AtomicU32::new(1),
             gone: std::sync::atomic::AtomicBool::new(true),
             heard: AtomicU64::new(0),
+            carried: Arc::default(),
             cloud: std::sync::atomic::AtomicBool::new(false),
             worker_link: false,
             routed_phone: false,
@@ -320,6 +357,19 @@ impl Conn {
         self.heard.load(Ordering::Relaxed)
     }
 
+    /// Whether the connection has moved bytes since `since` (ms since the
+    /// epoch), with a ping's answer late behind them (X73): bytes came in,
+    /// or went out with more this host sends still not written. A client
+    /// that is gone sends nothing and takes nothing once the socket's
+    /// buffer is full, so its connection stops moving; a trickle that fits
+    /// in the buffer, written at once, is not movement.
+    pub fn moving_since(&self, since: u64) -> bool {
+        let c = &self.carried;
+        let out = c.wrote_at.load(Ordering::Relaxed) >= since
+            && (c.unwritten.load(Ordering::Relaxed) > 0 || self.tx.queued() > 0);
+        out || c.read_at.load(Ordering::Relaxed) >= since
+    }
+
     /// The connection has ended.
     pub fn is_gone(&self) -> bool {
         self.gone.load(Ordering::Relaxed)
@@ -348,7 +398,7 @@ impl Conn {
 /// Serves one client. `phone` is the device id of a phone connection (X39).
 pub async fn handle_connection<R, W>(
     daemon: Arc<Daemon>,
-    mut reader: R,
+    reader: R,
     writer: W,
     phone: Option<String>,
     peer_pid: Option<u32>,
@@ -363,7 +413,9 @@ where
     let (raw_tx, rx) = mpsc::unbounded_channel::<Frame>();
     let tx = ClientTx::new(raw_tx);
     let (urgent, urgent_rx) = mpsc::unbounded_channel::<Frame>();
-    let writer_task = tokio::spawn(write_loop(writer, urgent_rx, rx, tx.counter()));
+    let carried = Arc::<Carried>::default();
+    let writer_task = tokio::spawn(write_loop(writer, urgent_rx, rx, tx.counter(), carried.clone()));
+    let mut reader = Counted { inner: reader, carried: carried.clone() };
 
     let (client, app_token) = match read_frame(&mut reader).await? {
         Some(Frame::Json(Message::Hello { protocol, client, app_token })) => {
@@ -461,6 +513,7 @@ where
         next_transfer: AtomicU32::new(1),
         gone: std::sync::atomic::AtomicBool::new(false),
         heard: AtomicU64::new(moonlet_core::paths::now_ms()),
+        carried: carried.clone(),
         cloud: std::sync::atomic::AtomicBool::new(false),
         worker_link,
         routed_phone,
@@ -773,6 +826,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     mut urgent: mpsc::UnboundedReceiver<Frame>,
     mut rx: mpsc::UnboundedReceiver<Frame>,
     queued: Arc<AtomicUsize>,
+    carried: Arc<Carried>,
 ) {
     let mut buf = Vec::with_capacity(64 * 1024);
     let mut urgent_open = true;
@@ -813,8 +867,18 @@ async fn write_loop<W: AsyncWrite + Unpin>(
                 Err(_) => break,
             }
         }
-        if writer.write_all(&buf).await.is_err() {
-            return;
+        // A piece at a time, noting each as it goes out (X73).
+        let mut out = 0;
+        carried.unwritten.store(buf.len(), Ordering::Relaxed);
+        while out < buf.len() {
+            match writer.write(&buf[out..]).await {
+                Ok(n) if n > 0 => {
+                    out += n;
+                    carried.wrote_at.store(moonlet_core::paths::now_ms(), Ordering::Relaxed);
+                    carried.unwritten.store(buf.len() - out, Ordering::Relaxed);
+                }
+                _ => return,
+            }
         }
         if writer.flush().await.is_err() {
             return;
@@ -869,7 +933,7 @@ mod tests {
             .unwrap();
         drop((tx, urgent_tx));
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
-        tokio::spawn(write_loop(ours, urgent, rx, Arc::new(AtomicUsize::new(0))));
+        tokio::spawn(write_loop(ours, urgent, rx, Arc::new(AtomicUsize::new(0)), Arc::default()));
         assert_eq!(written(theirs).await, ["ping", "chunk", "chunk", "chunk", "end"]);
     }
 }
