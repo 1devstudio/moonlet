@@ -3025,7 +3025,37 @@ impl LiveCopies {
     /// `sync/logs/<id>.log`. A setup still running is stopped first. The
     /// process starts, and is recorded, before this returns, so a
     /// `sync.stop` right after finds it.
+    ///
+    /// While a command runs in a routing copy, its setup waits for it: the
+    /// copy goes back to its fence after a setup, and would lose what the
+    /// command changed. It reads as running meanwhile, so no other command
+    /// starts there, and a daemon that stops runs it once it is back.
     fn run_setup_now(self: &Arc<Self>, id: &str, command: String) {
+        let commands = self.command_lock(id);
+        let Ok(_no_command) = commands.clone().try_lock_owned() else {
+            let waiting = Some(CopySetup { state: SetupState::Running, command: command.clone(), approved: false });
+            if self.kept(id).is_some_and(|k| k.setup == waiting) {
+                return;
+            }
+            self.set_setup(id, waiting.clone());
+            let (me, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move {
+                // Kept until the setup started: the next command may be in line.
+                let _no_command = commands.lock().await;
+                let _one = me.lock(&id).lock_owned().await;
+                // Not once the copy went, or its setup is another.
+                if me.kept(&id).is_some_and(|k| k.setup == waiting) {
+                    me.start_setup(&id, command);
+                }
+            });
+            return;
+        };
+        self.start_setup(id, command);
+    }
+
+    /// Starts the setup for [`Self::run_setup_now`], with the copy's
+    /// `command_lock` held.
+    fn start_setup(self: &Arc<Self>, id: &str, command: String) {
         self.end_setup(id);
         let Some(k) = self.kept(id) else { return };
         let run = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -4486,6 +4516,12 @@ impl LiveCopies {
         Ok((snap.tree, head, pack))
     }
 
+    /// The lock a command holds from before its start in routing copy
+    /// `copy` until the copy is back at its fence.
+    pub fn command_lock(&self, copy: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.lock(&format!("command:{copy}"))
+    }
+
     /// The lock a run holds from sending its changes back until its copy
     /// is back at the fence, so the next fence never finds it half done.
     pub fn run_lock(&self, copy: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -5838,5 +5874,64 @@ mod tests {
         let home = dirs::home_dir().unwrap();
         assert_eq!(tilde(&home.join("src/shop")), "~/src/shop");
         assert_eq!(tilde(Path::new("/opt/src/shop")), "/opt/src/shop");
+    }
+
+    /// X62: the next command is in line for the copy while its setup waits
+    /// for the one that runs. The setup still runs, and then the copy takes
+    /// commands again.
+    #[tokio::test]
+    async fn a_setup_that_waits_runs_though_the_next_command_is_in_line() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("runs/shop");
+        std::fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("run.sh"), "echo ran\n").unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-qm", "shop"]);
+        let (tree, head) = (git(&path, &["rev-parse", "HEAD^{tree}"]), git(&path, &["rev-parse", "HEAD"]));
+        std::fs::create_dir_all(home.path().join("sync")).unwrap();
+        let copy = Kept {
+            id: "c1".into(),
+            kind: CopyKind::Run,
+            path: path.display().to_string(),
+            repo: path.display().to_string(),
+            base: Some(tree.clone()),
+            base_head: Some(head.clone()),
+            ..Default::default()
+        };
+        let data = Data { worker: vec![copy], ..Default::default() };
+        std::fs::write(home.path().join("sync/copies.json"), serde_json::to_vec(&data).unwrap()).unwrap();
+        let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        let terminals = moonlet_core::terminal::TerminalManager::new(home.path().join("sock"), env.clone());
+        let sessions = SessionManager::load(home.path().join("state.json"), home.path().join("worktrees"), terminals);
+        let link = WorkerLink::new(crate::link::LinkStore::load(home.path().join("link.json"), "MacBook"), sessions.clone(), |_| {});
+        let workers = Arc::new(Workers::new(home.path().join("workers.json"), |_| {}));
+        let sync = LiveCopies::new(home.path().into(), sessions, link, workers, env, |_| {});
+
+        let first = sync.command_lock("c1").lock_owned().await;
+        let log = home.path().join("setups");
+        sync.run_setup_now("c1", format!("echo ran >> {}", log.display()));
+        tokio::task::yield_now().await;
+        // As `exec.start` does: the lock, then the look at the copy.
+        let next = tokio::spawn({
+            let (sync, tree, head) = (sync.clone(), tree.clone(), head.clone());
+            async move {
+                let _command = sync.command_lock("c1").lock_owned().await;
+                sync.run_copy_at("c1", &tree, &head).await.map_err(|e| e.code)
+            }
+        });
+        tokio::task::yield_now().await;
+        drop(first);
+        assert_eq!(next.await.unwrap(), Err("setup_pending".to_string()));
+
+        let mut taken = Err(String::new());
+        for _ in 0..100 {
+            taken = sync.run_copy_at("c1", &tree, &head).await.map_err(|e| e.code);
+            if taken.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!((std::fs::read_to_string(&log).unwrap_or_default().as_str(), taken), ("ran\n", Ok(path)));
     }
 }

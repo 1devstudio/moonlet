@@ -4809,6 +4809,16 @@ async fn changed_on_studio_max(origin: &Origin) -> (Daemon, String, Daemon, Daem
     let copy = copy_of(&max, &made).await;
     reads(&copy.join("src/late.ts"), "for studio-max\n").await;
     reads(&copy.join("src/early.ts"), "for studio-max\n").await;
+    // The MacBook notes what it sent only once it was answered: stopped
+    // before, it would know of neither file.
+    let blob = git_out(&here, &["hash-object", "src/late.ts"]);
+    within(Duration::from_secs(30), "the MacBook's note of both files sent", || async {
+        let kept = std::fs::read(book.home.path().join("session-copies.json")).unwrap_or_default();
+        let kept: Value = serde_json::from_slice(&kept).unwrap_or_default();
+        let tree = kept["sent"][made["id"].as_str().unwrap()]["tree"].as_str();
+        tree.is_some_and(|t| git_out(&here, &["ls-tree", "-r", t, "src/"]).matches(&blob).count() == 2)
+    })
+    .await;
     (mini, addr, max, book, made)
 }
 

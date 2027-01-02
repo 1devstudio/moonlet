@@ -1925,6 +1925,8 @@ impl Runs {
             }
         };
         self.runs_changed();
+        // Before the look at its setup, which waits for the command from here.
+        let no_setup = sync.command_lock(&req.copy).lock_owned().await;
         let copy = sync.run_copy_at(&req.copy, &req.tree, &req.head).await?;
         let rel = Path::new(&req.cwd);
         if rel.is_absolute()
@@ -2040,6 +2042,7 @@ impl Runs {
             // Its changes went back, or the run was abandoned: the copy
             // returns to its fence either way.
             sync.reset_run(&req.copy).await;
+            drop(no_setup);
             drop(claim);
             sync.drop_run_copy_if_off(&req.copy);
         });

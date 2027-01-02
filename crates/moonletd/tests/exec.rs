@@ -2086,6 +2086,120 @@ async fn a_routing_copy_on_a_mac_waits_for_setup_approval() {
     assert_eq!(waiting, json!([]));
 }
 
+/// X62: a setup started while a command runs in the same routing copy, as
+/// from a question answered late on another device, waits for the command:
+/// all it changed goes back to the session. Asked for twice, it runs once.
+#[tokio::test]
+async fn a_setup_started_beside_a_command_waits_for_it_and_then_runs_once() {
+    let told = tempfile::tempdir().unwrap();
+    let log = told.path().join("setups");
+    // Each run of the setup says where: the session's own too, on
+    // studio-mini.
+    let setup = format!("pwd >> {}", log.display());
+    let (c, mac) = linked_with(&format!("setup = \"{setup}\"\n{RUN_CONFIG}"), &[], true).await;
+    let on_the_mac = || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.contains("/runs/")).count();
+    assert_eq!(ran_on(&c.run(&["sh", "run.sh"]).await), "studio-mini");
+    let waiting: Value = mac.call("exec.setups", json!({})).await;
+    let ask = json!({ "copy": waiting[0]["copy"], "command": setup });
+    let _: Value = mac.call("sync.run_setup", ask.clone()).await;
+    let mut on = String::new();
+    for _ in 0..50 {
+        on = ran_on(&c.run(&["sh", "run.sh"]).await).to_string();
+        if on == "Alex's MacBook Pro" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(on, "Alex's MacBook Pro");
+    assert_eq!(on_the_mac(), 1);
+
+    let go = told.path().join("go");
+    let command = format!("echo fixed > run.sh; echo made > made.txt; echo started; while [ ! -e {} ]; do sleep 0.1; done; echo end > end.txt", go.display());
+    let (mut client, run) = c.start(&["sh", "-c", &command], &c.worktree.clone(), json!({})).await;
+    loop {
+        match client.next_frame().await.unwrap().unwrap() {
+            Frame::RunOutput { stream: 1, data, .. } if data.starts_with(b"started") => break,
+            _ => {}
+        }
+    }
+    for _ in 0..2 {
+        let _: Value = mac.call("sync.run_setup", ask.clone()).await;
+    }
+    // Longer than the setup takes.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(on_the_mac(), 1, "the setup ran beside the command");
+    std::fs::write(&go, "").unwrap();
+    let ran = collect(client, run).await;
+    assert_eq!(ran.status, 0, "{ran:?}");
+    let read = |name: &str| std::fs::read_to_string(c.worktree.join(name)).ok();
+    assert_eq!(
+        (read("run.sh").as_deref(), read("made.txt").as_deref(), read("end.txt").as_deref()),
+        (Some("fixed\n"), Some("made\n"), Some("end\n"))
+    );
+    // Then it runs, with no new question, and the next command runs there.
+    for _ in 0..100 {
+        if on_the_mac() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for _ in 0..50 {
+        on = ran_on(&c.run(&["sh", "-c", "true"]).await).to_string();
+        if on == "Alex's MacBook Pro" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(on, "Alex's MacBook Pro");
+    assert_eq!(on_the_mac(), 2, "the setup, asked for twice, runs once after the command");
+}
+
+/// X62: the central host goes away in the middle of the command a setup
+/// waits for: the command stops, and the setup runs then, with no question.
+#[tokio::test]
+async fn a_setup_that_waits_for_a_command_runs_when_the_central_host_goes_away() {
+    let told = tempfile::tempdir().unwrap();
+    let log = told.path().join("setups");
+    let setup = format!("pwd >> {}", log.display());
+    // The Mac hears nothing from its central host for 1.5 s: gone.
+    let silence = [("MOONLET_TEST_LINK_SILENCE_MS", "1500")];
+    let (c, mac) = linked_with(&format!("setup = \"{setup}\"\n{RUN_CONFIG}"), &silence, true).await;
+    let on_the_mac = || std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.contains("/runs/")).count();
+    assert_eq!(ran_on(&c.run(&["sh", "run.sh"]).await), "studio-mini");
+    let waiting: Value = mac.call("exec.setups", json!({})).await;
+    let ask = json!({ "copy": waiting[0]["copy"], "command": setup });
+    let _: Value = mac.call("sync.run_setup", ask.clone()).await;
+    let mut on = String::new();
+    for _ in 0..50 {
+        on = ran_on(&c.run(&["sh", "run.sh"]).await).to_string();
+        if on == "Alex's MacBook Pro" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!((on.as_str(), on_the_mac()), ("Alex's MacBook Pro", 1));
+
+    let (mut client, _run) = c.start(&["sh", "-c", "echo started; sleep 60"], &c.worktree.clone(), json!({})).await;
+    loop {
+        match client.next_frame().await.unwrap().unwrap() {
+            Frame::RunOutput { stream: 1, data, .. } if data.starts_with(b"started") => break,
+            _ => {}
+        }
+    }
+    let _: Value = mac.call("sync.run_setup", ask).await;
+    let pid = nix::unistd::Pid::from_raw(c.daemon.child.id() as i32);
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGSTOP).unwrap();
+    for _ in 0..200 {
+        if on_the_mac() > 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let ran = on_the_mac();
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGCONT).unwrap();
+    assert_eq!(ran, 2);
+}
+
 #[tokio::test]
 async fn a_worker_with_no_free_slot_is_skipped() {
     let (c, mac) = linked().await;
