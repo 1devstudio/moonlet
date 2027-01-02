@@ -165,8 +165,17 @@ describe("a design's chat without an agent (X65)", () => {
   it("says no agent can start on a design that cannot be read, and why, with no Start agent", () => {
     const broken = design({ slug: "gamma", name: "gamma", agent: null, error: "cannot read design.toml: No such file or directory (os error 2)" });
     expect(agentPane(broken, false)).toEqual({
-      text: "This design cannot be read, so its agent cannot start. Its design.toml is missing or broken.",
+      text: "This design cannot be read, so its agent cannot start.",
       detail: "cannot read design.toml: No such file or directory (os error 2)",
+      canStart: false,
+    });
+  });
+
+  it("names no file of its own for a design whose record cannot be read: the reason says which", () => {
+    const broken = design({ agent: null, error: "cannot read the design's record: TOML parse error at line 1, column 8" });
+    expect(agentPane(broken, false)).toEqual({
+      text: "This design cannot be read, so its agent cannot start.",
+      detail: "cannot read the design's record: TOML parse error at line 1, column 8",
       canStart: false,
     });
   });

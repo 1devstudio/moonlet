@@ -57,10 +57,10 @@ export interface AgentPane {
 }
 
 /** What a workspace design's chat says while no agent runs in it (X65):
- *  Start agent, or, for a design whose design.toml cannot be read (such as
+ *  Start agent, or, for a design whose design.toml or record cannot be read (such as
  *  after a removal that failed partway), why no agent can start. */
 export function agentPane(d: Design, starting: boolean): AgentPane {
-  if (d.error) return { text: "This design cannot be read, so its agent cannot start. Its design.toml is missing or broken.", detail: d.error, canStart: false };
+  if (d.error) return { text: "This design cannot be read, so its agent cannot start.", detail: d.error, canStart: false };
   return { text: starting ? "Starting this design's agent…" : "This design's agent is not running.", detail: null, canStart: true };
 }
 
