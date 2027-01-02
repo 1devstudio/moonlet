@@ -10,7 +10,7 @@ import { rpc } from "../lib/daemon";
 import { M, type AgentState, type Session, type SettingsAsk, type Teammate, type WorkspaceColor } from "../lib/protocol";
 import { errorMessage, selectSession, shownWorkspace, useStore } from "../lib/store";
 import { CHAT_MODES, ROLE_TEMPLATES, SESSION_MODES, type HireForm, type TeamEnd, type WorkLine, END_LABEL, teamDay, teamOverview, addWriteDir, canHire, chatMode, chatModeHint, chatToStart, connectorSwitches, noConnectors, toggleConnector, hireParams, nextColor, profileEdit, projectSwitches, removeWriteDir, limitCard, reportsOptions, sessionMode, teammateNotice, teammateWork, queueHint, setAllProjects, startedBy, teamRows, teammateMeta, toggleProject, withTemplate, workspaceProjects, profileAsks, askLine, homeWaitTitle, askHome, confirmCard, centralFor, moveHere, runHereOff } from "../lib/team";
-import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, confirmHome, hire, letGo, moveTeammateHere, openOverview, openTeammate, runHere, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
+import { activityOf, answerBoardAsk, answerSettingsAsk, cancelQueued, asksOf, boardAsksOf, settingsAsksOf, confirmHome, hire, letGo, moveTeammateHere, openOverview, openTeammate, panelTab, rememberTab, runHere, setPaused, startChat, stopAll, takeOver, teamOf, updateTeammate, useTeam } from "../lib/teamStore";
 import { AgentView, Markdown } from "./AgentView";
 import { Memory } from "./TeamMemory";
 import { Routines } from "./TeamRoutines";
@@ -297,15 +297,9 @@ export function TeammateView({ host, id }: { host: string; id: string }) {
   const workspace = useStore((s) => s.workspaces[host]?.find((w) => w.id === t?.workspace)?.name ?? "");
   const team = useTeam((s) => teamOf(s, host));
   const [panel, setPanel] = useState(true);
-  // Back from the wiki, the page opens on the tab it was left on, once.
-  const [tab, setTab] = useState<PanelTab>(() => PANEL_TABS.find((p) => p === useTeam.getState().backTab[id]) ?? "Work");
-  useEffect(() => {
-    if (useTeam.getState().backTab[id] === undefined) return;
-    useTeam.setState((s) => {
-      const { [id]: _, ...rest } = s.backTab;
-      return { backTab: rest };
-    });
-  }, [id]);
+  // The page opens on the tab it was left on (1DE-70).
+  const [tab, showTab] = useState<PanelTab>(() => panelTab(useTeam.getState(), id, PANEL_TABS));
+  const setTab = (name: PanelTab) => (showTab(name), rememberTab(id, name));
   if (!t) return null;
   return (
     <div className="flex h-full min-w-0 flex-col">

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast, toast } from "./store";
-import { confirmHome, openOverview, readMemory, openTeammate, openWiki, runHere, saveMemory, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
+import { confirmHome, letGo, loadTeam, openOverview, panelTab, readMemory, rememberTab, openTeammate, openWiki, runHere, saveMemory, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, () => unknown>);
@@ -85,6 +85,87 @@ describe("openWiki", () => {
     openWiki("local", "w1");
     expect(useTeam.getState().wiki).toEqual({ host: "local", workspace: "w1" });
     useTeam.setState({ wiki: null });
+  });
+});
+
+describe("the tab a teammate's page opens on (1DE-70)", () => {
+  const all = ["Work", "Routines", "Memory", "Profile"];
+
+  it("opens on Work for a teammate never left on another tab", () => {
+    expect(panelTab(useTeam.getState(), "c8e2f71d05a6", all)).toBe("Work");
+  });
+
+  it("opens each teammate on the tab it was left on, every time it is opened again", () => {
+    rememberTab("4dd6fbb267eb", "Routines");
+    rememberTab("21fa5fd9a292", "Memory");
+    openOverview("local", "d9a5ed8a3914");
+    openTeammate("local", "4dd6fbb267eb");
+    expect(panelTab(useTeam.getState(), "4dd6fbb267eb", all)).toBe("Routines");
+    expect(panelTab(useTeam.getState(), "21fa5fd9a292", all)).toBe("Memory");
+    openTeammate("local", "21fa5fd9a292");
+    openTeammate("local", "4dd6fbb267eb");
+    expect(panelTab(useTeam.getState(), "4dd6fbb267eb", all)).toBe("Routines");
+  });
+
+  it("opens on the tab it was left on for the wiki, and on it again after another visit", () => {
+    rememberTab("9c1e0b7a44d2", "Memory");
+    openWiki("local", "d9a5ed8a3914");
+    openTeammate("local", "9c1e0b7a44d2");
+    expect(panelTab(useTeam.getState(), "9c1e0b7a44d2", all)).toBe("Memory");
+    openOverview("local", "d9a5ed8a3914");
+    openTeammate("local", "9c1e0b7a44d2");
+    expect(panelTab(useTeam.getState(), "9c1e0b7a44d2", all)).toBe("Memory");
+  });
+
+  it("opens on Work when the tab it was left on is not shown for the teammate", () => {
+    rememberTab("5a0f3e2c91b8", "Profile");
+    expect(panelTab(useTeam.getState(), "5a0f3e2c91b8", ["Work", "Routines", "Memory"])).toBe("Work");
+  });
+
+  it("forgets the tab of a teammate let go", async () => {
+    answers["team.let_go"] = () => null;
+    rememberTab("b3d9a61f0c27", "Routines");
+    await letGo("local", { id: "b3d9a61f0c27", workspace: "d9a5ed8a3914", name: "Ada", role: "Reviewer" } as Parameters<typeof letGo>[1]);
+    expect(panelTab(useTeam.getState(), "b3d9a61f0c27", all)).toBe("Work");
+  });
+
+  it("forgets the tab of a teammate missing from its host's new team list, let go on another Mac or by an agent", async () => {
+    answers["team.list"] = () => [
+      { id: "e1c07a5b3f90", workspace: "d9a5ed8a3914", name: "Iris", role: "CTO" },
+      { id: "f26b8d4e1a73", workspace: "d9a5ed8a3914", name: "Theo", role: "QA" },
+    ];
+    await loadTeam("studio");
+    rememberTab("e1c07a5b3f90", "Memory");
+    rememberTab("f26b8d4e1a73", "Routines");
+    answers["team.list"] = () => [{ id: "e1c07a5b3f90", workspace: "d9a5ed8a3914", name: "Iris", role: "CTO" }];
+    await loadTeam("studio");
+    expect(panelTab(useTeam.getState(), "f26b8d4e1a73", all)).toBe("Work");
+    expect(panelTab(useTeam.getState(), "e1c07a5b3f90", all)).toBe("Memory");
+  });
+
+  it("keeps the tab of a teammate one host stops listing while another host still lists it, as after a move", async () => {
+    answers["team.list"] = () => [{ id: "3f8a1c6d9e02", workspace: "d9a5ed8a3914", name: "Kai", role: "CTO" }];
+    await loadTeam("studio-a");
+    await loadTeam("studio-b");
+    rememberTab("3f8a1c6d9e02", "Memory");
+    answers["team.list"] = () => [{ id: "8b2e4f0a6c13", workspace: "d9a5ed8a3914", name: "Lea", role: "QA" }];
+    await loadTeam("studio-a");
+    expect(panelTab(useTeam.getState(), "3f8a1c6d9e02", all)).toBe("Memory");
+  });
+
+  it("keeps every tab while a host's team list comes back empty or fails, as when its daemon reconnects", async () => {
+    answers["team.list"] = () => [{ id: "0a9d5c2e7b14", workspace: "d9a5ed8a3914", name: "Juno", role: "Designer" }];
+    await loadTeam("laptop");
+    rememberTab("0a9d5c2e7b14", "Profile");
+    answers["team.list"] = () => [];
+    await loadTeam("laptop");
+    expect(panelTab(useTeam.getState(), "0a9d5c2e7b14", all)).toBe("Profile");
+    answers["team.list"] = () => Promise.reject(new Error("daemon not connected"));
+    await loadTeam("laptop");
+    expect(panelTab(useTeam.getState(), "0a9d5c2e7b14", all)).toBe("Profile");
+    answers["team.list"] = () => [{ id: "0a9d5c2e7b14", workspace: "d9a5ed8a3914", name: "Juno", role: "Designer" }];
+    await loadTeam("laptop");
+    expect(panelTab(useTeam.getState(), "0a9d5c2e7b14", all)).toBe("Profile");
   });
 });
 

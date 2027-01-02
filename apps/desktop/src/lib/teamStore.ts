@@ -27,11 +27,11 @@ interface TeamState {
   overview: { host: string; workspace: string } | null;
   /** The workspace whose team wiki the main area shows (X142), and the page it opens on when one was asked for. */
   wiki: { host: string; workspace: string; page?: string } | null;
-  /** The panel tab a teammate's page opens on once, by teammate id: the tab it was left on for the wiki. */
-  backTab: Record<string, string>;
+  /** The panel tab each teammate's page was last left on, by teammate id (1DE-70). */
+  tabs: Record<string, string>;
 }
 
-export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null, wiki: null, backTab: {} }));
+export const useTeam = create<TeamState>(() => ({ team: {}, asks: {}, boardAsks: {}, settingsAsks: {}, activity: {}, memory: {}, open: null, overview: null, wiki: null, tabs: {} }));
 
 const NONE: Teammate[] = [];
 /** Whether a team page fills the main area: a teammate's page, the team
@@ -48,12 +48,22 @@ const NO_EVENTS: TeamEvent[] = [];
 export const activityOf = (s: TeamState, host: string | undefined): TeamEvent[] => (host ? s.activity[host] : undefined) ?? NO_EVENTS;
 export const asksOf = (s: TeamState, host: string | undefined): TeamAsk[] => (host ? s.asks[host] : undefined) ?? NO_ASKS;
 
+/** The tab a teammate's page opens on: the one it was left on when `shown`
+ *  has it, else Work. */
+export const panelTab = <T extends string>(s: Pick<TeamState, "tabs">, id: string, shown: readonly T[]): T | "Work" => shown.find((t) => t === s.tabs[id]) ?? "Work";
+export const rememberTab = (id: string, tab: string) => useTeam.setState((s) => ({ tabs: { ...s.tabs, [id]: tab } }));
+const forgetTabs = (tabs: Record<string, string>, gone: string[]): Record<string, string> => (gone.some((id) => id in tabs) ? Object.fromEntries(Object.entries(tabs).filter(([id]) => !gone.includes(id))) : tabs);
+
 export async function loadTeam(host: string) {
   try {
     const team = await rpc<Teammate[]>(host, M.teamList);
     useTeam.setState((s) => {
       const open = s.open?.host === host && !team.some((t) => t.id === s.open!.id) ? null : s.open;
-      return { team: { ...s.team, [host]: team }, open };
+      // A teammate no host lists any more was let go elsewhere; an empty
+      // list, as a reconnecting daemon may answer, forgets no one.
+      const listed = (id: string) => team.some((n) => n.id === id) || Object.entries(s.team).some(([h, l]) => h !== host && l.some((n) => n.id === id));
+      const gone = team.length === 0 ? [] : teamOf(s, host).filter((t) => !listed(t.id)).map((t) => t.id);
+      return { team: { ...s.team, [host]: team }, open, tabs: forgetTabs(s.tabs, gone) };
     });
   } catch {
     // A daemon from before teammates has none.
@@ -218,11 +228,10 @@ export function openOverview(host: string, workspace: string) {
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
-/** Shows the team wiki of a workspace in the main area (X142). `from` is the
- * teammate tab it was opened from, which the teammate's page opens on again;
- * `page` is the page to open on, when the host's list has it. */
-export function openWiki(host: string, workspace: string, { from, page }: { from?: { id: string; tab: string }; page?: string } = {}) {
-  useTeam.setState((s) => ({ open: null, overview: null, wiki: { host, workspace, ...(page !== undefined && { page }) }, backTab: from ? { ...s.backTab, [from.id]: from.tab } : s.backTab }));
+/** Shows the team wiki of a workspace in the main area (X142), on `page`
+ * when the host's list has it. */
+export function openWiki(host: string, workspace: string, { page }: { page?: string } = {}) {
+  useTeam.setState({ open: null, overview: null, wiki: { host, workspace, ...(page !== undefined && { page }) } });
   useStore.setState({ showArtifacts: false, showHistory: false });
 }
 
@@ -253,6 +262,7 @@ export function updateTeammate(host: string, patch: TeamPatch) {
 export async function letGo(host: string, t: Teammate) {
   try {
     await rpc(host, M.teamLetGo, { id: t.id });
+    useTeam.setState((s) => ({ tabs: forgetTabs(s.tabs, [t.id]) }));
     toast(`Let ${t.name} go; the sessions ${t.name} started are kept`);
   } catch (e) {
     errorToast(e);
