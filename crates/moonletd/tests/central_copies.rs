@@ -4433,6 +4433,40 @@ async fn a_session_in_the_middle_of_a_turn_comes_back_only_when_asked_now() {
     assert_eq!(back["id"], made["id"]);
 }
 
+/// X60: studio-mini reads the session's files for an update as the
+/// MacBook's link drops, and only then asks for it on the connection that
+/// ended. Nobody can answer, so that ends at once: the bring after the
+/// MacBook linked again doesn't wait ten minutes for it.
+#[tokio::test]
+async fn a_bring_does_not_wait_for_an_update_begun_on_a_link_that_ended() {
+    let origin = Origin::new();
+    let (mini, book, made, network) = continued_and_back_through_a_network(&origin).await;
+    let there = path_of(&session_on(&mini, &made).await);
+    let gate = tempfile::tempdir().unwrap();
+    let (started, go) = (gate.path().join("started"), gate.path().join("go"));
+    // studio-mini's read of this file waits for `go`.
+    let wait = format!("touch '{}'; n=0; while [ ! -e '{}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done; cat", started.display(), go.display());
+    git(&there, &["config", "filter.gate.clean", &wait]);
+    std::fs::write(there.join(".gitattributes"), "*.gate filter=gate\n").unwrap();
+    std::fs::write(there.join("notes.gate"), "notes\n").unwrap();
+    within(Duration::from_secs(30), "the update begun", || async { started.exists() }).await;
+
+    let links = network.links();
+    network.lose("session.take");
+    let refused = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    assert!(refused.is_err(), "brought over a lost link: {refused:?}");
+    within(Duration::from_secs(30), "the MacBook linked again", || async {
+        let linked: Vec<Value> = mini.call("worker.list", json!({})).await;
+        network.links() > links && linked.iter().any(|w| w["id"] == json!(BOOK))
+    })
+    .await;
+    std::fs::write(&go, "").unwrap();
+
+    let brought = tokio::time::timeout(Duration::from_secs(60), book.try_call("session.bring", json!({ "session": made["id"] }))).await;
+    assert!(matches!(brought, Ok(Ok(_))), "the bring over the new link: {brought:?}");
+    assert_eq!(std::fs::read_to_string(path_of(&made).join("notes.gate")).unwrap(), "notes\n");
+}
+
 /// Makes git on `worktree`'s repository wait, as a move renames `branch`
 /// away, until the test writes the returned `go`; the returned `started`
 /// appears once it waits. The hook waits on the rename deleting the old
