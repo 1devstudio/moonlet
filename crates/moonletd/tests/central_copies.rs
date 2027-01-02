@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 const BOOK: &str = "7d3f1c2a-5b8e-4e61-9a0f-2c4d6e8b1f37";
 const MINI: &str = CENTRAL_ID;
+/// studio-max, another central host.
+const MAX: &str = "22222222-2222-4222-8222-222222222222";
 
 /// A Mac with a fixed worker id and name, not linked yet. Its own
 /// "Tailscale address" is 127.0.0.2, so linking to 127.0.0.1 is not
@@ -1285,6 +1287,17 @@ struct Network {
     /// Loses what studio-mini sends with this in it, as a network down
     /// just as it passes and back at once.
     lose_once: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    /// The MacBook's requests, on a network made by [`Network::framed_to`].
+    asked: std::sync::Arc<Asked>,
+}
+
+/// What the MacBook asks over a [`Network`].
+#[derive(Default)]
+struct Asked {
+    /// Each request's method, in order.
+    methods: std::sync::Mutex<Vec<String>>,
+    /// The method whose requests never reach studio-mini.
+    unanswered: std::sync::Mutex<Option<&'static str>>,
 }
 
 impl Network {
@@ -1314,7 +1327,9 @@ impl Network {
             answers_late: Default::default(),
             links: Default::default(),
             lose_once: Default::default(),
+            asked: Default::default(),
         };
+        let asked = network.asked.clone();
         let lose_once = network.lose_once.clone();
         let (answers_late, links) = (network.answers_late.clone(), network.links.clone());
         let (addr, cut, which, after, lose, dropped, before, slow, held) = (
@@ -1333,7 +1348,7 @@ impl Network {
                 links.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if let Ok(central) = tokio::net::TcpStream::connect(&addr).await {
                     let answers_late = framed.then(|| answers_late.clone());
-                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_late, lose_once.clone()));
+                    tokio::spawn(carry(member, central, cut.clone(), which.clone(), after.clone(), lose.clone(), dropped.clone(), before.clone(), slow.clone(), held.clone(), answers_late, lose_once.clone(), asked.clone()));
                 }
             }
         });
@@ -1400,6 +1415,18 @@ impl Network {
         *self.lose_once.lock().unwrap() = Some(what.as_bytes().to_vec());
     }
 
+    /// From now on, the MacBook's requests for `method` never reach
+    /// studio-mini and end as the link ends one with no answer, `timeout`,
+    /// at once; with `None`, all are carried again.
+    fn leave_unanswered(&self, method: Option<&'static str>) {
+        *self.asked.unanswered.lock().unwrap() = method;
+    }
+
+    /// How often the MacBook asked for `method`.
+    fn asked(&self, method: &str) -> usize {
+        self.asked.methods.lock().unwrap().iter().filter(|m| *m == method).count()
+    }
+
     /// How many connections the MacBook made through it so far.
     fn links(&self) -> u64 {
         self.links.load(std::sync::atomic::Ordering::SeqCst)
@@ -1432,6 +1459,7 @@ async fn carry(
     held: std::sync::Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
     answers_late: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     lose_once: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+    asked: std::sync::Arc<Asked>,
 ) {
     use std::sync::atomic::Ordering::SeqCst;
     let has = |bytes: &[u8], w: &[u8]| bytes.windows(w.len()).any(|x| x == w);
@@ -1444,6 +1472,8 @@ async fn carry(
     let mut central_closed = false;
     // Framed: what studio-mini sends, read whole frames at a time.
     let mut frames = moonlet_proto::FrameDecoder::new();
+    // The same for what the MacBook sends.
+    let mut requests = moonlet_proto::FrameDecoder::new();
     // Answers held back, each with when it is due.
     let mut late: std::collections::VecDeque<(tokio::time::Instant, Vec<u8>)> = Default::default();
     // Whether bytes either way were lost, the network down.
@@ -1481,9 +1511,29 @@ async fn carry(
                         return;
                     }
                 }
+                let mut whole = Vec::new();
+                if answers_late.is_some() {
+                    requests.push(&a[..n]);
+                    while let Ok(Some(frame)) = requests.next_frame() {
+                        if let moonlet_proto::Frame::Json(moonlet_proto::Message::Request { id, method, .. }) = &frame {
+                            asked.methods.lock().unwrap().push(method.clone());
+                            if *asked.unanswered.lock().unwrap() == Some(method.as_str()) {
+                                let error = Some(moonlet_proto::RpcError::new("timeout", format!("no answer to {method}")));
+                                let none = moonlet_proto::Frame::Json(moonlet_proto::Message::Response { id: *id, result: None, error });
+                                if to_member.write_all(&moonlet_proto::encode_frame(&none).unwrap()).await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                        }
+                        whole.extend(moonlet_proto::encode_frame(&frame).unwrap());
+                    }
+                } else {
+                    whole.extend_from_slice(&a[..n]);
+                }
                 if down() {
                     lost = true;
-                } else if to_central.write_all(&a[..n]).await.is_err() {
+                } else if to_central.write_all(&whole).await.is_err() {
                     return;
                 }
                 let mut after = after.lock().unwrap();
@@ -4504,6 +4554,682 @@ async fn a_session_brought_back_has_the_central_hosts_last_files() {
     );
 }
 
+/// Makes git in `dir`'s repository run `script` each time it writes an index
+/// whose path matches `index`. `*moonlet-sync-tmp*` is moonlet working out
+/// which files a copy should have, after it read the ones there.
+fn when_git_writes(dir: &Path, index: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = PathBuf::from(git_out(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])).join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-index-change");
+    std::fs::write(&hook, format!("#!/bin/sh\ncase \"$GIT_INDEX_FILE\" in {index}) ;; *) exit 0 ;; esac\n{script}\n")).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What happens in the copy `here` between moonlet's read of its files and
+/// its write: once, `mine.ts` is saved again, `new.ts` is made and
+/// `cart.ts` deleted; and an agent writes `busy.ts` over and over.
+fn edited_meanwhile(here: &Path, state: &Path) {
+    when_git_writes(
+        here,
+        "*moonlet-sync-tmp*",
+        &format!(
+            "cd '{h}/src' && echo x >> '{s}/busy' && printf 'agent %s\\n' $(wc -l < '{s}/busy') > busy.ts\n[ -e '{s}/once' ] && exit 0\ntouch '{s}/once'\nprintf 'second, longer\\n' > mine.ts\nprintf 'new\\n' > new.ts\nrm cart.ts",
+            h = here.display(),
+            s = state.display()
+        ),
+    );
+}
+
+/// The copy after [`edited_meanwhile`]: all of it is there, beside
+/// studio-mini's `late.ts`.
+fn nothing_lost(here: &Path, state: &Path) {
+    let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).ok();
+    let writes = std::fs::read_to_string(state.join("busy")).unwrap().lines().count();
+    assert_eq!(read("mine.ts").as_deref(), Some("second, longer\n"), "the file saved again");
+    assert_eq!(read("new.ts").as_deref(), Some("new\n"), "the new file");
+    assert_eq!(read("cart.ts"), None, "the deleted file");
+    assert_eq!(read("busy.ts"), Some(format!("agent {writes}\n")), "the file an agent keeps writing");
+    assert_eq!(read("late.ts").as_deref(), Some("late\n"), "studio-mini's file");
+}
+
+/// As many files as an edit each time moonlet works out a copy's files can
+/// change, in every try it makes.
+const MANY: usize = 100;
+
+fn write_many(dir: &Path, text: &str) {
+    for n in 1..=MANY {
+        std::fs::write(dir.join(format!("src/f{n}.ts")), text).unwrap();
+    }
+}
+
+/// Each time moonlet works out the files of the copy `here`, one more of the
+/// [`write_many`] files is edited there, until `state/stop` is there.
+fn edited_without_end(here: &Path, state: &Path) {
+    when_git_writes(
+        here,
+        "*moonlet-sync-tmp*",
+        &format!(
+            "[ -e '{s}/stop' ] && exit 0\necho x >> '{s}/n'\nprintf 'edited here\\n' > '{h}/src/f'$(($(wc -l < '{s}/n')))'.ts'",
+            h = here.display(),
+            s = state.display()
+        ),
+    );
+}
+
+/// The copy after [`edited_without_end`]: every edit is there; with
+/// `rest`, the other files hold it. Gives how many were edited.
+fn every_edit_is_there(here: &Path, state: &Path, rest: Option<&str>) -> usize {
+    let edits = std::fs::read_to_string(state.join("n")).unwrap().lines().count();
+    assert!(edits < MANY, "{edits} edits");
+    for n in 1..=MANY {
+        let is = std::fs::read_to_string(here.join(format!("src/f{n}.ts"))).unwrap();
+        if n <= edits {
+            assert_eq!(is, "edited here\n", "f{n}.ts of {edits} edited");
+        } else if let Some(rest) = rest {
+            assert_eq!(is, rest, "f{n}.ts");
+        }
+    }
+    edits
+}
+
+/// Whether `d` keeps a live copy of session `made`, in sync.
+async fn in_sync(d: &Daemon, made: &Value) -> bool {
+    let copies: Vec<Value> = d.call("sync.list", json!({})).await;
+    copies.iter().any(|c| c["session"] == made["id"] && c["state"]["kind"] == json!("in_sync"))
+}
+
+/// The worktree of session `made` on studio-mini, which runs it, and its
+/// live copy on the MacBook.
+async fn there_and_here(mini: &Daemon, book: &Daemon, made: &Value) -> (PathBuf, PathBuf) {
+    let own: Vec<Value> = mini.call("session.list", json!({})).await;
+    let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+    let path = |v: &Value| PathBuf::from(v["path"].as_str().unwrap());
+    (path(own.iter().find(|s| s["id"] == made["id"]).unwrap()), path(copies.iter().find(|c| c["session"] == made["id"]).unwrap()))
+}
+
+/// X73: what is saved, made or deleted in the MacBook's copy while a bring
+/// writes studio-mini's last files into it is kept.
+#[tokio::test]
+async fn edits_in_the_copy_while_a_bring_writes_its_files_are_kept() {
+    let origin = Origin::new();
+    let (mini, book, made) = continued_and_back(&origin).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    let state = tempfile::tempdir().unwrap();
+    let (_gate, started, go) = gate_the_rename(&there, "moonlet/fix-cart");
+    let (brought, ()) = tokio::join!(book.try_call("session.bring", json!({ "session": made["id"] })), async {
+        within(Duration::from_secs(30), "the move under way", || async { started.exists() }).await;
+        std::fs::write(there.join("src/late.ts"), "late\n").unwrap();
+        std::fs::write(there.join("src/busy.ts"), "on studio-mini\n").unwrap();
+        std::fs::write(here.join("src/mine.ts"), "first\n").unwrap();
+        edited_meanwhile(&here, state.path());
+        std::fs::write(&go, "").unwrap();
+    });
+    nothing_lost(&path_of(&brought.unwrap()), state.path());
+}
+
+/// X73: a copy that changes on every try stops the bring, which says so.
+/// The session goes on on studio-mini, no edit is lost, and a bring once
+/// the copy is quiet takes it.
+#[tokio::test]
+async fn a_bring_whose_copy_keeps_changing_says_so_and_works_once_it_is_quiet() {
+    let origin = Origin::new();
+    let (mini, book, made) = continued_and_back(&origin).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    write_many(&there, "as it was\n");
+    within(Duration::from_secs(30), "the files in the copy", || async { here.join(format!("src/f{MANY}.ts")).exists() }).await;
+    within(Duration::from_secs(30), "the copy in sync", || async { in_sync(&book, &made).await }).await;
+    let state = tempfile::tempdir().unwrap();
+    let (_gate, started, go) = gate_the_rename(&there, "moonlet/fix-cart");
+    let (brought, ()) = tokio::join!(book.try_call("session.bring", json!({ "session": made["id"] })), async {
+        within(Duration::from_secs(30), "the move under way", || async { started.exists() }).await;
+        write_many(&there, "from studio-mini\n");
+        std::fs::write(here.join("src/mine.ts"), "mine\n").unwrap();
+        edited_without_end(&here, state.path());
+        std::fs::write(&go, "").unwrap();
+    });
+    let refused = brought.expect_err("the copy changed on every try");
+    assert!(refused.contains("kept changing"), "{refused}");
+    every_edit_is_there(&here, state.path(), None);
+    // studio-mini runs the session, and the MacBook doesn't.
+    let runs = async |d: &Daemon| {
+        let own: Vec<Value> = d.call("session.list", json!({})).await;
+        own.iter().any(|s| s["id"] == made["id"])
+    };
+    assert!(runs(&mini).await, "studio-mini let it go");
+    assert!(!runs(&book).await, "the MacBook took it");
+
+    std::fs::write(state.path().join("stop"), "").unwrap();
+    let back: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    every_edit_is_there(&path_of(&back), state.path(), Some("from studio-mini\n"));
+    assert_eq!(std::fs::read_to_string(path_of(&back).join("src/mine.ts")).unwrap(), "mine\n");
+    assert!(runs(&book).await && !runs(&mini).await);
+}
+
+/// X73: a file changed before the MacBook looked at a lost session's files
+/// and saved again after it is the MacBook's change alone, so studio-mini
+/// gets it. One studio-mini changed too differs, and each keeps its own.
+#[tokio::test]
+async fn a_file_saved_before_and_after_a_lost_sessions_gap_was_kept_differs_only_if_both_changed_it() {
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/changed.ts"), "sent\n").unwrap();
+    std::fs::write(here.join("src/both.ts"), "sent\n").unwrap();
+    let copy = copy_of(&mini, &made).await;
+    reads(&copy.join("src/changed.ts"), "sent\n").await;
+    reads(&copy.join("src/both.ts"), "sent\n").await;
+    let state = tempfile::tempdir().unwrap();
+    let leftovers = book.home.path().join("sync-leftovers");
+    // Git reads by name: these before the gate, so the look has them as they
+    // were.
+    let script = at_each_look(&leftovers, state.path(), "for f in added changed both; do echo again $n > $f.ts; done");
+    lost_while_away_then(
+        &mini,
+        &mut book,
+        &made,
+        || {
+            for name in ["added.ts", "changed.ts", "both.ts"] {
+                std::fs::write(here.join("src").join(name), "while away\n").unwrap();
+            }
+            when_git_reads_the_gate(&here, state.path(), &script);
+        },
+        |there| std::fs::write(there.join("src/both.ts"), "from studio-mini\n").unwrap(),
+    )
+    .await;
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    let n = std::fs::read_to_string(state.path().join("n")).unwrap().lines().count();
+    let read = |dir: &Path| ["added.ts", "changed.ts", "both.ts"].map(|name| std::fs::read_to_string(dir.join("src").join(name)).unwrap_or_default());
+    let again = format!("again {n}\n");
+    let copy = async || {
+        let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+        copies.into_iter().find(|c| c["session"] == made["id"]).unwrap()
+    };
+    // The next round takes them there.
+    for _ in 0..100 {
+        if read(&there)[..2] == [again.clone(), again.clone()] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(read(&there), [again.clone(), again.clone(), "from studio-mini\n".into()], "{}", copy().await);
+    assert_eq!(read(&here), [again.clone(), again.clone(), again]);
+    assert_eq!(copy().await["differs"], json!(["src/both.ts"]));
+}
+
+/// studio-max, a central host the MacBook isn't linked to yet, with the
+/// project.
+async fn studio_max(origin: &Origin) -> (Daemon, String) {
+    let scratch = tempfile::tempdir().unwrap();
+    let env = agent_env(scratch.path(), Some(origin));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let named = json!({ "central": null, "worker": { "id": MAX, "name": "studio-max", "enabled": false } });
+    let mut max = central_prepared(|home| std::fs::write(home.join("link.json"), named.to_string()).unwrap(), &env).await;
+    max.0.also.push(std::sync::Arc::new(scratch));
+    origin.add_to(&max.0).await;
+    max
+}
+
+/// Links the MacBook to `mini` again, its earlier pairing there removed
+/// first (X41).
+async fn pair_again(book: &Daemon, mini: &Daemon, addr: &str) {
+    let status: Value = mini.call("mobile.status", json!({})).await;
+    for d in status["devices"].as_array().unwrap() {
+        let _: Value = mini.call("mobile.revoke", json!({ "id": d["id"] })).await;
+    }
+    link(book, mini, addr).await;
+}
+
+/// A session of the MacBook's on studio-mini, then the MacBook linked to
+/// studio-max, and only that one has `late.ts` and the last `early.ts`.
+/// Gives studio-mini with its address, studio-max, the MacBook and the
+/// session.
+async fn changed_on_studio_max(origin: &Origin) -> (Daemon, String, Daemon, Daemon, Value) {
+    let (mini, addr, book) = agents_not_linked(origin, true).await;
+    link(&book, &mini, &addr).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/early.ts"), "for studio-mini\n").unwrap();
+    reads(&copy_of(&mini, &made).await.join("src/early.ts"), "for studio-mini\n").await;
+    within(Duration::from_secs(30), "the checkpoint on studio-mini", || async {
+        mini.try_call("session.copy", json!({ "session": made["id"] })).await.is_ok_and(|i| !i["checkpoint"].is_null())
+    })
+    .await;
+
+    let (max, max_addr) = studio_max(origin).await;
+    link(&book, &max, &max_addr).await;
+    std::fs::write(here.join("src/late.ts"), "for studio-max\n").unwrap();
+    std::fs::write(here.join("src/early.ts"), "for studio-max\n").unwrap();
+    let copy = copy_of(&max, &made).await;
+    reads(&copy.join("src/late.ts"), "for studio-max\n").await;
+    reads(&copy.join("src/early.ts"), "for studio-max\n").await;
+    (mini, addr, max, book, made)
+}
+
+/// studio-mini, to which the MacBook is away, goes on with session `made`
+/// from the copy it has.
+async fn goes_on_there(mini: &Daemon, made: &Value) {
+    unreachable(mini, made).await;
+    let _: Value = mini.call("session.continue_here", json!({ "session": made["id"] })).await;
+}
+
+/// Once session `made`, lost, is a copy in sync: that what only studio-max
+/// got is in leftovers, and the worktree has studio-mini's files.
+async fn assert_set_aside(book: &Daemon, made: &Value) {
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(book, made).await }).await;
+    let here = path_of(made);
+    let kept = named(&book.home.path().join("sync-leftovers"), "fix-cart");
+    let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join("src").join(name)).ok();
+    let found = |name: &str| (read(&here, name), kept.iter().find_map(|k| read(k, name)));
+    let some = |text: &str| Some(text.to_string());
+    // Each in the worktree, and in leftovers.
+    assert_eq!(
+        [found("late.ts"), found("early.ts")],
+        [(None, some("for studio-max\n")), (some("for studio-mini\n"), some("for studio-max\n"))]
+    );
+}
+
+/// The MacBook's `session-copies.json`, the MacBook stopped, as 0.2.21 wrote
+/// it: what was sent of `made` doesn't say to which central host.
+fn as_before_the_update(home: &Path, made: &Value) {
+    let file = home.join("session-copies.json");
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let sent = kept["sent"][made["id"].as_str().unwrap()].as_object_mut().unwrap();
+    sent.retain(|name, _| ["tree", "head", "branch"].contains(&name.as_str()));
+    assert_eq!(sent.len(), 3);
+    std::fs::write(&file, kept.to_string()).unwrap();
+}
+
+/// X73: the MacBook links to another central host, studio-max, and only that
+/// one gets a file made then. Meanwhile studio-mini goes on with the session
+/// from the copy it still has. Back with studio-mini, the MacBook has lost
+/// the session, and the file studio-mini never got is kept.
+#[tokio::test]
+async fn a_file_only_another_central_host_got_is_kept_when_the_one_before_took_the_session() {
+    let origin = Origin::new();
+    let (mini, addr, _max, book, made) = changed_on_studio_max(&origin).await;
+    goes_on_there(&mini, &made).await;
+    pair_again(&book, &mini, &addr).await;
+    assert_set_aside(&book, &made).await;
+}
+
+/// X73: the same, with a commit made while studio-max was the central host:
+/// the worktree keeps the commit's file, and studio-mini gets both.
+#[tokio::test]
+async fn a_commit_only_another_central_host_got_keeps_its_files_when_the_session_is_lost() {
+    let origin = Origin::new();
+    let (mini, addr, _max, book, made) = changed_on_studio_max(&origin).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/mine.ts"), "committed\n").unwrap();
+    git_in(&here, &["add", "src/mine.ts"]);
+    git_in(&here, &["-c", "user.email=t@moonlet.test", "-c", "user.name=t", "commit", "-qm", "mine"]);
+    goes_on_there(&mini, &made).await;
+    pair_again(&book, &mini, &addr).await;
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    within(Duration::from_secs(30), "the commit on studio-mini", || async { git_out(&there, &["log", "-1", "--format=%s"]) == "mine" }).await;
+    let read = |dir: &Path| std::fs::read_to_string(dir.join("src/mine.ts")).ok();
+    assert_eq!((read(&here).as_deref(), read(&there).as_deref()), (Some("committed\n"), Some("committed\n")));
+}
+
+/// X73: the same, all sent before an update: what was sent counts as sent to
+/// studio-max, which the MacBook was linked to as it first started after.
+/// studio-max is off by then, so nothing is sent again.
+#[tokio::test]
+async fn a_file_only_another_central_host_got_before_an_update_is_kept_too() {
+    let origin = Origin::new();
+    let (mini, addr, mut max, mut book, made) = changed_on_studio_max(&origin).await;
+    goes_on_there(&mini, &made).await;
+    max.stop();
+    book.stop();
+    as_before_the_update(book.home.path(), &made);
+    book.restart().await;
+    pair_again(&book, &mini, &addr).await;
+    assert_set_aside(&book, &made).await;
+}
+
+/// X73: the same, the MacBook started once more before it links back, and
+/// again once it has, before it could let go of the session: a file it can't
+/// read keeps it from that.
+#[tokio::test]
+async fn what_was_sent_before_an_update_keeps_its_central_host_through_restarts() {
+    use std::os::unix::fs::PermissionsExt;
+    let origin = Origin::new();
+    let (mini, addr, mut max, mut book, made) = changed_on_studio_max(&origin).await;
+    goes_on_there(&mini, &made).await;
+    max.stop();
+    book.stop();
+    as_before_the_update(book.home.path(), &made);
+    let locked = path_of(&made).join("src/locked.ts");
+    let mode = |m: u32| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::write(&locked, "locked\n").unwrap();
+    mode(0o000);
+    book.restart().await;
+    book.restart().await;
+    pair_again(&book, &mini, &addr).await;
+    within(Duration::from_secs(30), "the session lost to studio-mini, not let go of yet", || async {
+        let info: Value = book.call("account.get", json!({})).await;
+        let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+        info["account"] == MINI && log.contains("cannot keep what was done here meanwhile")
+    })
+    .await;
+    book.restart().await;
+    mode(0o644);
+    assert_set_aside(&book, &made).await;
+}
+
+/// X73: what was sent before an update, and the MacBook linked back to
+/// studio-mini with nobody going on with the session: nothing is set aside.
+#[tokio::test]
+async fn a_session_nobody_took_stays_as_it_is_after_an_update_and_a_change_of_central_host() {
+    let origin = Origin::new();
+    let (mini, addr, mut max, mut book, made) = changed_on_studio_max(&origin).await;
+    max.stop();
+    book.stop();
+    as_before_the_update(book.home.path(), &made);
+    book.restart().await;
+    pair_again(&book, &mini, &addr).await;
+    reads(&copy_of(&mini, &made).await.join("src/late.ts"), "for studio-max\n").await;
+    let own: Vec<Value> = book.call("session.list", json!({})).await;
+    assert!(own.iter().any(|s| s["id"] == made["id"]), "no longer the MacBook's own");
+    let read = |name: &str| std::fs::read_to_string(path_of(&made).join("src").join(name)).unwrap();
+    assert_eq!([read("early.ts"), read("late.ts")], ["for studio-max\n", "for studio-max\n"]);
+    assert_eq!(named(&book.home.path().join("sync-leftovers"), ""), Vec::<PathBuf>::new());
+}
+
+/// X73: `session-copies.json` as 0.2.21 wrote it doesn't say which central
+/// host was sent what. A session lost right after the update sets aside only
+/// what studio-mini never got.
+#[tokio::test]
+async fn a_session_lost_right_after_an_update_sets_aside_only_what_was_never_sent() {
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/sent.ts"), "sent\n").unwrap();
+    reads(&copy_of(&mini, &made).await.join("src/sent.ts"), "sent\n").await;
+
+    let home = book.home.path().to_path_buf();
+    lost_while_away(&mini, &mut book, &made, || {
+        as_before_the_update(&home, &made);
+        std::fs::write(here.join("src/away.ts"), "while away\n").unwrap();
+    })
+    .await;
+    let_go_of(&book, &made).await;
+    let kept = self::named(&book.home.path().join("sync-leftovers"), "fix-cart");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let mut files: Vec<_> = std::fs::read_dir(kept[0].join("src")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    files.sort();
+    assert_eq!(files, ["away.ts"]);
+}
+
+/// X73: linked to another central host and back, with nobody going on with
+/// the session elsewhere, the MacBook keeps it with its files as they are.
+#[tokio::test]
+async fn a_change_of_central_host_and_back_leaves_a_session_nobody_took_as_it_is() {
+    let origin = Origin::new();
+    let (mini, addr, book) = agents_not_linked(&origin, true).await;
+    link(&book, &mini, &addr).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    std::fs::write(here.join("src/early.ts"), "for studio-mini\n").unwrap();
+    let at_mini = copy_of(&mini, &made).await;
+    reads(&at_mini.join("src/early.ts"), "for studio-mini\n").await;
+
+    let (max, max_addr) = studio_max(&origin).await;
+    link(&book, &max, &max_addr).await;
+    std::fs::write(here.join("src/late.ts"), "for studio-max\n").unwrap();
+    reads(&copy_of(&max, &made).await.join("src/late.ts"), "for studio-max\n").await;
+
+    pair_again(&book, &mini, &addr).await;
+    reads(&at_mini.join("src/late.ts"), "for studio-max\n").await;
+    let own: Vec<Value> = book.call("session.list", json!({})).await;
+    assert!(own.iter().any(|s| s["id"] == made["id"]), "no longer the MacBook's own");
+    let read = |name: &str| std::fs::read_to_string(here.join("src").join(name)).unwrap();
+    assert_eq!([read("early.ts"), read("late.ts")], ["for studio-mini\n", "for studio-max\n"]);
+    assert_eq!(self::named(&book.home.path().join("sync-leftovers"), ""), Vec::<PathBuf>::new());
+}
+
+/// For [`when_git_reads_the_gate`]: `edit`, with `$n` counting from 1, each
+/// time git has listed the files, until `leftovers` is there. The MacBook
+/// looks before it hears that the session is lost, too; the last time is the
+/// look the leftovers are from. How often is the lines of `state/n`.
+fn at_each_look(leftovers: &Path, state: &Path, edit: &str) -> String {
+    format!(
+        "[ -e '{l}' ] || {{ echo x >> '{s}/n'; n=$(($(wc -l < '{s}/n'))); echo x >> gate.ts; {edit}; }}",
+        l = leftovers.display(),
+        s = state.display()
+    )
+}
+
+/// X73: what the MacBook changed before it looked at a lost session's files
+/// goes to leftovers. What is saved, made or deleted there after that look
+/// keeps its version, also while the worktree isn't a copy yet.
+#[tokio::test]
+async fn edits_right_after_a_lost_sessions_gap_was_kept_stay_in_its_worktree() {
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    for i in 1..=9 {
+        std::fs::write(here.join(format!("src/mine{i}.ts")), "sent\n").unwrap();
+        std::fs::write(here.join(format!("src/old{i}.ts")), "sent\n").unwrap();
+    }
+    let copy = copy_of(&mini, &made).await;
+    for i in 1..=9 {
+        reads(&copy.join(format!("src/mine{i}.ts")), "sent\n").await;
+        reads(&copy.join(format!("src/old{i}.ts")), "sent\n").await;
+    }
+    let state = tempfile::tempdir().unwrap();
+    let leftovers = book.home.path().join("sync-leftovers");
+    // A file saved, one made and one deleted.
+    let script = at_each_look(&leftovers, state.path(), "echo after > mine$n.ts; echo after > new$n.ts; rm old$n.ts");
+    lost_while_away_then(
+        &mini,
+        &mut book,
+        &made,
+        || {
+            std::fs::write(here.join("src/before.ts"), "before\n").unwrap();
+            when_git_reads_the_gate(&here, state.path(), &script);
+        },
+        |there| std::fs::write(there.join("src/late.ts"), "late\n").unwrap(),
+    )
+    .await;
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    let n = std::fs::read_to_string(state.path().join("n")).unwrap().lines().count();
+    let kept = named(&leftovers, "fix-cart");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join("src").join(name)).ok();
+    // Each in the worktree, and in leftovers.
+    let both = |name: String| (read(&here, &name), read(&kept[0], &name));
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!((both("before.ts".into()), both("late.ts".into())), ((None, some("before\n")), (some("late\n"), None)));
+    assert_eq!(
+        [both(format!("mine{n}.ts")), both(format!("new{n}.ts")), both(format!("old{n}.ts"))],
+        [(some("after\n"), None), (some("after\n"), None), (None, None)],
+        "look {n}"
+    );
+    // They are the copy's own changes, so studio-mini gets them.
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    within(Duration::from_secs(30), "the edits on studio-mini", || async {
+        read(&there, &format!("mine{n}.ts")) == some("after\n") && read(&there, &format!("new{n}.ts")) == some("after\n") && read(&there, &format!("old{n}.ts")).is_none()
+    })
+    .await;
+}
+
+/// Makes git run `script` in the copy `here` as it reads `src/gate.ts` for a
+/// snapshot: after it listed the files, before it reads the ones that come
+/// later by name.
+fn when_git_reads_the_gate(here: &Path, state: &Path, script: &str) {
+    let filter = state.join("filter.sh");
+    std::fs::write(&filter, format!("cd '{}/src' && {{\n{script}\n}}\nexec cat\n", here.display())).unwrap();
+    let common = PathBuf::from(git_out(here, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    std::fs::create_dir_all(common.join("info")).unwrap();
+    std::fs::write(common.join("info/attributes"), "src/gate.ts filter=gate\n").unwrap();
+    git_out(here, &["config", "filter.gate.clean", &format!("sh '{}'", filter.display())]);
+    std::fs::write(here.join("src/gate.ts"), "gate\n").unwrap();
+}
+
+/// X73: a file deleted in the copy after git listed it and before git read
+/// it is a change of the copy like any other: the bring succeeds.
+#[tokio::test]
+async fn a_file_deleted_while_a_bring_reads_the_copy_does_not_stop_it() {
+    let origin = Origin::new();
+    let (mini, book, made) = continued_and_back(&origin).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    let state = tempfile::tempdir().unwrap();
+    let once = state.path().join("once");
+    let (_gate, started, go) = gate_the_rename(&there, "moonlet/fix-cart");
+    let (brought, ()) = tokio::join!(book.try_call("session.bring", json!({ "session": made["id"] })), async {
+        within(Duration::from_secs(30), "the move under way", || async { started.exists() }).await;
+        std::fs::write(there.join("src/late.ts"), "late\n").unwrap();
+        std::fs::write(here.join("src/mine.ts"), "mine\n").unwrap();
+        std::fs::write(here.join("src/gone.ts"), "gone\n").unwrap();
+        when_git_reads_the_gate(&here, state.path(), &format!("[ -e '{o}' ] || {{ rm gone.ts; touch '{o}'; }}", o = once.display()));
+        std::fs::write(&go, "").unwrap();
+    });
+    let back = path_of(&brought.unwrap());
+    let read = |name: &str| std::fs::read_to_string(back.join("src").join(name)).ok();
+    assert!(once.exists(), "nothing was deleted");
+    assert_eq!(
+        (read("gone.ts"), read("mine.ts").as_deref(), read("late.ts").as_deref()),
+        (None, Some("mine\n"), Some("late\n"))
+    );
+}
+
+/// X73: files that go on every try stop the bring with the words of a copy
+/// that keeps changing, not git's. A file that cannot be read says so. Once
+/// the copy is quiet, a bring takes the session.
+#[tokio::test]
+async fn a_bring_says_the_copy_kept_changing_when_a_file_goes_on_every_try() {
+    use std::os::unix::fs::PermissionsExt;
+    let origin = Origin::new();
+    let (mini, book, made) = continued_and_back(&origin).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    let state = tempfile::tempdir().unwrap();
+    let n = state.path().join("n");
+    let (_gate, started, go) = gate_the_rename(&there, "moonlet/fix-cart");
+    let (brought, ()) = tokio::join!(book.try_call("session.bring", json!({ "session": made["id"] })), async {
+        within(Duration::from_secs(30), "the move under way", || async { started.exists() }).await;
+        std::fs::write(there.join("src/late.ts"), "late\n").unwrap();
+        for i in 1..=MANY {
+            std::fs::write(here.join(format!("src/gone{i}.ts")), "gone\n").unwrap();
+        }
+        when_git_reads_the_gate(
+            &here,
+            state.path(),
+            &format!("[ -e '{s}/stop' ] || {{ echo x >> '{s}/n'; rm gone$(($(wc -l < '{s}/n'))).ts; }}", s = state.path().display()),
+        );
+        std::fs::write(&go, "").unwrap();
+    });
+    let refused = brought.expect_err("a file went on every try");
+    assert!(refused.contains("files in the copy kept changing; try again once nothing writes there"), "{refused}");
+    assert!(!refused.contains("git"), "{refused}");
+
+    std::fs::write(state.path().join("stop"), "").unwrap();
+    let locked = here.join("src/locked.ts");
+    std::fs::write(&locked, "locked\n").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = book.try_call("session.bring", json!({ "session": made["id"] })).await.expect_err("a file that cannot be read");
+    assert!(refused.contains("Permission denied"), "{refused}");
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let back: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    let read = |name: &str| std::fs::read_to_string(path_of(&back).join("src").join(name)).ok();
+    assert_eq!((read("locked.ts").as_deref(), read("late.ts").as_deref()), (Some("locked\n"), Some("late\n")));
+    let went = std::fs::read_to_string(&n).unwrap().lines().count();
+    assert!(went < MANY, "{went} deleted");
+    assert_eq!(read(&format!("gone{}.ts", went + 1)).as_deref(), Some("gone\n"), "a file nobody deleted");
+}
+
+/// A session of the MacBook's that studio-mini continued while it was away,
+/// with [`write_many`]'s files in it. The MacBook is back and makes the live
+/// copy in its own worktree, and waits for studio-mini's files, all changed
+/// meanwhile, until `go` is written.
+async fn copy_waiting_for_its_files(origin: &Origin, state: &Path) -> (Daemon, Daemon, Value, PathBuf, PathBuf) {
+    let (mini, mut book) = pair_with_agents(origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    write_many(&here, "as it was\n");
+    let copy = copy_of(&mini, &made).await;
+    within(Duration::from_secs(30), "the files on studio-mini", || async { copy.join(format!("src/f{MANY}.ts")).exists() }).await;
+    let go = state.join("go");
+    lost_while_away_then(&mini, &mut book, &made, || {}, |there| {
+        write_many(there, "from studio-mini\n");
+        std::fs::write(there.join("src/late.ts"), "late\n").unwrap();
+        std::fs::write(there.join("src/busy.ts"), "on studio-mini\n").unwrap();
+        when_git_writes(there, "*moonlet-sync-index", &format!("n=0\nwhile [ ! -e '{}' ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done", go.display()));
+    })
+    .await;
+    within(Duration::from_secs(30), "the copy begun", || async {
+        let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+        copies.iter().any(|c| c["session"] == made["id"] && c["path"].as_str().is_some_and(|p| Path::new(p) == here))
+    })
+    .await;
+    (mini, book, made, here, go)
+}
+
+/// X73: what is saved, made or deleted in the MacBook's worktree while it
+/// becomes the live copy of a session studio-mini continued is kept.
+#[tokio::test]
+async fn edits_in_the_worktree_while_it_becomes_a_copy_are_kept() {
+    let origin = Origin::new();
+    let state = tempfile::tempdir().unwrap();
+    let (mini, book, made, here, go) = copy_waiting_for_its_files(&origin, state.path()).await;
+    std::fs::write(here.join("src/mine.ts"), "first\n").unwrap();
+    edited_meanwhile(&here, state.path());
+    std::fs::write(&go, "").unwrap();
+    within(Duration::from_secs(30), "the copy made", || async { in_sync(&book, &made).await }).await;
+    nothing_lost(&here, state.path());
+    // They are the copy's own changes, so studio-mini gets them.
+    let (there, _) = there_and_here(&mini, &book, &made).await;
+    within(Duration::from_secs(30), "the edits on studio-mini", || async {
+        let read = |name: &str| std::fs::read_to_string(there.join("src").join(name)).ok();
+        read("mine.ts").as_deref() == Some("second, longer\n") && read("new.ts").as_deref() == Some("new\n") && read("cart.ts").is_none()
+    })
+    .await;
+}
+
+/// X73: a worktree that changes on every try pauses its copy, which says
+/// so. No edit is lost, and Retry makes the copy once it is quiet.
+#[tokio::test]
+async fn a_worktree_that_keeps_changing_pauses_its_copy_until_a_retry() {
+    let origin = Origin::new();
+    let state = tempfile::tempdir().unwrap();
+    let (_mini, book, made, here, go) = copy_waiting_for_its_files(&origin, state.path()).await;
+    std::fs::write(here.join("src/mine.ts"), "mine\n").unwrap();
+    edited_without_end(&here, state.path());
+    std::fs::write(&go, "").unwrap();
+    let copy = within_value(Duration::from_secs(30), "the copy made or paused", || async {
+        let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+        copies.into_iter().find(|c| c["session"] == made["id"] && ["in_sync", "paused"].contains(&c["state"]["kind"].as_str().unwrap_or("")))
+    })
+    .await;
+    assert_eq!(copy["state"]["kind"], json!("paused"), "{copy}");
+    assert!(copy["state"].to_string().contains("kept changing"), "{copy}");
+    every_edit_is_there(&here, state.path(), None);
+
+    std::fs::write(state.path().join("stop"), "").unwrap();
+    let _: Value = book.call("sync.retry", json!({ "copy": copy["id"] })).await;
+    within(Duration::from_secs(30), "the copy made", || async { in_sync(&book, &made).await }).await;
+    every_edit_is_there(&here, state.path(), Some("from studio-mini\n"));
+    assert_eq!(std::fs::read_to_string(here.join("src/mine.ts")).unwrap(), "mine\n");
+}
+
 #[tokio::test]
 async fn a_bring_while_each_side_has_commits_the_other_lacks_keeps_this_macs_on_a_branch_of_their_own() {
     let origin = Origin::new();
@@ -5910,6 +6636,120 @@ async fn a_session_taken_for_a_sleep_whose_answer_never_came_comes_back_after_th
         .call("power.simulate", json!({ "event": "wake" }))
         .await;
     back_on_the_mac(&mini, &book, &made).await;
+}
+
+/// The MacBook woke from a sleep studio-mini took session `made` for, and
+/// asked for it back while studio-mini had not opened the MacBook's new copy
+/// of it: studio-mini answered that it has no such copy, and has the session
+/// again. Until [`opens_the_copy`], no copy is opened there.
+async fn asked_back_before_its_copy_was_opened(origin: &Origin) -> (Daemon, Daemon, Network, Value) {
+    let (mini, addr, book) = agents_not_linked(origin, false).await;
+    let network = Network::framed_to(&addr).await;
+    link_through(&book, &mini, &addr, &network.addr).await;
+    within(Duration::from_secs(30), "the MacBook linked", || async {
+        let info: Value = book.call("link.get", json!({})).await;
+        info["state"]["kind"] == json!("connected")
+    })
+    .await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = busy_session(&mini, &book, &project).await;
+    let _: Value = book.call("power.simulate", json!({ "event": "sleep" })).await;
+    within(Duration::from_secs(30), "studio-mini running fix-cart", || async {
+        let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
+        theirs.iter().any(|s| s["id"] == made["id"])
+    })
+    .await;
+    network.leave_unanswered(Some("sync.open"));
+    let _: Value = book.call("power.simulate", json!({ "event": "wake" })).await;
+    within(Duration::from_secs(90), "fix-cart handed back to studio-mini", || async { network.asked("session.give_back") > 0 }).await;
+    (mini, book, network, made)
+}
+
+/// The MacBook links again, and studio-mini opens its copy of `made`.
+async fn opens_the_copy(book: &Daemon, network: &Network, made: &Value) {
+    opens_the_copy_leaving(book, network, made, None).await;
+}
+
+/// [`opens_the_copy`], the MacBook's requests for `unanswered` left so.
+async fn opens_the_copy_leaving(book: &Daemon, network: &Network, made: &Value, unanswered: Option<&'static str>) {
+    network.leave_unanswered(unanswered);
+    let links = network.links();
+    network.cut(true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    network.cut_back();
+    within(Duration::from_secs(30), "the MacBook linked again", || async { network.links() > links }).await;
+    let opened = || async {
+        let own: Vec<Value> = book.call("session.list", json!({})).await;
+        own.iter().any(|s| s["id"] == made["id"]) || in_sync(book, made).await
+    };
+    within(Duration::from_secs(30), "the copy opened", opened).await;
+}
+
+/// X73: asked for before studio-mini opened the MacBook's copy of it, a
+/// session taken for a sleep is asked for again, and comes back.
+#[tokio::test]
+async fn a_session_asked_back_before_its_copy_was_opened_comes_back_at_the_next_try() {
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    opens_the_copy(&book, &network, &made).await;
+    back_on_the_mac(&mini, &book, &made).await;
+}
+
+/// X73: a file the MacBook can't read for a while keeps a session taken for
+/// a sleep from coming back, and it comes back once the file can be read.
+#[tokio::test]
+async fn a_session_whose_copy_cannot_be_read_for_a_while_comes_back_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    opens_the_copy_leaving(&book, &network, &made, Some("session.take")).await;
+    let locked = path_of(&made).join("src/locked.ts");
+    let mode = |m: u32| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::write(&locked, "locked\n").unwrap();
+    mode(0o000);
+    let before = network.asked("session.give_back");
+    network.leave_unanswered(None);
+    within(Duration::from_secs(30), "fix-cart handed back again", || async { network.asked("session.give_back") > before }).await;
+    mode(0o644);
+    back_on_the_mac(&mini, &book, &made).await;
+}
+
+/// X73: a copy studio-mini doesn't have, however often it is asked: the
+/// MacBook asks a few times, says why it stops, and asks no more.
+#[tokio::test]
+async fn a_session_whose_copy_is_never_opened_is_asked_back_a_few_times_only() {
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    let log = || std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    within(Duration::from_secs(60), "the MacBook to stop asking", || async { log().contains("leaves the session where it runs") }).await;
+    let why = log().lines().find(|l| l.contains("leaves the session where it runs")).unwrap().to_string();
+    assert!(why.contains("no such copy"), "{why}");
+    assert_eq!(network.asked("session.take"), 4);
+    // Two more looks.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(network.asked("session.take"), 4);
+    let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
+    assert!(theirs.iter().any(|s| s["id"] == made["id"]), "studio-mini no longer runs it");
+}
+
+/// X73: the user brings the session while it waits to be asked for again:
+/// it is taken once, for the user, and the next look leaves it alone.
+#[tokio::test]
+async fn a_session_brought_by_hand_while_it_waits_for_the_next_try_is_taken_once() {
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    opens_the_copy(&book, &network, &made).await;
+    let brought: Value = book.call("session.bring", json!({ "session": made["id"], "message": "Go on" })).await;
+    assert_eq!(brought["path"], made["path"]);
+    // Two more looks.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    back_on_the_mac(&mini, &book, &made).await;
+    // The one studio-mini had no copy for, and the user's.
+    assert_eq!(network.asked("session.take"), 2);
+    assert_eq!(network.asked("session.give_back"), 1);
+    let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    assert!(!log.contains("leaves the session where it runs"), "the MacBook gave up on it");
 }
 
 /// Waits until studio-mini `mini` runs session `made`, continued with the
@@ -7719,6 +8559,12 @@ fn read_only(dir: &Path, yes: bool) {
 /// A member whose session was continued on studio-mini while it was away,
 /// back again: `made` is the session, its record studio-mini's now.
 async fn lost_while_away(mini: &Daemon, book: &mut Daemon, made: &Value, meanwhile: impl FnOnce()) {
+    lost_while_away_then(mini, book, made, meanwhile, |_| {}).await;
+}
+
+/// [`lost_while_away`], with `then` run on studio-mini's worktree of it
+/// just before the MacBook is back.
+async fn lost_while_away_then(mini: &Daemon, book: &mut Daemon, made: &Value, meanwhile: impl FnOnce(), then: impl FnOnce(&Path)) {
     copy_of(mini, made).await;
     within(
         Duration::from_secs(30),
@@ -7736,6 +8582,8 @@ async fn lost_while_away(mini: &Daemon, book: &mut Daemon, made: &Value, meanwhi
     let _: Value = mini
         .call("session.continue_here", json!({ "session": made["id"] }))
         .await;
+    let own: Vec<Value> = mini.call("session.list", json!({})).await;
+    then(&path_of(own.iter().find(|s| s["id"] == made["id"]).unwrap()));
     book.restart().await;
 }
 
@@ -7780,6 +8628,47 @@ async fn a_member_keeps_a_lost_session_until_its_conversation_is_forked() {
         std::fs::read_to_string(files.join("tool-results/toolu_01.txt")).unwrap(),
         "full output\n"
     );
+}
+
+/// X73: while a file in the worktree of a lost session can't be read, so
+/// what goes to leftovers can't be known, nothing there is replaced and the
+/// session isn't let go of. It is once the file can be read.
+#[tokio::test]
+async fn a_lost_session_whose_files_cannot_be_read_keeps_them_until_they_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let origin = Origin::new();
+    let (mini, mut book) = pair_with_agents(&origin).await;
+    origin.add_to(&mini).await;
+    let project = origin.add_to(&book).await;
+    let made = session_with_a_turn(&book, &project).await;
+    let here = path_of(&made);
+    let locked = here.join("src/locked.ts");
+    let mode = |m: u32| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(m)).unwrap();
+    lost_while_away_then(
+        &mini,
+        &mut book,
+        &made,
+        || {
+            std::fs::write(here.join("src/cart.ts"), "while away\n").unwrap();
+            std::fs::write(&locked, "locked\n").unwrap();
+            mode(0o000);
+        },
+        |there| std::fs::write(there.join("src/cart.ts"), "from studio-mini\n").unwrap(),
+    )
+    .await;
+    let cart = || std::fs::read_to_string(here.join("src/cart.ts")).unwrap();
+    // Longer than a first look and a later try take.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (then, copied) = (cart(), has_live_copy(&book, &made).await);
+    mode(0o644);
+    assert_eq!((then.as_str(), copied), ("while away\n", false));
+
+    within(Duration::from_secs(30), "the worktree in sync as a copy", || async { in_sync(&book, &made).await }).await;
+    assert_eq!(cart(), "from studio-mini\n");
+    let kept = named(&book.home.path().join("sync-leftovers"), "fix-cart");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let read = |name: &str| std::fs::read_to_string(kept[0].join("src").join(name)).ok();
+    assert_eq!((read("cart.ts").as_deref(), read("locked.ts").as_deref()), (Some("while away\n"), Some("locked\n")));
 }
 
 #[tokio::test]

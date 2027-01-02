@@ -155,8 +155,32 @@ fn pathspecs(specs: impl IntoIterator<Item = String>) -> Vec<u8> {
 /// earlier snapshot took: the other side never reads it as deleted, and
 /// nothing new of it leaves this machine. So does a file over `max_file`
 /// bytes ([`MAX_FILE`] outside tests), or it stays out if no snapshot took
-/// it yet.
+/// it yet. A file deleted after git listed it makes git stop: the files are
+/// then listed again.
 pub async fn snapshot(worktree: &Path, max_file: u64, copied: &[String]) -> Result<Snapshot> {
+    for _ in 1..SNAPSHOT_TRIES {
+        match snapshot_once(worktree, max_file, copied).await {
+            Err(e) if file_went(&e) => tracing::debug!("a file went during a snapshot, again: {e:#}"),
+            r => return r,
+        }
+    }
+    snapshot_once(worktree, max_file, copied).await
+}
+
+/// Tries at a snapshot of files that go while git reads them.
+const SNAPSHOT_TRIES: usize = 5;
+
+/// Whether [`snapshot`] failed because a file git had listed was gone when
+/// git read it.
+pub fn file_went(e: &anyhow::Error) -> bool {
+    let read = ["unable to stat '", "open(\"", "readlink(\""];
+    format!("{e:#}").lines().any(|l| {
+        l.contains("pathspec ':(literal)") && l.ends_with("did not match any files")
+            || l.ends_with("No such file or directory") && read.iter().any(|r| l.contains(r))
+    })
+}
+
+async fn snapshot_once(worktree: &Path, max_file: u64, copied: &[String]) -> Result<Snapshot> {
     let (index, _only) = private_index(worktree).await?;
     let file = IndexFile::new(&index);
     let env = file.env();
@@ -1791,6 +1815,17 @@ mod tests {
         .await
         .unwrap();
         dir
+    }
+
+    /// What git 2.54.0 prints under LC_ALL=C, captured 2026-12-31: a file
+    /// that went is told from a fault that trying again doesn't mend.
+    #[test]
+    fn a_file_that_went_is_told_from_other_faults() {
+        let went = |stderr: &str| file_went(&anyhow::anyhow!("git add -A: {stderr}"));
+        assert!(went("fatal: unable to stat 'src/gone.ts': No such file or directory"));
+        assert!(went("fatal: pathspec ':(literal)src/gone.ts' did not match any files"));
+        assert!(!went("error: open(\"src/no\"): Permission denied\nerror: unable to index file 'src/no'\nfatal: adding files failed"));
+        assert!(!went("fatal: Unable to create '/shop/.git/moonlet-sync-index.lock': No such file or directory"));
     }
 
     /// Snapshots of one worktree taken at once, as a routed run's fence and

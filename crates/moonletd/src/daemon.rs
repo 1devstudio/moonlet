@@ -70,9 +70,9 @@ fn epoch_of(record: Option<&moonlet_core::account::Record>) -> u64 {
 /// What looks for sessions another member now owns keep between them (X73).
 #[derive(Default)]
 struct LettingGo {
-    /// Sessions whose gap is kept already, not let go of yet: a later try
-    /// never keeps it again.
-    kept: std::collections::HashSet<String>,
+    /// Sessions whose gap is kept already, not let go of yet, with the files
+    /// last sent and those it was kept from: a later try never keeps it again.
+    kept: std::collections::HashMap<String, Option<(String, String)>>,
     /// Set while later tries are on their way.
     later: bool,
 }
@@ -7313,8 +7313,8 @@ impl Daemon {
         // before the member's work replaces it.
         if forced {
             match self.session_copies.keep_gap(&s).await {
-                Ok(Some(folder)) => tracing::info!(session = %r.session, "kept what this host did while it was offline in {}", folder.display()),
-                Ok(None) => {}
+                Ok((Some(folder), _)) => tracing::info!(session = %r.session, "kept what this host did while it was offline in {}", folder.display()),
+                Ok(_) => {}
                 Err(e) => return Err(RpcError::new("internal", format!("cannot keep this host's work first: {e:#}"))),
             }
         }
@@ -8392,22 +8392,25 @@ impl Daemon {
             if owner == info.worker.id || self.sessions.kept_listed().contains(&s.id) {
                 continue;
             }
-            let kept = if one.kept.contains(&s.id) {
-                Ok(None)
-            } else {
-                self.session_copies.keep_gap(&s).await
+            let kept = match one.kept.get(&s.id) {
+                Some(looked) => Ok((None, looked.clone())),
+                None => self.session_copies.keep_gap(&s).await,
             };
-            match kept {
-                Ok(Some(folder)) => tracing::info!(session = %s.id, "kept what was done here meanwhile in {}", folder.display()),
-                Ok(None) => {}
+            let made_from = match kept {
+                Ok((folder, looked)) => {
+                    if let Some(folder) = folder {
+                        tracing::info!(session = %s.id, "kept what was done here meanwhile in {}", folder.display());
+                    }
+                    looked
+                }
                 Err(e) => {
                     // Nothing is let go of until what it holds is kept.
                     tracing::warn!(session = %s.id, "cannot keep what was done here meanwhile: {e:#}");
                     again = true;
                     continue;
                 }
-            }
-            one.kept.insert(s.id.clone());
+            };
+            one.kept.insert(s.id.clone(), made_from.clone());
             if let Err(e) = self.sessions.let_go_session(&s.id).await {
                 tracing::warn!(session = %s.id, "cannot let go of a session another member owns: {e:#}");
                 again = true;
@@ -8419,11 +8422,7 @@ impl Daemon {
             self.copies.kick();
             // Its worktree, where it is, becomes the live copy (X60): the
             // new owner's files replace the ones there, whose gap was kept;
-            // one changed there from now on keeps its version.
-            let made_from = crate::copied_files::snapshot(&self.sessions, Path::new(&s.path), moonlet_core::sync::MAX_FILE)
-                .await
-                .ok()
-                .map(|t| t.tree);
+            // one changed there since that look keeps its version.
             if let Err(e) = self.sync.start_in_place(&s, made_from) {
                 tracing::warn!(session = %s.id, "cannot keep a copy of it: {}", e.message);
             }
@@ -8618,15 +8617,17 @@ impl Daemon {
                 Err(e) if e.code == "disconnected" || e.code == "unreachable" => return,
                 // At work there, this Mac's copy not made yet, or a hitch:
                 // later, a while.
-                Err(e) if matches!(e.code.as_str(), "busy" | "no_copy" | "timeout" | "failed" | "internal") => {
+                // So is one taken for a sleep whose copy the central host
+                // has not opened, but a few times only: it may be gone.
+                Err(e) if matches!(e.code.as_str(), "busy" | "no_copy" | "timeout" | "failed" | "internal") || (e.code == "not_opened" && waiting.contains_key(&id)) => {
                     let tries = {
                         let mut all = self.bring_tries.lock().unwrap();
                         let n = all.entry(id.clone()).or_insert(0);
-                        *n += 1;
+                        *n += if e.code == "not_opened" { BRING_BACK_TRIES / 4 } else { 1 };
                         *n
                     };
                     if tries >= BRING_BACK_TRIES {
-                        tracing::info!(session = %id, "leaves the session where it runs after {tries} tries: {}", e.message);
+                        tracing::info!(session = %id, "leaves the session where it runs after several tries: {}", e.message);
                         stop(&id);
                     } else if !waiting.contains_key(&id) {
                         self.session_copies.add_returning(&[(id.clone(), epoch)]);

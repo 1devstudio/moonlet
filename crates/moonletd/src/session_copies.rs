@@ -564,6 +564,11 @@ struct Sent {
     tree: String,
     head: String,
     branch: String,
+    /// The account of the central host it was sent to, empty while that had
+    /// named none; `None` in an entry from before this field, until
+    /// [`SessionCopies::name_sent`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    central: Option<String>,
 }
 
 /// A copy [`SessionCopies::take_copy`] took (X73).
@@ -879,6 +884,20 @@ impl SessionCopies {
                 cloning: tokio::sync::Mutex::new(()),
             }
         })
+    }
+
+    /// Names the central host in what was sent before it was noted (X73): the
+    /// one this member is linked to at its first start since, or was linked to
+    /// last. Called at each start, its account there and before its link.
+    /// Saved at once: a later start can come after a change of central host.
+    pub fn name_sent(&self) {
+        let named = self.sessions.central_account().or_else(|| self.sessions.former_central_account());
+        let mut data = self.data.lock().unwrap();
+        let Some(central) = named.filter(|_| data.sent.values().any(|s| s.central.is_none())) else { return };
+        for sent in data.sent.values_mut() {
+            sent.central.get_or_insert_with(|| central.clone());
+        }
+        self.save(data);
     }
 
     /// Sends what is new of every session now, as before a session is
@@ -1489,7 +1508,8 @@ impl SessionCopies {
         let branch = git_sync::branch(path)
             .await?
             .unwrap_or_else(|| s.branch.clone());
-        let now = Sent { tree, head, branch };
+        let central = Some(self.sessions.central_account().unwrap_or_default());
+        let now = Sent { tree, head, branch, central };
         let before = self.data.lock().unwrap().sent.get(&s.id).cloned();
         let link = self.links.load(std::sync::atomic::Ordering::Relaxed);
         let stale = self.stale.lock().unwrap().contains(&s.id);
@@ -2660,20 +2680,26 @@ impl SessionCopies {
     /// did meanwhile that the central host never got. Files changed since
     /// the last snapshot sent go to a leftovers folder; each transcript's
     /// lines past what was sent are kept as a fork beside it. Gives the
-    /// leftovers folder, when there was anything to keep.
-    pub async fn keep_gap(&self, s: &moonlet_proto::types::Session) -> Result<Option<PathBuf>> {
+    /// leftovers folder, when there was anything to keep, and the files last
+    /// sent and those it looked at: what is changed after them is not in
+    /// there.
+    pub async fn keep_gap(&self, s: &moonlet_proto::types::Session) -> Result<(Option<PathBuf>, Option<(String, String)>)> {
         // Never while a send snapshots the same worktree: both use its
         // snapshot index, and one would find the other's lock.
         let lock = self.session_lock(&s.id);
         let _one = lock.lock().await;
         let dir = Path::new(&s.path);
+        // What another central host was sent, this one may never have had. One
+        // that named no account yet may be another.
+        let central = self.sessions.central_account().unwrap_or_default();
         let sent = self.data.lock().unwrap().sent.get(&s.id).cloned();
+        let sent = sent.filter(|sent| sent.central.as_ref().is_none_or(|c| *c == central));
         // The snapshot first, which a busy worktree can refuse: then nothing
         // is kept yet, and a later try keeps it all once.
         let trees = if dir.is_dir() {
             let now = crate::copied_files::snapshot(&self.sessions, dir, git_sync::MAX_FILE).await?.tree;
-            // Against what was last sent; with nothing sent, against the
-            // last commit, so nothing changed here is left out.
+            // Against what this central host was last sent; with nothing sent,
+            // against the last commit, so nothing changed here is left out.
             let was = match sent {
                 Some(sent) => sent.tree,
                 None => moonlet_core::git::git_text(dir, &["rev-parse", "HEAD^{tree}"])
@@ -2681,7 +2707,7 @@ impl SessionCopies {
                     .trim()
                     .to_string(),
             };
-            (now != was).then_some((was, now))
+            Some((was, now))
         } else {
             None
         };
@@ -2726,8 +2752,8 @@ impl SessionCopies {
             }
         }
         match trees {
-            Some((was, now)) => self.keep_edits(dir, &was, &now).await,
-            None => Ok(None),
+            Some((was, now)) => Ok((self.keep_edits(dir, &was, &now).await?, Some((was, now)))),
+            None => Ok((None, None)),
         }
     }
 
