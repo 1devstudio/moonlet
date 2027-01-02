@@ -183,7 +183,9 @@ struct Kept {
     /// finished: what the files were before anyone edited them there.
     #[serde(default)]
     made_from: Option<String>,
-    /// The session's branch, which the copy is on too.
+    /// The session's branch, which the copy is on too. Until a session's own
+    /// worktree is made its copy (X73): the branch it was let go of on, which
+    /// its agent can have made.
     #[serde(default)]
     branch: String,
     /// The copy's commit after the last round, so a commit is offered once.
@@ -226,6 +228,7 @@ impl Kept {
     /// so it is made again from the session.
     fn forget_folder(&mut self) {
         self.path.clear();
+        self.branch.clear();
         self.base = None;
         self.base_head = None;
         self.sent_base = None;
@@ -428,6 +431,7 @@ struct InPlace {
     repo: String,
     sent_base: Option<String>,
     made_from: Option<String>,
+    branch: String,
 }
 
 /// A live copy [`LiveCopies::hold`] holds: nothing else changes it.
@@ -982,8 +986,9 @@ impl LiveCopies {
     /// (X73): its worktree becomes the copy where it is, with the central
     /// host's files. `looked` is the files last sent to the central host and
     /// the worktree's as it was let go of: a file changed there since keeps
-    /// its version. A copy of it not made yet takes the worktree too.
-    pub fn start_in_place(self: &Arc<Self>, s: &moonlet_proto::types::Session, looked: Option<(String, String)>) -> Result<Copy, RpcError> {
+    /// its version. `branch` is the one the worktree is on, empty for none. A
+    /// copy of it not made yet takes the worktree too.
+    pub fn start_in_place(self: &Arc<Self>, s: &moonlet_proto::types::Session, looked: Option<(String, String)>, branch: String) -> Result<Copy, RpcError> {
         let path = PathBuf::from(&s.path);
         if !path.is_dir() {
             tracing::warn!(session = %s.id, "its worktree is gone: a new copy is made instead");
@@ -991,7 +996,7 @@ impl LiveCopies {
         }
         let repo = self.sessions.project(&s.project_id).map(|p| p.path).unwrap_or_default();
         let (sent_base, made_from) = looked.unzip();
-        self.start_at(s.id.clone(), Some(InPlace { path: s.path.clone(), repo, sent_base, made_from }))
+        self.start_at(s.id.clone(), Some(InPlace { path: s.path.clone(), repo, sent_base, made_from, branch }))
     }
 
     fn start_at(self: &Arc<Self>, session: String, in_place: Option<InPlace>) -> Result<Copy, RpcError> {
@@ -1022,6 +1027,7 @@ impl LiveCopies {
                 k.repo = w.repo;
                 k.sent_base = w.sent_base;
                 k.made_from = w.made_from;
+                k.branch = w.branch;
                 k.paused = None;
                 k.clone()
             } else {
@@ -1034,6 +1040,7 @@ impl LiveCopies {
                     repo: w.repo,
                     sent_base: w.sent_base,
                     made_from: w.made_from,
+                    branch: w.branch,
                     ..Kept::default()
                 };
                 if !data.auto.contains(&kept.session) {
@@ -2184,6 +2191,23 @@ impl LiveCopies {
         Ok(Holding { id, _one: one })
     }
 
+    /// Refuses a bring while the folder of held copy `h` is on another
+    /// branch than the copy's, or than the one it was let go of on: its
+    /// files are that branch's, and the session would go on there. On
+    /// `branch`, the session's own, it always may: a paused copy asks for
+    /// that one, and the copy is on it from then on.
+    pub async fn on_session_branch(&self, h: &Holding, branch: &str) -> Result<(), RpcError> {
+        let k = self.kept(&h.id).unwrap_or_default();
+        if !branch.is_empty() && off_branch(Path::new(&k.path), branch).await.map_err(internal)?.is_none() {
+            self.update_kept(&h.id, |k| k.branch = branch.to_string());
+            return Ok(());
+        }
+        let branch = if k.branch.is_empty() { branch } else { &k.branch };
+        let Some(off) = off_branch(Path::new(&k.path), branch).await.map_err(internal)? else { return Ok(()) };
+        let on = if off.is_empty() { "no branch".to_string() } else { format!("branch {off}") };
+        Err(RpcError::new("paused", format!("The folder on this Mac is on {on}, not {branch}. Commit or move your edits and switch the folder back to {branch}, then click Bring again.")))
+    }
+
     /// Brings held copy `h` to the central host's files and commit as they
     /// are now (X73), once it gave the session up and before the copy
     /// becomes the session's worktree here: what it sent while the copy
@@ -2249,15 +2273,27 @@ impl LiveCopies {
                 // Never in sync, and ahead: this Mac's commits are changes of
                 // its own, on the central host's commit.
                 None if ahead => git_sync::commit_tree(&repo, &fetched.head).await.map_err(internal)?,
-                None => local,
+                // Paused before it was made: what is neither as in the
+                // folder's commit nor as last sent was edited here. Not from
+                // `made_from`: the folder can have been on another branch.
+                None => git_sync::commit_tree(&repo, &own).await.map_err(internal)?,
             };
-            let (base, differs) = apply_tries(&self.sessions, &path, Some((&from, &from)), &fetched.tree, &k.host)
+            // Nothing noted as sent: the files it was last made from.
+            let sent = k.sent_base.as_ref().or(k.made_from.as_ref()).filter(|_| k.base.is_none() && !ahead).unwrap_or(&from);
+            // What both sides changed keeps this Mac's version, and the
+            // session's goes with the worktree it has there: it is set
+            // aside here first, before anything is replaced.
+            let both = if from == local { Vec::new() } else { reconciled(&path, sent.clone(), from.clone(), fetched.tree.clone(), local).await.map_err(internal)?.2 };
+            self.set_aside(&k, &path, &fetched.tree, &both).await?;
+            let (base, differs) = apply_tries(&self.sessions, &path, Some((sent, &from)), &fetched.tree, &k.host)
                 .await
                 .map_err(|e| match e {
                     Stop::Offline => RpcError::new("disconnected", "the central host is not connected"),
                     Stop::Gone => RpcError::new("not_found", "the session is gone"),
                     Stop::Paused(reason) => RpcError::new("paused", reason),
                 })?;
+            // Edited here since.
+            self.set_aside(&k, &path, &fetched.tree, &differs.iter().filter(|p| !both.contains(p)).cloned().collect::<Vec<_>>()).await?;
             git_sync::set_base_ref(&repo, &k.id, &base)
                 .await
                 .map_err(internal)?;
@@ -2274,6 +2310,20 @@ impl LiveCopies {
         };
         files.await.map_err(|e| told(e, kept_on.as_deref()))?;
         Ok(kept_on)
+    }
+
+    /// Writes the files `paths` as they are in `theirs`, the central host's
+    /// files, to `sync-leftovers/<copy folder>-<host>-<when>`: all or none.
+    /// One deleted there has nothing to keep.
+    async fn set_aside(&self, k: &Kept, path: &Path, theirs: &str, paths: &[String]) -> Result<(), RpcError> {
+        let failed = |e: anyhow::Error| RpcError::new("paused", format!("cannot set aside {}'s version of a file both changed: {e:#}", k.host));
+        let mut files = std::collections::BTreeMap::new();
+        // None to look for, as in most brings: the tree isn't listed.
+        for (p, e) in (if paths.is_empty() { Files::new() } else { git_sync::read_files(path, theirs).await.map_err(failed)? }).iter().filter(|(p, e)| paths.contains(p) && e.mode != "160000") {
+            files.insert(format!("files/{p}"), git_sync::blob(path, &e.oid).await.map_err(failed)?);
+        }
+        let name = format!("{}-{}", path.file_name().unwrap_or_default().to_string_lossy(), k.host).replace(|c: char| !c.is_ascii_alphanumeric() && !"._-".contains(c), "-");
+        if files.is_empty() { Ok(()) } else { crate::copies::write_leftovers(&self.home.join("sync-leftovers"), &name, &files).map_err(failed) }
     }
 
     /// Lets go of held copy `h` and keeps its worktree: this Mac now owns

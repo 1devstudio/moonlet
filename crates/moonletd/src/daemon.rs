@@ -7444,6 +7444,8 @@ impl Daemon {
         // itself, it waits for one. It is held from now on, so nothing
         // stops it while the central host gives it up.
         let held = if returning { self.sync.hold(&r.session).await? } else { self.sync.hold_or_make(&r.session).await? };
+        // Before anything is noted or asked for: the session goes on there.
+        self.sync.on_session_branch(&held, &text("branch").unwrap_or_default()).await?;
         let host = self.link.host().ok_or_else(|| RpcError::new("unreachable", "the central host is not connected"))?;
         let epoch = epoch_of(Some(&record));
         let ask = serde_json::to_value(m::SessionTake { session: r.session.clone(), epoch, now: r.now, pin, forced: false, returning, chats_apart: true })
@@ -8440,7 +8442,8 @@ impl Daemon {
             // Its worktree, where it is, becomes the live copy (X60): the
             // new owner's files replace the ones there, whose gap was kept;
             // one changed there since that look keeps its version.
-            if let Err(e) = self.sync.start_in_place(&s, made_from) {
+            let branch = moonlet_core::sync::branch(Path::new(&s.path)).await.ok().flatten().unwrap_or_default();
+            if let Err(e) = self.sync.start_in_place(&s, made_from, branch) {
                 tracing::warn!(session = %s.id, "cannot keep a copy of it: {}", e.message);
             }
         }
