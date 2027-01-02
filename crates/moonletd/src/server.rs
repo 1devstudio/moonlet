@@ -230,7 +230,16 @@ impl Conn {
     pub async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, RpcError> {
         let id = self.next_request.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
+        {
+            // One step with `fail_pending`, under its lock: a request is
+            // either noted before the connection ends, and failed by it, or
+            // refused here. None waits for an answer nobody can give.
+            let mut pending = self.pending.lock().unwrap();
+            if self.gone.load(Ordering::Relaxed) {
+                return Err(RpcError::new("disconnected", "connection closed"));
+            }
+            pending.insert(id, tx);
+        }
         let frame = Frame::Json(Message::Request {
             id,
             method: method.into(),
@@ -330,10 +339,12 @@ impl Conn {
         self.closed.notify_one();
     }
 
-    /// Fails every request still waiting for this client's reply: it is gone.
+    /// Fails every request still waiting for this client's reply: it is
+    /// gone. Both under the lock of `pending`, as [`Self::request`] looks.
     fn fail_pending(&self) {
+        let mut pending = self.pending.lock().unwrap();
         self.gone.store(true, Ordering::Relaxed);
-        for (_, tx) in self.pending.lock().unwrap().drain() {
+        for (_, tx) in pending.drain() {
             let _ = tx.send(Err(RpcError::new("disconnected", "connection closed")));
         }
     }
@@ -836,6 +847,44 @@ mod tests {
         assert_eq!(failures.failed(at(59_900)), None);
         assert_eq!(failures.failed(at(60_000)), Some(3));
         assert_eq!(failures.failed(at(60_100)), None);
+    }
+
+    /// X41: an update's sender found the connection open and reads files
+    /// for it; the connection ends; then the request is made, while frames
+    /// can still be queued on it. It fails at once rather than wait for an
+    /// answer nobody can give, as one made just before the end does.
+    #[tokio::test]
+    async fn a_request_fails_at_once_whether_its_connection_ends_just_before_or_after_it() {
+        for ends_first in [true, false] {
+            for after_queue in [true, false] {
+                let (tx, _frames) = mpsc::unbounded_channel();
+                let (urgent, _pings) = mpsc::unbounded_channel();
+                let mut conn = Arc::into_inner(Conn::open_for_test(1, "moonletd-worker")).unwrap();
+                conn.tx = ClientTx::new(tx);
+                conn.urgent = urgent;
+                let ten_minutes = Duration::from_secs(600);
+                let ask = async {
+                    let params = serde_json::json!({});
+                    if after_queue {
+                        conn.request_after_queue("sync.update", params, ten_minutes).await
+                    } else {
+                        conn.request("sync.update", params, ten_minutes).await
+                    }
+                };
+                assert!(!conn.is_gone());
+                let answer = tokio::time::timeout(Duration::from_secs(5), async {
+                    if ends_first {
+                        conn.fail_pending();
+                        ask.await
+                    } else {
+                        tokio::join!(biased; ask, async { conn.fail_pending() }).0
+                    }
+                })
+                .await;
+                let code = answer.map(|a| a.unwrap_err().code);
+                assert_eq!(code.as_deref(), Ok("disconnected"), "ends first: {ends_first}, after the queue: {after_queue}");
+            }
+        }
     }
 
     /// What went out, in order: pings, pack chunks and the pack's end.
