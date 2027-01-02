@@ -1,0 +1,9 @@
+/* Dark from the first frame. A file, not a <style> in index.html: that would
+   make Tauri add a nonce to style-src, which turns 'unsafe-inline' off. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #121212;
+}
