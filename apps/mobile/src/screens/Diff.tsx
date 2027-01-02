@@ -42,7 +42,7 @@ function Line({ row, commenting, onComment }: { row: Extract<DiffRow, { kind: "l
     <div
       {...press}
       className={cx(
-        "flex min-h-[22px] font-mono ui-text-12 leading-[22px] select-none",
+        "flex min-h-[22px] font-mono ui-text-12 leading-[calc(22px*var(--ui-scale,1))] select-none",
         row.sign === "+" && DIFF_LINE.add,
         row.sign === "-" && DIFF_LINE.del,
         commenting && "outline outline-1 outline-accent",
@@ -147,7 +147,7 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
               <span className="min-w-0 flex-1 truncate font-mono ui-text-11.5 text-faint">{r.header}</span>
               {editable && (
                 <>
-                  <button type="button" disabled={busy || !diff} onClick={() => void act(() => rpc(host, M.gitApplyPatch, { path: session.path, patch: hunkPatch(diff!, r.index), cached: true }))} className="h-7 rounded-[7px] border border-border-strong px-2 ui-text-12">
+                  <button type="button" disabled={busy || !diff} onClick={() => void act(() => rpc(host, M.gitApplyPatch, { path: session.path, patch: hunkPatch(diff!, r.index), cached: true }))} className="h-7 scaled-text:h-auto scaled-text:min-h-7 scaled-text:py-0.5 rounded-[7px] border border-border-strong px-2 ui-text-12">
                     Stage hunk
                   </button>
                   <button

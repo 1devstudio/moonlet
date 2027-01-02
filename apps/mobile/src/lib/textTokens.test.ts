@@ -14,21 +14,32 @@ const FIXED = new Set([
   "components/Splash.tsx", // matches the launch screen (X40)
   "lib/splash.ts", // the same splash, as static HTML
   "screens/Terminal.tsx", // xterm fits the host's columns
-  "screens/Teammate.tsx", // until Step 2 (#967) lands
 ]);
 
 const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !FIXED.has(f));
+
+// Initials in a circle are marks too: the letters belong to their fixed box, so
+// these lines alone keep a px class.
+const MARKS: Record<string, string[]> = {
+  "screens/Task.tsx": ["{initials(c.author)}", "{t.assignee.initials}"],
+  "screens/Tasks.tsx": ["{c.initials}"],
+};
+const isMark = (file: string, line: string) => !!MARKS[file]?.some((m) => line.includes(m));
 
 const found = (pattern: RegExp) =>
   files.flatMap((f) =>
     readFileSync(join(src, f), "utf8")
       .split("\n")
-      .flatMap((line, i) => (line.match(pattern) ?? []).map((m) => `${f}:${i + 1} ${m}`)),
+      .flatMap((line, i) => (isMark(f, line) ? [] : (line.match(pattern) ?? [])).map((m) => `${f}:${i + 1} ${m}`)),
   );
 
 describe("the phone's text sizes", () => {
   it("has no fixed text-[Npx] class", () => {
     expect(found(/text-\[[\d.]+px\]/g)).toEqual([]);
+  });
+
+  it("has no line height in fixed px", () => {
+    expect(found(/leading-\[[\d.]+px\]/g)).toEqual([]);
   });
 
   it("has no literal fontSize", () => {

@@ -32,7 +32,7 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
       <div className="flex items-center gap-3 px-4 py-2.5">
         <div className="flex rounded-[9px] bg-panel p-[3px]">
           {(["base", "head"] as const).map((a) => (
-            <button key={a} type="button" onClick={() => setAgainst(a)} className={cx("h-8 rounded-[7px] px-3 ui-text-13", against === a ? "bg-border-strong font-semibold" : "text-muted")}>
+            <button key={a} type="button" onClick={() => setAgainst(a)} className={cx("h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-[7px] px-3 ui-text-13", against === a ? "bg-border-strong font-semibold" : "text-muted")}>
               {a === "base" ? `vs ${session.base}` : "vs HEAD"}
             </button>
           ))}
@@ -82,7 +82,7 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
         <button
           type="button"
           onClick={() => (commits ? setCommits(null) : void rpc<Commit[]>(host, M.gitLog, { path: session.path, base: session.base }).then(setCommits).catch(console.error))}
-          className="mt-3 flex h-11 w-full items-center gap-2 px-4 ui-text-13.5 text-muted"
+          className="mt-3 flex h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 w-full items-center gap-2 px-4 ui-text-13.5 text-muted"
         >
           <History size={15} />
           <span className="flex-1 text-left">{commits ? `${commits.length} commit${commits.length === 1 ? "" : "s"} on this branch` : "Commits on this branch"}</span>
@@ -99,7 +99,7 @@ export function ChangesTab({ host, session }: { host: string; session: Session }
         <label htmlFor="msg" className="ui-text-12.5 text-muted">
           Commit message
         </label>
-        <input id="msg" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What changed" className="h-11 rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
+        <input id="msg" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="What changed" className="h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:shrink-0 rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
         {error && <span className="ui-text-12.5 text-error">{error}</span>}
         <div className="grid grid-cols-2 gap-2">
           <Btn

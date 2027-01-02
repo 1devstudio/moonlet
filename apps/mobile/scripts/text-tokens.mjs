@@ -10,8 +10,8 @@ const src = join(import.meta.dirname, "../src");
 const SIZE = /text-\[(\d+(?:\.\d+)?)px\]/g;
 
 // Fixed on purpose: the splash matches the launch screen, and the terminal
-// fits its host's columns. Teammate and the team view wait for Step 2 (#967).
-const SKIP = new Set(["components/Splash.tsx", "lib/splash.ts", "screens/Terminal.tsx", "screens/Teammate.tsx", "lib/teamView.ts"]);
+// fits its host's columns.
+const SKIP = new Set(["components/Splash.tsx", "lib/splash.ts", "screens/Terminal.tsx"]);
 
 /** The lines of the element opening on the first line `marks`, to its closing tag. */
 function element(lines, marks) {
@@ -32,6 +32,13 @@ const CHROME = {
   "components/Sidebar.tsx": (lines) => (i, px) => px <= 11 && lines[i].includes(">{n}<"),
   // The demo's status strip.
   "App.tsx": (lines) => element(lines, /flex h-8 flex-none/),
+  // The teammate's tabs and pickers, its header and sheet titles, and buttons.
+  "screens/Teammate.tsx": (lines) => {
+    const tabs = element(lines, /aria-label="Teammate"/);
+    const picks = element(lines, /role="radiogroup" aria-label=\{label\}/);
+    const titles = [">{t.name}</span>", "{teammateLine(t, team)}", ">{title}</span>", "{`Let ${t.name} go?`}", ">{file.path}</span>", "{fileNote(file.path, t.name)}</span>", "<Btn className="];
+    return (i) => tabs(i) || picks(i) || titles.some((t) => lines[i].includes(t));
+  },
   // The board's column tabs.
   "screens/Tasks.tsx": (lines) => element(lines, /role="tablist"/),
 };
@@ -46,7 +53,8 @@ for (const path of readdirSync(src, { recursive: true }).sort()) {
   let count = 0;
   let capped = 0;
   const out = lines.map((line, i) =>
-    line.replace(SIZE, (_, px) => {
+    // Initials in a circle keep their px size, as the avatar marks do.
+    /initials(\(c\.author\))?\}<\/span>/.test(line) ? line : line.replace(SIZE, (_, px) => {
       count++;
       if (!chrome?.(i, Number(px))) return `ui-text-${px}`;
       capped++;

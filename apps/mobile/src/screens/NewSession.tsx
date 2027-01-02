@@ -89,12 +89,12 @@ function SourceSheet({ host, project, base, onBranch, onPr, onClose }: { host: s
       <div className="flex flex-col gap-2 px-4 pb-1">
         <div className="grid grid-cols-2 rounded-[10px] bg-raised p-[3px]">
           {(["branch", "pr"] as const).map((t) => (
-            <button key={t} type="button" onClick={() => (setTab(t), setQ(""))} className={cx("h-9 rounded-[8px] ui-text-13.5", tab === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+            <button key={t} type="button" onClick={() => (setTab(t), setQ(""))} className={cx("h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 rounded-[8px] ui-text-13.5", tab === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
               {t === "branch" ? "Branches" : "Pull requests"}
             </button>
           ))}
         </div>
-        <label className="flex h-10 items-center gap-2 rounded-[10px] border border-border-strong bg-bg px-3">
+        <label className="flex h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 scaled-text:shrink-0 items-center gap-2 rounded-[10px] border border-border-strong bg-bg px-3">
           <Search size={15} className="text-faint" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tab === "branch" ? "Search by name" : "Search by number or title"} className="min-w-0 flex-1 bg-transparent ui-text-14.5 outline-none" />
         </label>
@@ -401,7 +401,7 @@ export function NewSessionScreen() {
                 <span className="ui-text-13 text-muted">Mode</span>
                 <div className="grid grid-cols-4 rounded-[10px] bg-panel p-[3px]">
                   {MODES.map((m) => (
-                    <button key={m.id} type="button" onClick={() => setMode(m.id)} className={cx("h-9 rounded-[8px] ui-text-13.5", mode === m.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+                    <button key={m.id} type="button" onClick={() => setMode(m.id)} className={cx("h-9 scaled-text:h-auto scaled-text:min-h-9 scaled-text:py-1 rounded-[8px] ui-text-13.5", mode === m.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
                       {m.label}
                     </button>
                   ))}

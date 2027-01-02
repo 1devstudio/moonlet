@@ -10,7 +10,7 @@ import { hireProjectPicks, hireProjectsNote, pickHireProject } from "../lib/team
 import { Sheet } from "./Sheet";
 import { Btn, cx } from "./ui";
 
-const field = "h-11 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
+const field = "h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 scaled-text:[.flex-col>&]:shrink-0 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
 
 export function HireSheet({ host, workspace, onClose }: { host: string; workspace: string; onClose: () => void }) {
   const team = useTeamData((s) => teamOf(s, host)).filter((t) => t.workspace === workspace);
@@ -44,7 +44,7 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
                 setPicked(r.role);
                 setForm((f) => withTemplate(f, r.role));
               }}
-              className={cx("h-8 rounded-full border px-3 ui-text-13", picked === r.role ? "border-accent bg-selected" : "border-border-strong")}
+              className={cx("h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-full border px-3 ui-text-13", picked === r.role ? "border-accent bg-selected" : "border-border-strong")}
             >
               {r.role}
             </button>
@@ -70,7 +70,7 @@ export function HireSheet({ host, workspace, onClose }: { host: string; workspac
             <span className="ui-text-13 text-muted">Projects</span>
             <div role="group" aria-label="Projects" className="flex flex-wrap gap-1.5">
               {hireProjectPicks(form.projects, projects).map((p) => (
-                <button key={p.id} type="button" aria-pressed={p.on} onClick={() => setForm((f) => ({ ...f, projects: pickHireProject(f.projects, projects, p.id) }))} className={cx("h-8 rounded-full border px-3 ui-text-13", p.on ? "border-accent bg-selected" : "border-border-strong")}>
+                <button key={p.id} type="button" aria-pressed={p.on} onClick={() => setForm((f) => ({ ...f, projects: pickHireProject(f.projects, projects, p.id) }))} className={cx("h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 rounded-full border px-3 ui-text-13", p.on ? "border-accent bg-selected" : "border-border-strong")}>
                   {p.label}
                 </button>
               ))}

@@ -48,7 +48,7 @@ export function PostActions({ host, p, archived, run }: { host: string; p: Post;
             if (answer.trim() && !busy) go(answerPost(host, p.channel, p.id, { text: answer.trim() }).then(() => setAnswer(null)));
           }}
         >
-          <input autoFocus aria-label="Answer" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" className="h-11 min-w-0 flex-1 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none" />
+          <input autoFocus aria-label="Answer" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Your answer" className="h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 min-w-0 flex-1 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none" />
           <Btn type="submit" tone="primary" disabled={busy || !answer.trim()}>
             Send
           </Btn>
