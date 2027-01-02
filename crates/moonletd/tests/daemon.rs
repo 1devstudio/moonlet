@@ -27,6 +27,24 @@ impl TestDaemon {
     pub async fn start_with(env: &[(&str, String)]) -> TestDaemon {
         let home = tempfile::tempdir().unwrap();
         let socket = home.path().join("run").join("d.sock");
+        let child = Self::spawn(home.path(), &socket, env).await;
+        TestDaemon {
+            home,
+            socket,
+            child,
+        }
+    }
+
+    /// Kills the daemon and starts it again on the same home, with no extra
+    /// environment.
+    pub async fn restart(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.socket);
+        self.child = Self::spawn(self.home.path(), &self.socket, &[]).await;
+    }
+
+    async fn spawn(home: &std::path::Path, socket: &std::path::Path, env: &[(&str, String)]) -> Child {
         let child = Command::new(env!("CARGO_BIN_EXE_moonletd"))
             .arg("daemon")
             .env("MOONLET_TEST_APP_EXE", std::env::current_exe().unwrap())
@@ -35,22 +53,18 @@ impl TestDaemon {
             .env_remove("GIT_SSH_COMMAND")
             .env_remove("GIT_SSH")
             .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
-            .env("MOONLET_HOME", home.path())
-            .env("MOONLET_SOCK", &socket)
+            .env("MOONLET_HOME", home)
+            .env("MOONLET_SOCK", socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .keep_logs(home.path())
+            .keep_logs(home)
             .spawn()
             .unwrap();
-        wait_for_socket(&socket, Duration::from_secs(15))
+        wait_for_socket(&socket.to_path_buf(), Duration::from_secs(15))
             .await
             .unwrap();
-        TestDaemon {
-            home,
-            socket,
-            child,
-        }
+        child
     }
 
     pub async fn client(&self) -> Client {
@@ -3891,6 +3905,41 @@ async fn a_page_that_cannot_be_read_is_logged_with_its_cause_and_path() {
     let line = log.lines().find(|l| l.contains("cannot read a design's page")).expect("the read is not logged");
     assert!(line.contains("cannot read settings-page/pages/index.html in /"), "{line}");
     assert!(line.contains(&format!("/design/{}/designs: Permission denied", ws.id)), "{line}");
+}
+
+/// X65: a removed design whose delete fails is gone from the list at once;
+/// the log names what is left, and the daemon's next start deletes it.
+#[tokio::test]
+async fn a_removed_design_that_cannot_be_deleted_is_unlisted_and_deleted_at_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = TestDaemon::start().await;
+    let mut c = d.client().await;
+    let ws: moonlet_proto::types::Workspace =
+        c.request(methods::WORKSPACE_CREATE, serde_json::json!({"name": "1devstudio", "color": "clay"})).await.unwrap();
+    let design = d.home.path().join("design").join(&ws.id).join("designs/gamma");
+    std::fs::create_dir_all(design.join("zz-stuck")).unwrap();
+    std::fs::write(design.join("design.toml"), "name = \"Gamma\"\nsystem = \"moonlet-desktop\"\n").unwrap();
+    std::fs::set_permissions(design.join("zz-stuck"), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let _: bool = c.request(methods::DESIGN_REMOVE, serde_json::json!({"workspace": ws.id, "slug": "gamma"})).await.unwrap();
+    let list: serde_json::Value = c.request(methods::DESIGN_LIST, serde_json::json!({"workspace": ws.id})).await.unwrap();
+    assert_eq!(list, serde_json::json!([]));
+    let left = d.home.path().join("design/.trash/1");
+    let log = d.home.path().join("logs/moonletd.log");
+    let said = format!("{} is left, to be deleted at the daemon's next start", left.display());
+    until_contains(move || std::fs::read_to_string(&log).unwrap_or_default(), &said).await;
+
+    // Once it can be deleted, the next start deletes it.
+    std::fs::set_permissions(left.join("gamma/zz-stuck"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    drop(c);
+    d.restart().await;
+    for _ in 0..100 {
+        if !left.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!left.exists(), "{} is still there", left.display());
 }
 
 /// A design's agent starts in the permission mode the app sends, its

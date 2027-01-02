@@ -1436,6 +1436,18 @@ fn scan(root: &Path) -> Result<BTreeSet<Item>> {
 mod tests {
     use super::*;
 
+    /// A removed design waiting in the trash is never a design to copy.
+    #[test]
+    fn the_designs_trash_is_never_scanned_for_copies() {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["w1/designs/beta", ".trash/w1-gamma-1/gamma", ".trash/designs/gamma"] {
+            std::fs::create_dir_all(root.path().join(dir)).unwrap();
+            std::fs::write(root.path().join(dir).join("design.toml"), "name = \"G\"\n").unwrap();
+        }
+        let found: Vec<String> = scan(root.path()).unwrap().into_iter().map(|i| format!("{}/{}", i.workspace, i.slug)).collect();
+        assert_eq!(found, vec!["w1/beta"]);
+    }
+
     const ME: &str = "7d3f1c2a";
 
     /// [`super::plan`] with no merged workspaces.

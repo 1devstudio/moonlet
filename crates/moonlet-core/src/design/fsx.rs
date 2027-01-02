@@ -243,6 +243,14 @@ pub(crate) fn remove_dir_inside(root: &Path, dir: &Path) -> Result<()> {
     Ok(root_dir.remove_dir_all(rel)?)
 }
 
+/// Moves the folder `dir`, inside `root`, into folder `to` under its own
+/// name, in one step: a link is moved as itself, never followed.
+pub(crate) fn move_into(root: &Path, dir: &Path, to: &Path) -> Result<()> {
+    let rel = dir.strip_prefix(root)?;
+    let name = rel.file_name().context("a folder needs a name")?;
+    Ok(open_root(root)?.rename(rel, &open_root(to)?, name)?)
+}
+
 /// Removes the file `path` inside `root`; a missing file is fine.
 pub(crate) fn remove_file_inside(root: &Path, path: &Path) -> Result<()> {
     let rel = path

@@ -50,6 +50,9 @@ pub struct BadViewport(pub String);
 
 /// A design's settings file.
 pub const DESIGN_FILE: &str = "design.toml";
+/// `~/.moonlet/design/.trash`: where a removed workspace design is deleted.
+/// Hidden, so no listing, watch or copy takes it for a workspace.
+const TRASH_DIR: &str = ".trash";
 
 /// `design.toml`, which the design's agent may edit (it labels its pages).
 /// Every field but the name and the design system has a default, so a file
@@ -305,17 +308,57 @@ impl Store {
         })
     }
 
+    /// The trash, made if need be; never a link.
+    fn trash(&self) -> Result<PathBuf> {
+        let trash = self.root()?.join(TRASH_DIR);
+        super::store::not_a_link(&trash)?;
+        crate::paths::ensure_private_dir(&trash)?;
+        Ok(trash)
+    }
+
+    /// Deletes what removals left in the trash before `began`, each through
+    /// no link: never one a removal is using since.
+    pub fn empty_trash(&self, began: std::time::SystemTime) -> Result<()> {
+        let trash = self.trash()?;
+        for e in fsx::read_dir_if_there(&trash)?.into_iter().flatten().flatten() {
+            if e.metadata().and_then(|m| m.modified()).is_ok_and(|at| at >= began) {
+                continue;
+            }
+            if let Err(err) = fsx::remove_dir_inside(&trash, &e.path()) {
+                tracing::warn!("{} is left in the trash: {err:#}", e.path().display());
+            }
+        }
+        Ok(())
+    }
+
     /// Deletes a design: its folder, its comments and history, and a
     /// workspace design's record.
     pub fn remove_design(&self, at: &DesignAt) -> Result<()> {
         // Through handles opened from the design's root, so a folder swapped
         // for a link on the way is refused, not followed.
-        for rel in [&at.dir, &at.side] {
+        for rel in [&at.dir, &at.side].into_iter().filter(|_| matches!(at.place, Place::Session(_))) {
             let dir = at.root.join(rel);
             fsx::remove_dir_inside(&at.root, &dir)
                 .with_context(|| format!("cannot remove {}", dir.display()))?;
         }
         if let Place::Workspace(workspace) = &at.place {
+            // Moved out in one step, then deleted there: a move that fails
+            // leaves it whole, a delete that fails leaves it unlisted, for the
+            // next start. One whose folder is gone has only its record left.
+            let (dir, trash) = (at.folder(), self.trash()?);
+            if !std::fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                let to = (1..)
+                    .map(|n| trash.join(n.to_string()))
+                    .find(|to| !std::fs::create_dir(to).is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists))
+                    .context("no name is free in the trash")?;
+                if let Err(e) = fsx::move_into(&at.root, &dir, &to) {
+                    let _ = std::fs::remove_dir(&to);
+                    return Err(e.context(format!("cannot remove {}", dir.display())));
+                }
+                if let Err(e) = fsx::remove_dir_inside(&trash, &to) {
+                    tracing::warn!("{} is left, to be deleted at the daemon's next start: {e:#}", to.display());
+                }
+            }
             let record = self.design_record_path(workspace, &at.slug)?;
             let _ = fsx::remove_file_inside(&self.workspace(workspace)?, &conversation_file(&record));
             let _ = fsx::remove_file_inside(&self.workspace(workspace)?, &record);
@@ -963,6 +1006,163 @@ label = \"rows\"
             .unwrap_err();
         assert_eq!(format!("{e}"), "no design system \"storefront\"");
         assert!(!home.path().join("design/w1/designs/settings-page").exists());
+    }
+
+    /// Gives a folder its permissions back when the test ends, failed or not.
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn a_removal_that_cannot_move_the_design_out_leaves_it_whole_and_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, store) = store_with_system();
+        store.create_design("w1", "Gamma", "moonlet-desktop", "", 1).unwrap();
+        let designs = home.path().join("design/w1/designs");
+        std::fs::create_dir_all(designs.join("gamma/pages")).unwrap();
+        std::fs::write(designs.join("gamma/pages/index.html"), "<p>hi</p>").unwrap();
+        std::fs::set_permissions(&designs, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore = Restore(designs.clone());
+        let e = store.remove_design(&store.workspace_design("w1", "gamma").unwrap()).unwrap_err();
+        assert_eq!(format!("{e:#}"), format!("cannot remove {}: Permission denied (os error 13)", designs.join("gamma").display()));
+        assert_eq!(std::fs::read_to_string(designs.join("gamma/pages/index.html")).unwrap(), "<p>hi</p>");
+        let listed = store.designs("w1").unwrap();
+        assert_eq!((listed[0].name.as_str(), listed[0].error.as_deref()), ("Gamma", None));
+    }
+
+    #[test]
+    fn a_removal_whose_delete_fails_lists_nothing_and_the_trash_is_emptied_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, store) = store_with_system();
+        store.create_design("w1", "Gamma", "moonlet-desktop", "", 1).unwrap();
+        let stuck = home.path().join("design/w1/designs/gamma/zz-stuck");
+        std::fs::create_dir_all(&stuck).unwrap();
+        std::fs::write(stuck.join("keep.txt"), "x").unwrap();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let left = home.path().join("design/.trash/1/gamma/zz-stuck");
+        let restore = Restore(left.clone());
+        store.remove_design(&store.workspace_design("w1", "gamma").unwrap()).unwrap();
+        assert!(store.designs("w1").unwrap().is_empty());
+        assert!(!home.path().join("design/w1/designs/gamma").exists());
+        assert!(std::fs::symlink_metadata(&left).is_ok(), "left in the trash");
+        // Once it can be deleted, the next emptying deletes it.
+        drop(restore);
+        store.empty_trash(std::time::SystemTime::now()).unwrap();
+        assert_eq!(std::fs::read_dir(home.path().join("design/.trash")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_trash_is_no_workspace_to_the_listings_nor_to_the_watch() {
+        let (home, store) = store_with_system();
+        store.create_design("w1", "Beta", "moonlet-desktop", "", 1).unwrap();
+        let left = home.path().join("design/.trash/1/gamma/pages/index.html");
+        std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+        std::fs::write(&left, "<p>hi</p>").unwrap();
+        assert_eq!(store.workspace_folders(&[]).unwrap(), vec!["w1".to_string()]);
+        assert_eq!(super::super::watch::group(&home.path().join("design"), &[left]), vec![]);
+    }
+
+    #[test]
+    fn removing_a_design_whose_folder_went_meanwhile_deletes_its_record() {
+        let (home, store) = store_with_system();
+        store.create_design("w1", "Gamma", "moonlet-desktop", "", 1).unwrap();
+        let at = store.workspace_design("w1", "gamma").unwrap();
+        store.set_design_agent(&at, Some(7)).unwrap();
+        std::fs::remove_dir_all(home.path().join("design/w1/designs/gamma")).unwrap();
+        store.remove_design(&at).unwrap();
+        assert!(!home.path().join("design/w1/.records/designs/gamma.toml").exists());
+    }
+
+    #[test]
+    fn a_design_with_the_longest_name_a_folder_can_have_is_removed() {
+        let (home, store) = store_with_system();
+        let name = "g".repeat(253);
+        let slug = store.create_design("w1", &name, "moonlet-desktop", "", 1).unwrap();
+        store.remove_design(&store.workspace_design("w1", &slug).unwrap()).unwrap();
+        assert!(store.designs("w1").unwrap().is_empty());
+        assert!(!home.path().join("design/w1/designs").join(&slug).exists());
+    }
+
+    #[test]
+    fn a_removal_takes_another_name_in_the_trash_when_one_is_taken() {
+        let (home, store) = store_with_system();
+        store.create_design("w1", "Gamma", "moonlet-desktop", "", 1).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let taken = home.path().join("design/.trash/1");
+        std::fs::create_dir_all(taken.join("gamma")).unwrap();
+        std::fs::write(taken.join("gamma/old.txt"), "earlier").unwrap();
+        // This one is left in the trash too, so its name shows.
+        let stuck = home.path().join("design/w1/designs/gamma/zz-stuck");
+        std::fs::create_dir_all(&stuck).unwrap();
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let left = home.path().join("design/.trash/2/gamma/zz-stuck");
+        let _restore = (Restore(stuck), Restore(left.clone()));
+        store.remove_design(&store.workspace_design("w1", "gamma").unwrap()).unwrap();
+        assert!(store.designs("w1").unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(taken.join("gamma/old.txt")).unwrap(), "earlier");
+        assert!(std::fs::symlink_metadata(&left).is_ok(), "left under another name");
+    }
+
+    #[test]
+    fn a_design_made_again_under_its_name_right_after_a_removal_is_a_new_one() {
+        let (_home, store) = store_with_system();
+        store.create_design("w1", "Gamma", "moonlet-desktop", "old brief", 1).unwrap();
+        store.remove_design(&store.workspace_design("w1", "gamma").unwrap()).unwrap();
+        assert_eq!(store.create_design("w1", "Gamma", "moonlet-desktop", "new brief", 2).unwrap(), "gamma");
+        let listed = store.designs("w1").unwrap();
+        assert_eq!((listed.len(), listed[0].brief.as_str(), listed[0].error.as_deref()), (1, "new brief", None));
+    }
+
+    #[test]
+    fn removing_a_design_removes_a_link_out_of_it_never_what_it_points_at() {
+        let (home, store) = store_with_system();
+        store.create_design("w1", "Gamma", "moonlet-desktop", "", 1).unwrap();
+        let dir = home.path().join("design/w1/designs/gamma");
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.txt"), "mine").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.join("folder-link")).unwrap();
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("keep.txt"), dir.join("assets/file-link")).unwrap();
+        store.remove_design(&store.workspace_design("w1", "gamma").unwrap()).unwrap();
+        assert!(!dir.exists());
+        assert_eq!(std::fs::read_to_string(outside.path().join("keep.txt")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn emptying_the_trash_leaves_what_a_removal_put_there_since_it_began() {
+        let (home, store) = store_with_system();
+        let trash = home.path().join("design/.trash");
+        std::fs::create_dir_all(trash.join("1/gamma")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let began = std::time::SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::create_dir_all(trash.join("2")).unwrap();
+        store.empty_trash(began).unwrap();
+        let left: Vec<String> = std::fs::read_dir(&trash).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["2"]);
+    }
+
+    #[test]
+    fn emptying_the_trash_deletes_only_inside_it_and_follows_no_link() {
+        let (home, store) = store_with_system();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.txt"), "mine").unwrap();
+        let trash = home.path().join("design/.trash");
+        std::fs::create_dir_all(trash.join("1")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), trash.join("1/link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), trash.join("2")).unwrap();
+        store.empty_trash(std::time::SystemTime::now()).unwrap();
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+        assert_eq!(std::fs::read_to_string(outside.path().join("keep.txt")).unwrap(), "mine");
+        // A trash that is a link is not emptied.
+        std::fs::remove_dir(&trash).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &trash).unwrap();
+        assert!(store.empty_trash(std::time::SystemTime::now()).is_err());
+        assert_eq!(std::fs::read_to_string(outside.path().join("keep.txt")).unwrap(), "mine");
     }
 
     #[test]

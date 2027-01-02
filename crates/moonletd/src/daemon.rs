@@ -1491,6 +1491,13 @@ impl Daemon {
         runs.set_machines(Arc::downgrade(&machines));
         relay.set_machines(Arc::downgrade(&machines));
         link.set_runs(Arc::downgrade(&runs));
+        // What a design's removal could not delete goes now, behind the start.
+        let began = std::time::SystemTime::now();
+        std::thread::spawn(move || {
+            if let Err(e) = moonlet_core::design::store::Store::new(&moonlet_core::paths::home()).empty_trash(began) {
+                tracing::warn!("cannot empty the designs' trash: {e:#}");
+            }
+        });
         // Announces changes under `~/.moonlet/design` as `design.changed` (X64).
         let design_watch = {
             let store = moonlet_core::design::store::Store::new(&moonlet_core::paths::home());
