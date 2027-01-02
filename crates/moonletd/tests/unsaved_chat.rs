@@ -72,26 +72,27 @@ async fn an_upgrade_or_restart_is_called_off_while_a_chat_cannot_be_saved() {
     })
     .await
     .expect("the window is told why");
-    assert!(reason.contains(&format!("cannot save chat {}", chat.id)), "{reason}");
+    assert_eq!(reason, "A chat could not be saved: moonlet will try again");
     // And one that connects afterwards, as after the app's launch.
     let info: Value = connected(&d).await.0.request(methods::DAEMON_INFO, ()).await.unwrap();
-    assert!(info["called_off"].as_str().is_some_and(|why| why.contains(&format!("cannot save chat {}", chat.id))), "{info}");
+    assert_eq!(info["called_off"], "A chat could not be saved: moonlet will try again");
     // Settings › Restart runs this: exit 3 would offer a force restart,
     // which loses the chat.
     let restarted = moonletd(&d, "restart");
     assert_eq!(restarted.status.code(), Some(1), "{}", String::from_utf8_lossy(&restarted.stderr));
-    assert!(String::from_utf8_lossy(&restarted.stderr).contains(&format!("cannot save chat {}", chat.id)));
+    let stderr = String::from_utf8_lossy(&restarted.stderr);
+    assert!(stderr.contains("A chat could not be saved: moonlet will try again") && !stderr.contains("cannot save chat"), "{stderr}");
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "upgraded with a chat unsaved");
-    assert!(said.contains(&format!("cannot save chat {}", chat.id)), "{said}");
+    assert!(said.contains("A chat could not be saved: moonlet will try again") && !said.contains("cannot save chat"), "{said}");
     let restart = c.request::<_, Value>(methods::DAEMON_RESTART, ()).await.expect_err("restarted with a chat unsaved");
-    assert!(restart.to_string().contains(&format!("cannot save chat {}", chat.id)), "{restart}");
+    assert!(restart.to_string().contains("A chat could not be saved: moonlet will try again") && !restart.to_string().contains("cannot save chat"), "{restart}");
     let (mut c, after) = connected(&d).await;
     assert_eq!(after, pid, "the same daemon still serves");
     let tabs: Vec<TerminalInfo> = c.request(methods::TERMINAL_LIST, ()).await.unwrap();
     assert!(tabs.iter().any(|t| t.id == chat.id));
     let log = std::fs::read_to_string(d.home.path().join("logs/moonletd.log")).unwrap();
-    assert!(log.contains("chat still not saved after 5 tries"), "{log}");
+    assert!(log.contains("chat still not saved after 5 tries: Is a directory"), "{log}");
 
     std::fs::remove_dir(&blocked).unwrap();
     let done = upgrade(&d);

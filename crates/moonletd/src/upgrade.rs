@@ -34,6 +34,10 @@ fn request_file(socket: &Path) -> PathBuf {
     socket.with_file_name("upgrade.json")
 }
 
+/// What a caller and the app are told when a chat calls a handoff off: the
+/// error itself, which can name files, goes to the log only.
+pub const NOT_SAVED: &str = "A chat could not be saved: moonlet will try again";
+
 /// The handoff was refused to keep something from being lost: the daemon
 /// serves on, and forcing it would lose what it kept.
 #[derive(Debug)]
@@ -248,19 +252,25 @@ async fn serve_handoff(daemon: Arc<Daemon>, listener: UnixListener, path: PathBu
         }
         let _ = std::fs::remove_file(&path);
         // Said while `listener` is still open: the daemon that asked looks for
-        // the reason as soon as it closes. Once, though it keeps asking.
+        // the reason as soon as it closes.
         match receiver {
-            Receiver::Child(_) => tell_why(&daemon, &format!("{e:#}")),
+            Receiver::Child(_) => {
+                tracing::warn!("the handoff is called off: {e:#}");
+                tell_why(&daemon, NOT_SAVED);
+            }
+            // Once, though it keeps asking.
             Receiver::Caller { .. } => {
-                let why = format!("the takeover at login waits until every chat is saved: {e:#}");
-                if daemon.info().called_off.as_ref() != Some(&why) {
-                    tracing::warn!("{why}");
-                    tell_why(&daemon, &why);
+                if daemon.info().called_off.as_deref() != Some(NOT_SAVED) {
+                    tracing::warn!("the takeover at login waits until every chat is saved: {e:#}");
+                    tell_why(&daemon, NOT_SAVED);
                 }
             }
         }
-        return Err(CalledOff(format!("{e:#}")).into());
+        return Err(CalledOff(NOT_SAVED.into()).into());
     }
+    // The chats are saved: what called an earlier handoff off is over, and
+    // must not speak for a failure from here on.
+    daemon.clear_call_off();
     let terminals = daemon.terminals.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
         listener.set_nonblocking(false)?;
@@ -282,7 +292,9 @@ async fn serve_handoff(daemon: Arc<Daemon>, listener: UnixListener, path: PathBu
             let mut sent = vec![0u8; secret.len()];
             (&stream).read_exact(&mut sent).context("no hand-over secret")?;
             stream.set_read_timeout(None)?;
-            if !moonlet_core::app_token::matches(secret, &String::from_utf8_lossy(&sent)) {
+            // Tests: a hand-over that fails for a reason that is not a chat.
+            let refused = cfg!(debug_assertions) && std::env::var_os("MOONLET_TEST_REFUSE_HAND_OVER").is_some();
+            if refused || !moonlet_core::app_token::matches(secret, &String::from_utf8_lossy(&sent)) {
                 bail!("hand-over refused: wrong secret");
             }
         }

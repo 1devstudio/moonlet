@@ -47,10 +47,10 @@ beforeEach(async () => {
 });
 
 describe("a restart or update the daemon called off", () => {
-  const told = "studio-mini: the restart, update or takeover at login was called off, and its daemon keeps running. cannot save chat 3: No space left on device (os error 28)";
+  const told = "studio-mini: the restart, update or takeover at login was called off, and its daemon keeps running. A chat could not be saved: moonlet will try again";
 
   it("is shown when the app connects, once however often it reconnects", async () => {
-    daemon.info = { called_off: "cannot save chat 3: No space left on device (os error 28)" };
+    daemon.info = { called_off: "A chat could not be saved: moonlet will try again" };
     await connect();
     await connect();
     expect(toasts()).toEqual([told]);
@@ -58,7 +58,7 @@ describe("a restart or update the daemon called off", () => {
 
   it("is shown as it happens, each time", () => {
     useStore.setState({ hosts: { "studio-mini": host("connected") } });
-    const event = { host: "studio-mini", name: "daemon.called_off", data: { reason: "cannot save chat 3: No space left on device (os error 28)" } };
+    const event = { host: "studio-mini", name: "daemon.called_off", data: { reason: "A chat could not be saved: moonlet will try again" } };
     daemon.event(event);
     daemon.event(event);
     expect(toasts()).toEqual([told, told]);

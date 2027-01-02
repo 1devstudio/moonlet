@@ -1853,6 +1853,10 @@ impl Daemon {
         self.terminals.emit(Message::event(m::EV_DAEMON_CALLED_OFF, serde_json::json!({"reason": reason})));
     }
 
+    pub fn clear_call_off(&self) {
+        *self.called_off.lock().unwrap() = None;
+    }
+
     pub fn set_handed_off(&self) {
         self.handed_off.store(true, Ordering::SeqCst);
     }

@@ -479,10 +479,9 @@ async fn a_takeover_called_off_for_an_unsaved_chat_happens_once_it_can_be_saved(
         assert!(std::time::Instant::now() < deadline, "the takeover was not called off");
         std::thread::sleep(Duration::from_millis(100));
     };
-    assert!(why.contains(&format!("cannot save chat {}", chat.id)), "{why}");
     std::thread::sleep(Duration::from_secs(2));
     assert!(login.0.try_wait().unwrap().is_none(), "the daemon started at login gave up");
-    assert!(why.starts_with("the takeover at login waits until every chat is saved: "), "{why}");
+    assert_eq!(why, "A chat could not be saved: moonlet will try again");
     let state: ChatState = c.request(methods::CHAT_STATE, serde_json::json!({"id": chat.id})).await.unwrap();
     assert_eq!(state.status, "waiting_for_login");
     drop(c);
@@ -491,7 +490,38 @@ async fn a_takeover_called_off_for_an_unsaved_chat_happens_once_it_can_be_saved(
     assert_eq!(exit_code(&mut boot.0), Some(0), "the boot daemon handed over");
     assert!(file_holds(&home.path().join("claude-user"), "hello before login"), "the message reached Claude");
     let log = std::fs::read_to_string(data.join("logs/moonletd.log")).unwrap();
-    assert!(log.contains("the takeover at login waits until every chat is saved"), "{log}");
+    assert!(log.contains(&format!("the takeover at login waits until every chat is saved: cannot save chat {}", chat.id)), "{log}");
     let mut c = Client::connect_app(&socket, &data).await.unwrap();
     let _: bool = c.request(methods::DAEMON_SHUTDOWN, ()).await.unwrap();
+}
+
+/// A call-off from earlier says nothing about a takeover that fails now: the
+/// daemon a login starts says why, and exits.
+#[tokio::test]
+async fn an_old_call_off_does_not_keep_a_failing_takeover_asking() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join(".moonlet");
+    std::fs::create_dir_all(&data).unwrap();
+    turn_boot(&data, true);
+    let _boot = Kill(home_daemon(home.path(), &["daemon", "--boot"]).env("MOONLET_TEST_REFUSE_HAND_OVER", "1").spawn().unwrap());
+    let socket = data.join("run/moonletd.sock");
+    info(&socket, &data).await;
+    let mut c = Client::connect_app(&socket, &data).await.unwrap();
+    let chat: TerminalInfo = c
+        .request(methods::TERMINAL_CREATE, TerminalCreate { cwd: home.path().display().to_string(), kind: TerminalKind::Agent, agent: Some("claude".into()), chat: true, ..Default::default() })
+        .await
+        .unwrap();
+    let blocked = data.join(format!("chats/.{}.tmp", chat.id));
+    std::fs::create_dir_all(&blocked).unwrap();
+    let upgraded = home_daemon(home.path(), &["upgrade"]).status().unwrap();
+    assert!(!upgraded.success(), "upgraded with a chat unsaved");
+    assert!(info(&socket, &data).await.called_off.is_some());
+    std::fs::remove_dir(&blocked).unwrap();
+
+    let mut login = Kill(home_daemon(home.path(), &["daemon"]).spawn().unwrap());
+    assert_eq!(exit_code(&mut login.0), Some(0), "the daemon started at login exits");
+    let log = std::fs::read_to_string(data.join("logs/moonletd.log")).unwrap();
+    assert!(log.contains("did not hand over, and keeps serving: failed to fill whole buffer"), "{log}");
+    assert!(log.contains("hand-over refused: wrong secret"), "{log}");
+    assert_eq!(info(&socket, &data).await.called_off, None);
 }
