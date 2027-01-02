@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { rpc } from "./daemon";
 import { errorToast, toast } from "./store";
-import { confirmHome, openOverview, readMemory, openTeammate, openWiki, runHere, saveMemory, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
+import { confirmHome, letGo, openOverview, panelTab, readMemory, rememberTab, openTeammate, openWiki, runHere, saveMemory, startTeam, teamOf, teamPageShown, useTeam } from "./teamStore";
 
 /** What the daemon answers, by method. */
 const answers = vi.hoisted(() => ({}) as Record<string, () => unknown>);
@@ -85,6 +85,53 @@ describe("openWiki", () => {
     openWiki("local", "w1");
     expect(useTeam.getState().wiki).toEqual({ host: "local", workspace: "w1" });
     useTeam.setState({ wiki: null });
+  });
+});
+
+describe("the tab a teammate's page opens on (1DE-70)", () => {
+  const all = ["Work", "Routines", "Memory", "Profile"];
+
+  it("opens on Work for a teammate never left on another tab", () => {
+    expect(panelTab(useTeam.getState(), "4dd6fbb267eb", all)).toBe("Work");
+  });
+
+  it("opens each teammate on the tab it was left on, every time it is opened again", () => {
+    rememberTab("4dd6fbb267eb", "Routines");
+    rememberTab("21fa5fd9a292", "Memory");
+    openOverview("local", "d9a5ed8a3914");
+    openTeammate("local", "4dd6fbb267eb");
+    expect(panelTab(useTeam.getState(), "4dd6fbb267eb", all)).toBe("Routines");
+    expect(panelTab(useTeam.getState(), "21fa5fd9a292", all)).toBe("Memory");
+    openTeammate("local", "21fa5fd9a292");
+    openTeammate("local", "4dd6fbb267eb");
+    expect(panelTab(useTeam.getState(), "4dd6fbb267eb", all)).toBe("Routines");
+  });
+
+  it("opens on the tab the wiki was opened from, and on it again after another visit", () => {
+    openWiki("local", "d9a5ed8a3914", { from: { id: "9c1e0b7a44d2", tab: "Memory" } });
+    openTeammate("local", "9c1e0b7a44d2");
+    expect(panelTab(useTeam.getState(), "9c1e0b7a44d2", all)).toBe("Memory");
+    openOverview("local", "d9a5ed8a3914");
+    openTeammate("local", "9c1e0b7a44d2");
+    expect(panelTab(useTeam.getState(), "9c1e0b7a44d2", all)).toBe("Memory");
+  });
+
+  it("opens on Work when the tab it was left on is not shown for the teammate", () => {
+    rememberTab("5a0f3e2c91b8", "Profile");
+    expect(panelTab(useTeam.getState(), "5a0f3e2c91b8", ["Work", "Routines", "Memory"])).toBe("Work");
+  });
+
+  it("opens on the tab a link asks for over the one it was left on", () => {
+    rememberTab("7e44c0d1a9f3", "Memory");
+    expect(panelTab(useTeam.getState(), "7e44c0d1a9f3", all, "Profile")).toBe("Profile");
+    expect(panelTab(useTeam.getState(), "7e44c0d1a9f3", all, "Routines")).toBe("Routines");
+  });
+
+  it("forgets the tab of a teammate let go", async () => {
+    answers["team.let_go"] = () => null;
+    rememberTab("b3d9a61f0c27", "Routines");
+    await letGo("local", { id: "b3d9a61f0c27", workspace: "d9a5ed8a3914", name: "Ada", role: "Reviewer" } as Parameters<typeof letGo>[1]);
+    expect(panelTab(useTeam.getState(), "b3d9a61f0c27", all)).toBe("Work");
   });
 });
 
