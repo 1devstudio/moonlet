@@ -103,8 +103,8 @@ export function PrTab({ host, session }: { host: string; session: Session }) {
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <main className="scroll flex min-h-0 flex-1 flex-col gap-3 p-4">
+    <div className="flex h-full flex-col large-text:overflow-y-auto large-text:[&>*]:shrink-0">
+      <main className="scroll flex min-h-0 flex-1 flex-col gap-3 p-4 large-text:min-h-[55%]">
         <div className="flex flex-col gap-2.5 rounded-[14px] border border-border bg-panel p-3.5">
           <div className="flex gap-2.5">
             <GitPullRequest size={18} className={cx("mt-0.5 flex-none", prTone(pr.state.toLowerCase()))} />
@@ -117,19 +117,19 @@ export function PrTab({ host, session }: { host: string; session: Session }) {
               </span>
             </div>
           </div>
-          <div className="flex items-center gap-2 ui-text-12.5">
+          <div className="flex items-center gap-2 ui-text-12.5 large-text:flex-wrap">
             <span className={cx("rounded-full border border-border-strong px-2 py-0.5", prTone(pr.state.toLowerCase()))}>{pr.state.toLowerCase()}</span>
             {review && <span className="rounded-full border border-border-strong px-2 py-0.5 text-muted">{review}</span>}
             <span className="flex-1" />
             {git && <DiffStat add={git.additions} del={git.deletions} />}
           </div>
           {below && (
-            <div className="flex items-center gap-1.5 ui-text-12.5 text-muted">
+            <div className="flex items-center gap-1.5 ui-text-12.5 text-muted large-text:flex-wrap">
               <GitBranch size={13} /> Stacked on <span className="text-fg">{below}</span>
             </div>
           )}
         </div>
-        <div className="flex items-center gap-2 px-1">
+        <div className="flex items-center gap-2 px-1 large-text:flex-wrap">
           <span className="ui-text-14 font-semibold">Checks</span>
           <span className={cx("ui-text-12.5", failing ? "text-error" : "text-muted")}>{checksSummary(pr.checks)}</span>
           <span className="flex-1" />

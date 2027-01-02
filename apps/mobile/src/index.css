@@ -41,8 +41,54 @@ body,
 /* Above the xxxLarge text size; after scaled-text, so it wins over it. */
 @custom-variant large-text (&:where([data-text-large] *));
 
+/* Large text, on every screen. Unlayered, so these win over the utilities.
+   Nothing is cut to one line, except ids and paths (set in mono) and what is
+   marked `one-line`: a preview, or a model's name over a permission request. */
+[data-text-large] .truncate:not(.font-mono, .one-line, [class*="line-clamp"]) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* Every control is at least a 44px target. A switch, and a button laid over
+   a picture, keep their size and are given the room around them. */
+[data-text-large] :is(button:not([role="switch"], .absolute), [role="button"]:not(.code-copy), [role="tab"], input:not([type="checkbox"]), select, textarea) {
+  min-height: 44px;
+  min-width: 44px;
+}
+[data-text-large] button:is([role="switch"].relative, .absolute)::after {
+  content: "";
+  position: absolute;
+  inset: -10px 0;
+}
+/* A code block's copy control sits on the code, so it keeps its size; its
+   target reaches 44px around it (`::before` is its icon). */
+[data-text-large] .code-copy::after {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+/* A sheet scrolls as one, and nothing in a scrolling column is squeezed. */
+[data-text-large] .scroll.flex-col > * {
+  flex-shrink: 0;
+}
+[data-text-large] [role="dialog"] {
+  overflow-y: auto;
+}
+[data-text-large] [role="dialog"] > *,
+[data-text-large] [role="dialog"] .scroll {
+  flex: none;
+  max-height: none;
+  overflow-y: visible;
+}
+
 /* Text in bars, badges and other chrome: as moonlet.css's `ui-text-N`, but
    capped (lib/textScale.ts). */
+/* The strip over the chat composer keeps its content in view as it wraps. */
+[data-text-large] .agents-strip.above-input:not(.collapsed) {
+  height: auto;
+}
+
 @utility chrome-text-* {
   font-size: calc(--value(number) * 1px * var(--ui-scale-chrome, 1));
 }

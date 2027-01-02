@@ -30,9 +30,9 @@ export function LinkSheet({ host, session, onClose }: { host: string; session: S
         <CategoryGlyph category={r.category} size={14} />
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 items-baseline gap-2">
+        <span className="flex min-w-0 items-baseline gap-2 large-text:flex-wrap large-text:gap-y-0">
           <span className="flex-none font-mono ui-text-13 font-semibold">{r.key}</span>
-          <span className="truncate ui-text-14.5">{r.title}</span>
+          <span className="truncate ui-text-14.5 large-text:basis-full">{r.title}</span>
         </span>
         <span className="ui-text-12.5 text-muted">{r.line}</span>
       </span>

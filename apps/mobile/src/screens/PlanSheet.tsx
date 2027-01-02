@@ -81,7 +81,7 @@ export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; 
                   What should change in the plan?
                 </label>
                 <textarea id="fb" rows={3} value={feedback} onChange={(e) => setFeedback(e.target.value)} placeholder="Use a feature flag instead…" className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-14.5 outline-none" />
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
                   <Btn tone="ghost" onClick={() => setRevising(false)}>
                     Back
                   </Btn>
@@ -95,7 +95,7 @@ export function PlanSheet({ host, terminal, ask: askId, from }: { host: string; 
                 <Btn tone="primary" disabled={busy} onClick={() => void choose("approve")}>
                   Approve, auto mode
                 </Btn>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
                   <Btn disabled={busy} onClick={() => void choose("ask")}>
                     Ask before edits
                   </Btn>

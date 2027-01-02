@@ -97,7 +97,7 @@ export function ToolRow({ tool, cwd }: { tool: ToolCall; cwd: string }) {
   const expandable = !!(tool.diff || tool.output || command || plan);
   return (
     <div>
-      <button type="button" onClick={() => expandable && setOpen(!open)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-left ui-text-13.5">
+      <button type="button" onClick={() => expandable && setOpen(!open)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-left ui-text-13.5 large-text:flex-wrap large-text:gap-y-0">
         <Icon size={15} className="shrink-0 text-muted" />
         <span className="shrink-0 font-medium">{tool.name}</span>
         <span className={cx("min-w-0 truncate font-mono ui-text-12.5", tool.status === "denied" ? "text-faint line-through" : "text-muted")}>{rel(tool.summary, cwd)}</span>
@@ -155,7 +155,7 @@ function Thinking({ item }: { item: ChatItem }) {
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-left ui-text-13.5">
         <Brain size={15} className="shrink-0 text-muted" />
         <span className="shrink-0 font-medium">Thinking</span>
-        {!open && <span className="min-w-0 truncate text-muted">{thinkingPreview(item.text)}</span>}
+        {!open && <span className="one-line min-w-0 truncate text-muted">{thinkingPreview(item.text)}</span>}
       </button>
       {open && <div className="selectable mb-2 ml-6 border-l border-border pl-3 ui-text-13.5 leading-relaxed whitespace-pre-wrap text-muted italic">{item.text}</div>}
     </div>
@@ -165,10 +165,10 @@ function Thinking({ item }: { item: ChatItem }) {
 /** "Agent <name>" over an ask a subagent makes (X42). */
 export function AskerLine({ name }: { name: string }) {
   return (
-    <div className="flex min-w-0 items-center gap-1.5 ui-text-12.5 text-muted">
+    <div className="flex min-w-0 items-center gap-1.5 ui-text-12.5 text-muted large-text:flex-wrap">
       <Bot size={13} className="shrink-0" />
       <span className="shrink-0">Agent</span>
-      <span className="min-w-0 truncate text-fg">{name}</span>
+      <span className="one-line min-w-0 truncate text-fg">{name}</span>
     </div>
   );
 }
@@ -193,9 +193,9 @@ function LaunchedCard({ tools, chat, onOpen }: { tools: ChatItem[]; chat: Agents
       {list.map((r) => {
         const row = rows.find((x) => x.agent.tool_use_id === r.key);
         return (
-          <button key={r.key} type="button" disabled={!row} onClick={() => row && onOpen(agentKey(row.chat, row.agent.id))} className="flex min-h-11 w-full items-center gap-2.5 px-3.5 text-left">
+          <button key={r.key} type="button" disabled={!row} onClick={() => row && onOpen(agentKey(row.chat, row.agent.id))} className="flex min-h-11 w-full items-center gap-2.5 px-3.5 text-left large-text:flex-wrap large-text:py-2">
             <StateGlyph state={r.state ? AGENT_STATE[r.state].glyph : "idle"} size={12} />
-            <span className="min-w-0 flex-1 truncate ui-text-14">{r.description}</span>
+            <span className="min-w-0 flex-1 truncate ui-text-14 large-text:basis-3/4">{r.description}</span>
             {r.state && <span className={cx("shrink-0 ui-text-12.5", AGENT_STATE[r.state].text)}>{r.label}</span>}
             <span className="min-w-10 shrink-0 text-right whitespace-nowrap font-mono ui-text-12 text-faint tabular-nums">{r.elapsed}</span>
           </button>
@@ -215,16 +215,16 @@ export function AgentsStrip({ st, chat, onAgents, onRetry, onReview }: { st: Cha
   if (!view) return null;
   return (
     <div aria-label="Agents" aria-hidden={view.collapsed} inert={view.collapsed} className={cx("agents-strip above-input flex-none", view.collapsed && "collapsed")}>
-      <div className="flex h-full items-center gap-2.5 pr-2 pl-4 ui-text-13">
+      <div className="flex h-full items-center gap-2.5 pr-2 pl-4 ui-text-13 large-text:flex-wrap large-text:gap-y-0">
         <AgentsStripSummary view={view} />
         <span className="ml-auto shrink-0 font-mono ui-text-12 text-faint tabular-nums">{view.clock}</span>
         {view.button === "review" && onReview && (
-          <button type="button" onClick={onReview} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 px-1 text-accent">
+          <button type="button" onClick={onReview} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 shrink-0 px-1 text-accent">
             Review changes
           </button>
         )}
         {view.button === "retry" && (
-          <button type="button" onClick={onRetry} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 px-1 text-accent">
+          <button type="button" onClick={onRetry} className="h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 shrink-0 px-1 text-accent">
             Retry
           </button>
         )}
@@ -233,7 +233,7 @@ export function AgentsStrip({ st, chat, onAgents, onRetry, onReview }: { st: Cha
             <X size={15} />
           </button>
         ) : (
-          <button type="button" onClick={onAgents} className="flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 scaled-text:shrink-0 items-center gap-0.5 pr-1 pl-2 text-muted">
+          <button type="button" onClick={onAgents} className="flex h-8 scaled-text:h-auto scaled-text:min-h-8 scaled-text:py-0.5 shrink-0 items-center gap-0.5 pr-1 pl-2 text-muted">
             Agents
             <ChevronRight size={14} />
           </button>
@@ -251,13 +251,13 @@ export function AgentsList({ chat, onOpen }: { chat: AgentsOf; onOpen: (key: str
     <div className="scroll flex flex-col px-2 pb-2">
       {rows.map((r) => (
         <button key={agentKey(r.chat, r.agent.id)} type="button" onClick={() => onOpen(agentKey(r.chat, r.agent.id))} className="flex min-h-12 w-full flex-col justify-center gap-0.5 rounded-[10px] px-2.5 py-2 text-left">
-          <span className="flex w-full items-center gap-2.5">
+          <span className="flex w-full items-center gap-2.5 large-text:flex-wrap">
             <StateGlyph state={AGENT_STATE[r.state].glyph} size={12} />
-            <span className="min-w-0 flex-1 truncate ui-text-14.5">{r.agent.description}</span>
+            <span className="min-w-0 flex-1 truncate ui-text-14.5 large-text:basis-3/4">{r.agent.description}</span>
             <span className={cx("shrink-0 ui-text-12.5", AGENT_STATE[r.state].text)}>{AGENT_STATE[r.state].label}</span>
             <span className="min-w-10 shrink-0 text-right whitespace-nowrap font-mono ui-text-12 text-faint tabular-nums">{r.elapsed}</span>
           </span>
-          {r.line && <span className={cx("truncate pl-[22px] ui-text-13", r.line.tone === "error" ? "text-error" : "text-muted")}>{r.line.text}</span>}
+          {r.line && <span className={cx("one-line truncate pl-[22px] ui-text-13", r.line.tone === "error" ? "text-error" : "text-muted")}>{r.line.text}</span>}
         </button>
       ))}
     </div>
@@ -271,7 +271,7 @@ export function AgentDetail({ chat, agent, onStop }: { chat: AgentsOf; agent: st
   const a = row.agent;
   return (
     <div className="scroll flex flex-col gap-3 px-4 pb-2">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 large-text:flex-wrap">
         <StateGlyph state={AGENT_STATE[row.state].glyph} />
         <span className="min-w-0 flex-1 ui-text-16 font-medium">{a.description}</span>
         <span className="font-mono ui-text-12.5 text-faint tabular-nums">{row.elapsed}</span>

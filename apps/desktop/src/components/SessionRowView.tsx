@@ -104,6 +104,29 @@ export const BADGE_TONE = { muted: "text-muted", blocked: "text-blocked", agents
 
 export type RowCell = { text: string; outOfSync: boolean; width: number };
 
+/** What ends a row: its badge, then a merged PR's icon. The phone puts them
+ *  under the name at large text sizes (1DE-69). */
+export function RowBadges({ badge, merged, mergedNote }: Pick<Parameters<typeof RowView>[0], "badge" | "merged" | "mergedNote">) {
+  return (
+    <>
+      {badge &&
+        (badge.icon ? (
+          <span role="img" aria-label={badge.text} title={badge.text} className={cx("flex shrink-0", BADGE_TONE[badge.tone])}>
+            <MessageCircleQuestion size={13} />
+          </span>
+        ) : (
+          <span className={cx("shrink-0 font-mono ui-text-11.5 tabular-nums", BADGE_TONE[badge.tone])}>{badge.text}</span>
+        ))}
+      {merged && (
+        <span role="img" aria-label={mergedNote?.text ?? "merged"} title={mergedNote?.text ?? "PR merged"} className={cx("shrink-0", mergedNote?.warn && "flex items-center gap-0.5 text-blocked")}>
+          {mergedNote?.warn && <CircleAlert size={11} />}
+          <BranchIcon state="merged" />
+        </span>
+      )}
+    </>
+  );
+}
+
 /**
  * One session row's look (X48), shared by the sidebar, the Settings
  * preview and the phone (X118): the glyph, style A's number cell, the name
@@ -170,20 +193,7 @@ export function RowView({
       )}
       {name}
       <RowLabels labels={labels} />
-      {badge &&
-        (badge.icon ? (
-          <span role="img" aria-label={badge.text} title={badge.text} className={cx("flex shrink-0", BADGE_TONE[badge.tone])}>
-            <MessageCircleQuestion size={13} />
-          </span>
-        ) : (
-          <span className={cx("shrink-0 font-mono ui-text-11.5 tabular-nums", BADGE_TONE[badge.tone])}>{badge.text}</span>
-        ))}
-      {merged && (
-        <span role="img" aria-label={mergedNote?.text ?? "merged"} title={mergedNote?.text ?? "PR merged"} className={cx("shrink-0", mergedNote?.warn && "flex items-center gap-0.5 text-blocked")}>
-          {mergedNote?.warn && <CircleAlert size={11} />}
-          <BranchIcon state="merged" />
-        </span>
-      )}
+      <RowBadges badge={badge} merged={merged} mergedNote={mergedNote} />
     </div>
   );
 }

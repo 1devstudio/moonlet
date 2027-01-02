@@ -41,7 +41,7 @@ export function JobsTab({ host, session, jobs }: { host: string; session: Sessio
   const live = jobs.some(going);
   return (
     <div className="scroll h-full">
-      <div className="flex h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 items-center border-b border-border px-4 ui-text-13 text-muted">
+      <div className="flex h-11 scaled-text:h-auto scaled-text:min-h-11 scaled-text:py-1 items-center border-b border-border px-4 ui-text-13 text-muted large-text:flex-wrap large-text:gap-x-3">
         <span className="tabular-nums">{jobsSummary(jobs, now)}</span>
         {live && (
           <button type="button" className="ml-auto text-muted" onClick={() => void rpc(host, M.jobStopAll, { session: session.id }).catch(fail)}>
@@ -53,10 +53,10 @@ export function JobsTab({ host, session, jobs }: { host: string; session: Sessio
         const line = jobRowLine(j, now);
         return (
           <button key={j.id} type="button" onClick={() => setOpen(j.id)} className="flex w-full flex-col gap-1 border-b border-border px-4 py-3 text-left">
-            <span className="flex w-full items-center gap-2.5">
+            <span className="flex w-full items-center gap-2.5 large-text:flex-wrap">
               <JobDot job={j} />
-              <span className="min-w-0 flex-1 truncate font-mono ui-text-13.5">{j.command}</span>
-              <span className="flex-none font-mono ui-text-12 tabular-nums text-faint">{going(j) ? clock(now - j.started_at) : dur((j.ended_at ?? now) - j.started_at)}</span>
+              <span className="min-w-0 flex-1 truncate font-mono ui-text-13.5 large-text:break-all large-text:whitespace-normal">{j.command}</span>
+              <span className="flex-none font-mono ui-text-12 tabular-nums text-faint large-text:basis-full large-text:pl-[18px]">{going(j) ? clock(now - j.started_at) : dur((j.ended_at ?? now) - j.started_at)}</span>
             </span>
             <span className={cx("flex min-w-0 items-center gap-1.5 pl-[18px] ui-text-12.5", TONE[line.tone])}>
               <WorkerIcon icon={line.icon} />

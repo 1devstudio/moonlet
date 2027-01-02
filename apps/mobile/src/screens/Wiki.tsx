@@ -128,7 +128,7 @@ const TwoHosts = () => (
 function CutPath({ path }: { path: string }) {
   const [start, end] = middleCut(visibleName(path));
   return (
-    <span className="flex min-w-0 ui-text-15 leading-snug">
+    <span className="flex min-w-0 ui-text-15 leading-snug large-text:flex-wrap">
       {start && <bdi className="truncate">{start}</bdi>}
       <bdi className="max-w-full flex-none [overflow-wrap:anywhere]">{end}</bdi>
     </span>
@@ -231,7 +231,7 @@ function Row({ p, now, label, onOpen, children }: { p: WikiPage; now: number; la
   return (
     <button type="button" data-page={p.path} aria-label={label} onClick={onOpen} className="flex min-h-[46px] flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2 text-left">
       {/* At least 10em for the icon and title: when Stale and the age don't fit beside that, they go under it. */}
-      <span className="flex min-w-[min(100%,10em)] flex-[1_1_0] items-center gap-3">
+      <span className="flex min-w-[min(100%,10em)] flex-[1_1_0] items-center gap-3 large-text:basis-full">
         {p.group === "index" && <BookOpen size={16} className="flex-none text-muted" />}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">{children ?? <bdi className="line-clamp-2 ui-text-15 leading-snug">{pageTitle(p)}</bdi>}</span>
       </span>
@@ -602,10 +602,10 @@ export function WikiRow({ host, workspace, from, memory = false, name }: { host:
       data-wiki-row
       aria-label={text.label}
       onClick={() => showScreen({ kind: "wiki", host, workspace, path: null, from })}
-      className={cx("flex items-center gap-2.5 text-left", memory ? "min-h-[46px] px-3.5 py-2" : "mx-2 h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:py-1 scaled-text:[.flex-col>&]:shrink-0 w-[calc(100%-1rem)] rounded-lg px-2.5")}
+      className={cx("flex items-center gap-2.5 text-left large-text:flex-wrap", memory ? "min-h-[46px] px-3.5 py-2" : "mx-2 h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:py-1 scaled-text:[.flex-col>&]:shrink-0 w-[calc(100%-1rem)] rounded-lg px-2.5")}
     >
       <BookOpen size={memory ? 16 : 20} className="flex-none text-muted" />
-      <span className="flex min-w-0 flex-1 flex-col">
+      <span className="flex min-w-0 flex-1 flex-col large-text:basis-[70%]">
         <span className="truncate ui-text-15">{text.name}</span>
         {memory && <span className="truncate ui-text-12.5 text-muted">Shared by the whole team</span>}
       </span>

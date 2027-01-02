@@ -41,7 +41,7 @@ export function useInbox() {
 
 function Meta({ card }: { card: InboxCard }) {
   return (
-    <div className="flex items-center gap-1.5 ui-text-12.5 text-muted">
+    <div className="flex items-center gap-1.5 ui-text-12.5 text-muted large-text:flex-wrap">
       <AgentIcon agent={card.agent} size={13} />
       {card.project && (
         <>
@@ -61,12 +61,12 @@ function PermissionCard({ card, now }: { card: InboxCard; now: number }) {
   const answer = (d: "allow" | "always" | "deny") => run(() => answerAsk(card.host, card.terminal, ask.id, d));
   return (
     <div className="flex flex-col gap-3 rounded-[14px] border border-[rgba(242,201,76,0.28)] bg-panel p-3.5">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 large-text:flex-wrap">
         <StateGlyph state="blocked" />
         <button type="button" onClick={() => showScreen(cardChat(card))} className="min-w-0 flex-1 truncate text-left ui-text-15 font-medium">
           {card.title}
         </button>
-        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="ui-text-12 text-faint large-text:basis-full">{ageText(card.askedAt, now)}</span>
       </div>
       <Meta card={card} />
       <div className="flex flex-col gap-1.5 rounded-[10px] bg-raised px-3 py-2.5">
@@ -79,7 +79,7 @@ function PermissionCard({ card, now }: { card: InboxCard; now: number }) {
         <AskDetail ask={ask} />
         {ask.reason && <span className="ui-text-12.5 text-muted">{ask.reason}</span>}
       </div>
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-3 gap-2 large-text:grid-cols-1">
         <Btn tone="primary" disabled={busy} onClick={() => void answer("allow")}>
           Allow
         </Btn>
@@ -101,17 +101,17 @@ function PlanCard({ card, now }: { card: InboxCard; now: number }) {
   const { busy, error, run } = useBusy();
   return (
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 large-text:flex-wrap">
         <ListChecks size={16} className="text-blocked" />
         <span className="min-w-0 flex-1 ui-text-15 font-medium">Claude has a plan</span>
-        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="ui-text-12 text-faint large-text:basis-full">{ageText(card.askedAt, now)}</span>
       </div>
       <div className="ui-text-13.5 leading-[1.45] text-muted">
         <span className="text-fg">{ask.summary || "Plan"}</span>
         {plan && ` — ${planBlurb(plan.plan)}`}
       </div>
       <Meta card={card} />
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
         <Btn tone="primary" onClick={() => showScreen({ kind: "plan", host: card.host, terminal: card.terminal, ask: ask.id })}>
           Review plan
         </Btn>
@@ -131,10 +131,10 @@ function QuestionCard({ card, now }: { card: InboxCard; now: number }) {
       onClick={() => showScreen(cardChat(card))}
       className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5 text-left"
     >
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 large-text:flex-wrap">
         <MessageCircleQuestion size={16} className="text-blocked" />
         <span className="min-w-0 flex-1 ui-text-15 font-medium">Claude has a question</span>
-        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="ui-text-12 text-faint large-text:basis-full">{ageText(card.askedAt, now)}</span>
       </div>
       <div className="ui-text-13.5 text-muted">
         In <span className="text-fg">{card.title}</span>. Open the chat to answer.
@@ -151,13 +151,13 @@ function ReadCard({ card, now }: { card: InboxCard; now: number }) {
   const message = readMessage(req, card.title);
   return (
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 large-text:flex-wrap">
         <Terminal size={16} className="text-blocked" />
         <span className="min-w-0 flex-1 ui-text-15 font-medium">Let Claude read a terminal?</span>
-        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="ui-text-12 text-faint large-text:basis-full">{ageText(card.askedAt, now)}</span>
       </div>
       <div className="ui-text-13.5 leading-[1.45] text-muted">{message}</div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
         <Btn onClick={() => setPreview(true)}>Preview output</Btn>
         <Btn tone="ghost" disabled={busy} onClick={() => void run(() => answerRead(card.host, req.request_id, false))}>
           Deny
@@ -168,11 +168,11 @@ function ReadCard({ card, now }: { card: InboxCard; now: number }) {
           <div className="flex min-h-0 flex-col gap-3 px-4 pt-1">
             <div className="ui-text-13.5 leading-[1.45] text-muted">{message}</div>
             <pre className="selectable scroll m-0 max-h-[50vh] rounded-[10px] bg-bg p-3 font-mono ui-text-12 leading-[1.45] whitespace-pre-wrap">{req.text}</pre>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
               <Btn tone="ghost" disabled={busy} onClick={() => void run(async () => (await answerRead(card.host, req.request_id, false)) && setPreview(false))}>
                 Deny
               </Btn>
-              <Btn tone="primary" disabled={busy} onClick={() => void run(async () => (await answerRead(card.host, req.request_id, true)) && setPreview(false))}>
+              <Btn tone="primary" className="large-text:order-first" disabled={busy} onClick={() => void run(async () => (await answerRead(card.host, req.request_id, true)) && setPreview(false))}>
                 Allow
               </Btn>
             </div>
@@ -189,10 +189,10 @@ function SignInCard({ signIn }: { signIn: SignIn }) {
   const key = signInKey(signIn);
   return (
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 large-text:flex-wrap">
         <KeyRound size={16} className="text-blocked" />
         <span className="min-w-0 flex-1 truncate ui-text-15 font-medium">Sign in</span>
-        <span className="ui-text-12 text-faint">{card.site}</span>
+        <span className="ui-text-12 text-faint large-text:basis-full">{card.site}</span>
       </div>
       <div className="ui-text-13.5 leading-[1.45] text-muted">{card.title}.{card.mac && " This sign-in has to finish on a Mac."}</div>
       {card.code && (
@@ -203,11 +203,11 @@ function SignInCard({ signIn }: { signIn: SignIn }) {
           </Btn>
         </div>
       )}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
         <Btn tone="ghost" onClick={() => dismissSignIn(key)}>
           Dismiss
         </Btn>
-        <Btn tone="primary" disabled={card.mac} onClick={() => void openUrl(signIn.show.url).then(() => dismissSignIn(key), console.error)}>
+        <Btn tone="primary" className="large-text:order-first" disabled={card.mac} onClick={() => void openUrl(signIn.show.url).then(() => dismissSignIn(key), console.error)}>
           Open
         </Btn>
       </div>
@@ -222,15 +222,15 @@ function BoardCard({ card, now }: { card: InboxCard; now: number }) {
   const answer = (allow: boolean, always = false) => void run(() => answerBoardAsk(card.host, ask.id, allow, always));
   return (
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
-      <button type="button" onClick={() => showScreen(cardChat(card))} className="flex items-center gap-2 text-left">
+      <button type="button" onClick={() => showScreen(cardChat(card))} className="flex items-center gap-2 text-left large-text:flex-wrap">
         <span className="min-w-0 flex-1 truncate ui-text-15 font-medium">{ask.title}</span>
-        <span className="ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="ui-text-12 text-faint large-text:basis-full">{ageText(card.askedAt, now)}</span>
       </button>
       <div className="ui-text-13.5 leading-[1.45] text-muted">
         <span className="text-fg">{card.title}</span> asks{ask.detail ? `. ${ask.detail}` : "."}
       </div>
       {error && <span className="ui-text-12.5 text-error">{error}</span>}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-3 gap-2 large-text:grid-cols-1">
         <Btn tone="primary" disabled={busy} onClick={() => answer(true)}>
           Allow
         </Btn>
@@ -250,21 +250,21 @@ function SetupCard({ card }: { card: InboxCard }) {
   const { busy, error, run } = useBusy();
   return (
     <div className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 large-text:flex-wrap">
         <Wrench size={16} className="text-blocked" />
         <span className="min-w-0 flex-1 truncate ui-text-15 font-medium">Run setup?</span>
-        <span className="ui-text-12 text-faint">{card.hostLabel}</span>
+        <span className="ui-text-12 text-faint large-text:basis-full">{card.hostLabel}</span>
       </div>
       <div className="ui-text-13.5 leading-[1.45] text-muted">
         <span className="text-fg">{card.title}</span>. {setup.message}
       </div>
       <pre className="selectable m-0 rounded-[10px] bg-bg px-3 py-2.5 font-mono ui-text-12.5 break-all whitespace-pre-wrap">{setup.command}</pre>
       {error && <span className="ui-text-12.5 text-error">{error}</span>}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2 large-text:grid-cols-1">
         <Btn tone="ghost" disabled={busy} onClick={() => void run(() => answerSetup(card.host, card.hostLabel, setup.copy, setup.command, false))}>
           Skip
         </Btn>
-        <Btn tone="primary" disabled={busy} onClick={() => void run(() => answerSetup(card.host, card.hostLabel, setup.copy, setup.command, true))}>
+        <Btn tone="primary" className="large-text:order-first" disabled={busy} onClick={() => void run(() => answerSetup(card.host, card.hostLabel, setup.copy, setup.command, true))}>
           Run setup
         </Btn>
       </div>
@@ -279,7 +279,7 @@ function ChannelCard({ card, now }: { card: InboxCard; now: number }) {
   const [error, setError] = useState<string | null>(null);
   return (
     <article aria-label={`${c.type} by ${c.who} in #${c.slug}`} className="flex flex-col gap-2.5 rounded-[14px] border border-border-strong bg-panel p-3.5">
-      <div className="flex items-center gap-2 ui-text-13 text-muted">
+      <div className="flex items-center gap-2 ui-text-13 text-muted large-text:flex-wrap">
         <span className="flex flex-none items-center gap-1">
           {POST_ICON[c.post?.kind ?? "blocker"]}
           {c.type}
@@ -287,7 +287,7 @@ function ChannelCard({ card, now }: { card: InboxCard; now: number }) {
         <button type="button" onClick={() => showScreen({ kind: "channel", host: card.host, id: c.id })} className="-my-3 flex min-h-11 min-w-0 flex-1 items-center text-left ui-text-15 font-medium text-fg">
           <span className="truncate">#{c.slug}</span>
         </button>
-        <span className="flex-none ui-text-12 text-faint">{ageText(card.askedAt, now)}</span>
+        <span className="flex-none ui-text-12 text-faint large-text:basis-full">{ageText(card.askedAt, now)}</span>
       </div>
       {c.post && (
         <>
@@ -316,7 +316,7 @@ function ChannelCard({ card, now }: { card: InboxCard; now: number }) {
 function Digest({ d }: { d: DigestCard }) {
   return (
     <section aria-label={d.title} className="flex flex-col gap-1 rounded-[14px] border border-border bg-panel p-3.5">
-      <div className="flex items-baseline ui-text-15 font-medium">
+      <div className="flex items-baseline ui-text-15 font-medium large-text:flex-col">
         <span className="flex-1">{d.title}</span>
         <span className="ui-text-12 font-normal text-faint">{new Date(d.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>
       </div>

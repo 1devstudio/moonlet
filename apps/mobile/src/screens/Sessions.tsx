@@ -3,13 +3,13 @@
 // and what waits.
 
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowDown, ChevronDown, ChevronRight, Hash, HelpCircle, Loader2, MessageCircleQuestion, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
+import { ArrowDown, ChevronDown, ChevronRight, Hash, HelpCircle, Loader2, MoreHorizontal, Plus, Search, Server, ShieldAlert, X } from "lucide-react";
 import { rpc } from "@desktop/lib/daemon";
 import { M, type Project } from "@desktop/lib/protocol";
 import { baseChip } from "@desktop/lib/baseSync";
 import { numberColumn, rowStyle, taskGroups } from "@desktop/lib/sessionRows";
 import { channelSessionMark } from "@desktop/lib/channels";
-import { BADGE_TONE, BranchIcon, cellOf, ProjectMarkView, RowGlyph, RowLabels, RowView, TaskGroupList, type RowCell } from "@desktop/components/SessionRowView";
+import { cellOf, ProjectMarkView, RowBadges, RowGlyph, RowLabels, RowView, TaskGroupList, type RowCell } from "@desktop/components/SessionRowView";
 import { useLargeText } from "../lib/textScale";
 import { dropScroll, newSessionIn, showScreen, takeScroll, updateSettings, useApp, useShownWorkspace } from "../lib/app";
 import { useBase, useGitStatus, usePr, useSeen } from "../lib/rowDetails";
@@ -177,19 +177,7 @@ function Row({ r, cell, nested }: { r: SessionRow; cell?: RowCell; nested: boole
               <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 empty:hidden [&_[data-labels]]:flex-wrap [&_[data-labels]>span:first-child]:h-auto [&_[data-labels]>span:first-child]:max-w-full [&_[data-labels]>span:first-child]:leading-normal [&_[data-labels]>span:first-child]:whitespace-normal">
                 {marks}
                 <RowLabels labels={r.session.labels} />
-                {badge &&
-                  (badge.icon ? (
-                    <span role="img" aria-label={badge.text} title={badge.text} className={cx("flex shrink-0", BADGE_TONE[badge.tone])}>
-                      <MessageCircleQuestion size={13} />
-                    </span>
-                  ) : (
-                    <span className={cx("font-mono ui-text-11.5 tabular-nums", BADGE_TONE[badge.tone])}>{badge.text}</span>
-                  ))}
-                {merged && (
-                  <span role="img" aria-label="merged" title="PR merged" className="shrink-0">
-                    <BranchIcon state="merged" />
-                  </span>
-                )}
+                <RowBadges badge={badge} merged={merged} />
               </span>
             </span>
           ) : (
@@ -222,9 +210,9 @@ function Group({ g }: { g: ProjectGroup }) {
   return (
     <div className="mb-1 flex flex-col large-text:[&>div>div[title]:first-child]:h-auto large-text:[&>div>div[title]>span:last-child]:whitespace-normal">
       {g.heading === "project" && g.project && (
-        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:shrink-0 items-center gap-2 pl-4 pr-1.5 large-text:py-1">
+        <div role="button" aria-expanded={!folded} aria-label={g.label} onClick={() => tapFold(g.foldKey)} className="flex h-[44px] scaled-text:h-auto scaled-text:min-h-[44px] scaled-text:shrink-0 items-center gap-2 pl-4 pr-1.5 large-text:py-1 large-text:flex-wrap large-text:gap-y-0">
           <ProjectMarkView src={g.avatar} />
-          <span className="truncate ui-text-14 font-semibold text-[#d6d6d6] large-text:line-clamp-2 large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{g.label}</span>
+          <span className="truncate ui-text-14 font-semibold text-[#d6d6d6] large-text:line-clamp-2 large-text:min-w-0 large-text:basis-[70%] large-text:whitespace-normal large-text:[overflow-wrap:anywhere]">{g.label}</span>
           {g.on && <span className="shrink-0 font-mono ui-text-11 text-faint">on {g.on}</span>}
           {column?.prefix && <span className="shrink-0 font-mono ui-text-11.5 text-faint">{column.prefix}</span>}
           {folded && <ChevronRight size={12} className="shrink-0 text-faint" />}
@@ -478,7 +466,7 @@ export function SessionsScreen({ nav }: { nav?: ReactNode } = {}) {
             <input autoFocus={typing} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, branch or project" className="h-10 scaled-text:h-auto scaled-text:min-h-10 scaled-text:py-1 w-full rounded-[10px] border border-border-strong bg-panel px-3 ui-text-15 outline-none" />
           </div>
         )}
-        <div className="flex gap-2 overflow-x-auto px-4 pt-3 pb-3">
+        <div className="flex gap-2 overflow-x-auto px-4 pt-3 pb-3 large-text:flex-wrap">
           {chips(all).map((c) => (
             <button
               key={c.id}
