@@ -68,6 +68,20 @@ fn user_temp_dir() -> Option<std::ffi::OsString> {
     Some(std::ffi::OsString::from_vec(buf))
 }
 
+/// How long the daemon a login starts waits before it asks again, after the
+/// one started at system start called the takeover off.
+pub const TAKE_OVER_AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether the daemon on `socket` says it called a handoff off.
+pub async fn called_off(socket: &std::path::Path) -> bool {
+    let ask = async {
+        let mut c = moonlet_core::client::Client::connect(socket, "moonletd-login").await.ok()?;
+        let info: moonlet_proto::types::DaemonInfo = c.request(methods::DAEMON_INFO, ()).await.ok()?;
+        info.called_off
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), ask).await.ok().flatten().is_some()
+}
+
 /// For a daemon that finds one already listening on `socket`: when that
 /// one was started at system start and this one was not, it hands its
 /// terminals over, and this returns the socket to take them from and the

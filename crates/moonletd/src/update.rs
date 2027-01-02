@@ -384,6 +384,15 @@ fn restore_bundle(app: &Path, old: &Path) {
     }
 }
 
+/// Refuses, while the caller can still be told, what the handoff would call
+/// off: a chat that cannot be saved.
+fn chats_saved(daemon: &Daemon) -> Result<(), RpcError> {
+    daemon.chats.save_all().map_err(|e| {
+        tracing::warn!("called off: {e:#}");
+        err("not_saved", format!("called off: {}", crate::upgrade::NOT_SAVED))
+    })
+}
+
 /// Where this daemon runs from, if it can update itself.
 fn this_layout() -> Result<Layout, RpcError> {
     let exe = std::env::current_exe()
@@ -456,6 +465,7 @@ pub async fn update(daemon: &Arc<Daemon>, version: &str) -> Result<(DaemonUpdate
         return Err(err("not_newer", format!("moonlet {from} is not older than {version}")));
     }
     let layout = this_layout()?;
+    chats_saved(daemon)?;
     if !daemon.begin_upgrade() {
         return Err(err("busy", "an update or upgrade is already in progress"));
     }
@@ -486,6 +496,7 @@ pub async fn update(daemon: &Arc<Daemon>, version: &str) -> Result<(DaemonUpdate
 pub fn restart(daemon: &Arc<Daemon>) -> Result<(DaemonRestarted, Handoff), RpcError> {
     let exe = std::env::current_exe().map_err(|e| err("unsupported", format!("moonletd cannot find its binary: {e}")))?;
     let binary = own_binary(&exe);
+    chats_saved(daemon)?;
     if !daemon.begin_upgrade() {
         return Err(err("busy", "an update or upgrade is already in progress"));
     }

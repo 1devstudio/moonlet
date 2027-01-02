@@ -31,6 +31,7 @@ import {
   EV,
   type FsChanged,
   type GitSettings,
+  type DaemonInfo,
   type GitStatus,
   type HostInfo,
   M,
@@ -685,12 +686,28 @@ export function projectOf(s: State, host: string, ws: Session): Project | undefi
  * data are independent, so one failing never blanks the other; failures are
  * logged and retried with backoff.
  */
+/** What each host's daemon last said it called off, told once over reconnects. */
+const calledOff = new Map<string, string>();
+
+function tellCalledOff(host: string, reason: string) {
+  calledOff.set(host, reason);
+  const label = get().hosts[host]?.label ?? host;
+  toast(`${label}: the restart, update or takeover at login was called off, and its daemon keeps running. ${reason}`, "error", undefined, { sticky: true });
+}
+
 export async function loadHost(host: string, attempt = 0): Promise<void> {
   try {
     await subscribeHost(host);
   } catch (e) {
     console.warn(`output channel for ${host} failed`, e);
   }
+  // A launch-time upgrade is refused before the app is connected to hear it.
+  void rpc<DaemonInfo>(host, M.daemonInfo).then(
+    (info) => {
+      if (info?.called_off && calledOff.get(host) !== info.called_off) tellCalledOff(host, info.called_off);
+    },
+    () => {},
+  );
   try {
     const [workspaces, sections, profiles, projects, sessions, terminals] = await Promise.all([
       rpc<Workspace[]>(host, M.workspaceList),
@@ -1504,6 +1521,9 @@ function upsertSession(host: string, info: TerminalInfo) {
 function handleEvent(e: DaemonEvent) {
   const { host, name, data } = e;
   switch (name) {
+    case EV.daemonCalledOff:
+      tellCalledOff(host, (data as { reason: string }).reason);
+      break;
     case EV.terminalCreated:
     case EV.terminalUpdated:
     case EV.terminalExited: {

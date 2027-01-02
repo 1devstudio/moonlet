@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use base64::Engine;
@@ -318,6 +319,8 @@ struct Refused {
 pub struct Checkouts {
     home: PathBuf,
     tables: std::sync::Mutex<Tables>,
+    /// The last save failed: the next look saves, changed or not.
+    unsaved: AtomicBool,
     one: tokio::sync::Mutex<()>,
 }
 
@@ -331,6 +334,7 @@ impl Checkouts {
         Checkouts {
             home: home.to_path_buf(),
             tables: std::sync::Mutex::new(tables),
+            unsaved: AtomicBool::new(false),
             one: tokio::sync::Mutex::new(()),
         }
     }
@@ -339,6 +343,7 @@ impl Checkouts {
         let written = serde_json::to_vec(t)
             .map_err(anyhow::Error::from)
             .and_then(|b| files::write(&self.home, FILE, &b));
+        self.unsaved.store(written.is_err(), Ordering::Relaxed);
         if let Err(e) = written {
             tracing::warn!("cannot save {FILE}: {e:#}");
         }
@@ -384,7 +389,7 @@ impl Checkouts {
         // A file still there but no longer copied, grown past 1 MiB or now
         // tracked by git, is not deleted on the other side.
         let still_there = |p: &str| std::fs::symlink_metadata(dir.join(p)).is_ok();
-        if !files::notice(table, &now, still_there, now_ms(), me).is_empty() || pruned {
+        if !files::notice(table, &now, still_there, now_ms(), me).is_empty() || pruned || self.unsaved.load(Ordering::Relaxed) {
             self.save(&t);
         }
         Ok(bytes)
@@ -744,6 +749,35 @@ mod tests {
         std::fs::write(dir.path().join(".env"), "A=2\n").unwrap();
         let changed = take(refused).await.unwrap();
         assert_eq!(sent(&changed), [(".env".into(), Some("QT0yCg==".into()))]);
+    }
+
+    #[tokio::test]
+    async fn tables_that_could_not_be_saved_are_saved_at_the_next_check() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = checkout("A=1\n");
+        let patterns = vec![".env".to_string(), "config/.env.local".to_string()];
+        let checkouts = Checkouts::new(home.path());
+        let take = |files| {
+            let request = m::FilesCheckout { files, ..request(Vec::new()) };
+            checkouts.take("MacBook", "studio-mini", request, "shop", dir.path(), &patterns)
+        };
+        // A folder where the file goes: it cannot be written.
+        let file = home.path().join("copied-files.json");
+        std::fs::create_dir(&file).unwrap();
+        take(Vec::new()).await.unwrap();
+        std::fs::remove_dir(&file).unwrap();
+        // The next check finds nothing changed, and then fails at a link
+        // where a folder should be, before it would save for itself.
+        std::os::unix::fs::symlink(home.path(), dir.path().join("config")).unwrap();
+        let theirs = m::CheckoutFile {
+            path: "config/.env.local".into(),
+            sha: Some(files::sha(b"B=1\n")),
+            stamp: 1,
+            by: "MacBook".into(),
+            content: Some(b64().encode(b"B=1\n")),
+        };
+        take(vec![theirs]).await.unwrap_err();
+        assert!(std::fs::read_to_string(&file).expect("saved").contains(".env"));
     }
 
     /// A take stopped after it wrote a file, as a daemon killed in the

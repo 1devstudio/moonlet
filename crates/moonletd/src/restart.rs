@@ -44,6 +44,9 @@ pub async fn restart(socket: &Path, binary: PathBuf, force: bool) -> Result<Outc
         Answer::Nobody | Answer::Silent => Ok(Outcome::Stuck("the daemon isn't answering".into())),
         Answer::Yes => match upgrade::request_upgrade(socket, binary).await {
             Ok(()) => Ok(Outcome::Restarted),
+            // Not stuck: it serves on, and must not be offered a force
+            // restart.
+            Err(e) if e.is::<upgrade::CalledOff>() => Err(e),
             Err(e) => Ok(Outcome::Stuck(format!(
                 "the daemon didn't hand over its terminals: {e:#}"
             ))),

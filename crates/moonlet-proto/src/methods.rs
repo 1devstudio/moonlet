@@ -1044,6 +1044,9 @@ pub const EV_DESIGN_RENDER: &str = "design.render";
 pub const EV_DESIGN_OPEN: &str = "design.open";
 
 // Events
+/// `{reason}`: an update or restart was called off, and this daemon keeps
+/// serving; `daemon.info` says the same from then on.
+pub const EV_DAEMON_CALLED_OFF: &str = "daemon.called_off";
 pub const EV_TERMINAL_CREATED: &str = "terminal.created";
 pub const EV_TERMINAL_UPDATED: &str = "terminal.updated";
 pub const EV_TERMINAL_EXITED: &str = "terminal.exited";

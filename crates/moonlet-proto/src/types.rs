@@ -2382,6 +2382,10 @@ pub struct DaemonInfo {
     /// takes its terminals over (X113).
     #[serde(default)]
     pub started_at_boot: bool,
+    /// Why an update or restart was last called off, while this daemon is
+    /// still the one serving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called_off: Option<String>,
 }
 
 // ------------------------------------------------------------ chat (X6)

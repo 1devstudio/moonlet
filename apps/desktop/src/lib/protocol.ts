@@ -358,6 +358,8 @@ export interface DaemonInfo {
   home: string;
   /** The daemon's data folder (`~/.moonlet` or `$MOONLET_HOME`); absent before X55. */
   data_dir?: string;
+  /** Why a restart, update or takeover at login of this daemon was last called off. */
+  called_off?: string;
 }
 
 /** `session.archive`'s result (X55); older daemons answer `true`. */
@@ -2430,6 +2432,7 @@ export const M = {
 } as const;
 
 export const EV = {
+  daemonCalledOff: "daemon.called_off",
   terminalCreated: "terminal.created",
   browserShow: "browser.show",
   filesKept: "files.kept",

@@ -276,8 +276,9 @@ fn run_daemon(
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
     let served: Result<()> = rt.block_on(async move {
-        let mut handoff = handoff;
+        let handoff = handoff;
         let mut bound = None;
+        // The terminals of the daemon started at system start, once it gave them.
         let mut from_boot = None;
         if handoff.is_none() {
             // The app credential exists before anyone can connect, so the
@@ -287,7 +288,7 @@ fn run_daemon(
             }
             // Bind first so clients waiting for the socket never time out;
             // they queue in the backlog while the login env is captured.
-            match server::bind(&socket).await {
+            loop { match server::bind(&socket).await {
                 Ok(l) => bound = Some(l),
                 Err(e) if e.to_string().contains("already listening") => {
                     // A daemon started at system start hands its terminals
@@ -296,8 +297,23 @@ fn run_daemon(
                     match boot::take_over_from_boot(&socket).await {
                         Ok(Some(given)) => {
                             tracing::info!("taking over from the daemon started at system start");
-                            handoff = Some(PathBuf::from(given.path));
-                            from_boot = Some(given.secret);
+                            let path = PathBuf::from(given.path);
+                            match tokio::task::spawn_blocking(move || upgrade::receive(&path, Some(&given.secret))).await? {
+                                Ok(incoming) => from_boot = Some(incoming),
+                                Err(e) => {
+                                    // It kept a chat it could not save: ask again,
+                                    // or that chat waits for another login.
+                                    if boot::called_off(&socket).await {
+                                        tracing::warn!("the daemon started at system start called the takeover off; asking again in {}s", boot::TAKE_OVER_AGAIN.as_secs());
+                                        tokio::time::sleep(boot::TAKE_OVER_AGAIN).await;
+                                        continue;
+                                    }
+                                    // It keeps serving; launchd must not keep
+                                    // restarting us (X113).
+                                    tracing::warn!("the daemon started at system start did not hand over, and keeps serving: {e:#}; exiting");
+                                    std::process::exit(0);
+                                }
+                            }
                         }
                         result => {
                             if let Err(e) = result {
@@ -314,9 +330,22 @@ fn run_daemon(
                     return Err(e);
                 }
             }
+            break;
+            }
         }
-        let fresh = handoff.is_none();
-        let (listener, daemon) = match (bound, handoff) {
+        let fresh = handoff.is_none() && from_boot.is_none();
+        let incoming = match (from_boot, handoff) {
+            (Some(incoming), _) => Some(incoming),
+            (None, Some(path)) => match tokio::task::spawn_blocking(move || upgrade::receive(&path, None)).await? {
+                Ok(incoming) => Some(incoming),
+                Err(e) => {
+                    tracing::error!("handoff failed: {e:#}");
+                    return Err(e);
+                }
+            },
+            (None, None) => None,
+        };
+        let (listener, daemon) = match (bound, incoming) {
             (Some(listener), _) => {
                 tracing::info!(pid = std::process::id(), socket = %socket.display(), "moonletd listening");
                 let env = tokio::task::spawn_blocking(launch::login_environment).await?;
@@ -324,23 +353,9 @@ fn run_daemon(
                 (listener, daemon::Daemon::new(socket.clone(), env))
             }
             (None, None) => unreachable!("either bound or handed a socket"),
-            (None, Some(path)) => {
+            (None, Some(incoming)) => {
                 // Upgrade: take the PTYs first, then the socket once the old
                 // daemon lets go of it.
-                let taking_over = from_boot.is_some();
-                let incoming = match tokio::task::spawn_blocking(move || upgrade::receive(&path, from_boot.as_deref())).await? {
-                    Ok(incoming) => incoming,
-                    // The daemon started at system start keeps serving;
-                    // launchd must not keep restarting us (X113).
-                    Err(e) if taking_over => {
-                        tracing::warn!("the daemon started at system start did not hand over, and keeps serving: {e:#}; exiting");
-                        std::process::exit(0);
-                    }
-                    Err(e) => {
-                        tracing::error!("handoff failed: {e:#}");
-                        return Err(e);
-                    }
-                };
                 // Terminals get a freshly captured login environment, never
                 // the old daemon's: an older daemon may have inherited
                 // credentials from whatever started it.

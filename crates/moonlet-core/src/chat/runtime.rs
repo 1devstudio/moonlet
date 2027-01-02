@@ -97,7 +97,16 @@ struct Inner {
     answer_again: Option<AnswerAgain>,
     stderr: Vec<String>,
     saved_at: Instant,
+    /// Changed since the file was last written; a failed write leaves it so.
     dirty: bool,
+    /// Why the last write failed, until one succeeds.
+    unsaved: Option<String>,
+    /// Archived (X86): the folder its file moves to once it is saved.
+    keep_in: Option<PathBuf>,
+    /// The file it was loaded from, to remove once it is saved in its own.
+    came_from: Option<PathBuf>,
+    /// Removed or archived: nothing writes its file again.
+    gone: bool,
     /// When the chat last had a message, an answer or anything from its
     /// agent, in ms since the epoch: the agent rests once it is a day ago
     /// (X84). New settings, notes and other state the daemon changes itself
@@ -179,6 +188,10 @@ pub const WORKSPACE_KEY: &str = "workspace:";
 /// How often the processes each agent started are noted (X79).
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 
+/// How often [`ChatManager::save_all`] tries a chat, and how long apart.
+const SAVE_TRIES: u32 = 5;
+const SAVE_AGAIN_AFTER: Duration = Duration::from_millis(100);
+
 /// How long an agent stays idle before it rests (X84).
 const REST_AFTER: Duration = Duration::from_secs(24 * 3600);
 
@@ -221,6 +234,8 @@ pub struct ChatManager {
     ending: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Set once `shutdown` starts: no agent starts after it (X79).
     stopping: std::sync::atomic::AtomicBool,
+    /// The chats are saved for a new daemon, which may have changed them.
+    handed_over: std::sync::atomic::AtomicBool,
     /// A daemon started at system start, outside any login session (X113):
     /// no agent starts, and chats hold their messages for the daemon a login
     /// starts.
@@ -367,7 +382,7 @@ fn answers_text(ask: &PermissionAsk, answers: &BTreeMap<String, String>) -> Stri
 
 impl ChatManager {
     pub fn new(terms: Arc<TerminalManager>, dir: PathBuf) -> Arc<Self> {
-        let mgr = Arc::new_cyclic(|me| Self { terms: terms.clone(), chats: Mutex::new(HashMap::new()), dir, me: me.clone(), session_env: std::sync::OnceLock::new(), policy: std::sync::OnceLock::new(), held: Mutex::new(None), watching: Default::default(), ending: Mutex::new(Vec::new()), stopping: Default::default(), until_login: Default::default(), rest_after: rest_after().into(), models: Default::default(), models_failed: Default::default(), commands: Default::default(), probing: Default::default(), usage: Default::default(), usage_probing: Default::default(), leftovers: Mutex::new(None), dying: Default::default(), plans: std::sync::OnceLock::new() });
+        let mgr = Arc::new_cyclic(|me| Self { terms: terms.clone(), chats: Mutex::new(HashMap::new()), dir, me: me.clone(), session_env: std::sync::OnceLock::new(), policy: std::sync::OnceLock::new(), held: Mutex::new(None), watching: Default::default(), ending: Mutex::new(Vec::new()), stopping: Default::default(), handed_over: Default::default(), until_login: Default::default(), rest_after: rest_after().into(), models: Default::default(), models_failed: Default::default(), commands: Default::default(), probing: Default::default(), usage: Default::default(), usage_probing: Default::default(), leftovers: Mutex::new(None), dying: Default::default(), plans: std::sync::OnceLock::new() });
         let weak = Arc::downgrade(&mgr);
         terms.set_chat_stop(Arc::new(move |id, remove| {
             if let Some(m) = weak.upgrade() {
@@ -532,6 +547,10 @@ impl ChatManager {
                 stderr: Vec::new(),
                 saved_at: Instant::now(),
                 dirty: true,
+                unsaved: None,
+                keep_in: None,
+                came_from: None,
+                gone: false,
                 active_at: now_ms(),
                 started_at: 0,
                 frozen: false,
@@ -670,14 +689,9 @@ impl ChatManager {
     /// In the daemon a login started, after [`Self::restore`]: the chats
     /// that waited for login send what they held (X113).
     pub fn start_waiting(&self) {
-        let waiting: Vec<TerminalId> = self
-            .chats
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, c)| c.inner.lock().unwrap().state.status == WAITING_FOR_LOGIN)
-            .map(|(id, _)| *id)
-            .collect();
+        // Looked at off the list's lock: a save takes it with a chat held.
+        let chats: Vec<(TerminalId, Arc<Chat>)> = self.chats.lock().unwrap().iter().map(|(id, c)| (*id, c.clone())).collect();
+        let waiting: Vec<TerminalId> = chats.into_iter().filter(|(_, c)| c.inner.lock().unwrap().state.status == WAITING_FOR_LOGIN).map(|(id, _)| id).collect();
         for id in waiting {
             let gone_on = self.get(id).and_then(|chat| {
                 let mut inner = chat.inner.lock().unwrap();
@@ -1169,17 +1183,29 @@ impl ChatManager {
         let table = crate::process::table();
         {
             let mut inner = chat.inner.lock().unwrap();
+            // Archived and not yet saved: its tab closing drops nothing.
+            if inner.keep_in.is_some() {
+                return;
+            }
             if let Some(stopping) = Self::detach_agent(&mut inner, &table) {
                 self.end_later(stopping);
             }
-            if !remove {
+            if remove {
+                self.drop_chat(id, &mut inner);
+            } else {
                 self.settle(&chat, &mut inner, "Stopped");
                 self.save(&chat, &mut inner);
             }
         }
-        if remove {
-            self.chats.lock().unwrap().remove(&id);
-            let _ = std::fs::remove_file(self.file(id));
+    }
+
+    /// Forgets chat `id`, whose lock the caller holds, and its file.
+    fn drop_chat(&self, id: TerminalId, inner: &mut Inner) {
+        inner.gone = true;
+        self.chats.lock().unwrap().remove(&id);
+        let _ = std::fs::remove_file(self.file(id));
+        if let Some(path) = inner.came_from.take() {
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -1194,21 +1220,53 @@ impl ChatManager {
             let mut inner = chat.inner.lock().unwrap();
             // Ended as every stop is, so a shutdown waits for it too and a
             // caller that goes away mid-wait does not cut it short.
-            Self::detach_agent(&mut inner, &table).map(|stopping| self.end_later(stopping))
+            let ended = Self::detach_agent(&mut inner, &table).map(|stopping| self.end_later(stopping));
+            if inner.keep_in.is_none() {
+                self.drop_chat(id, &mut inner);
+            }
+            ended
         };
-        self.chats.lock().unwrap().remove(&id);
-        let _ = std::fs::remove_file(self.file(id));
         if let Some(ended) = ended {
             let _ = ended.await;
         }
     }
 
-    /// Persists every chat (before a restart or upgrade).
-    pub fn save_all(&self) {
+    /// Persists every chat (before a restart or upgrade), trying again those
+    /// that fail; says which are still not saved.
+    pub fn save_all(&self) -> Result<()> {
+        let mut left: Vec<_> = self.chats.lock().unwrap().values().cloned().collect();
+        for chat in &left {
+            chat.inner.lock().unwrap().dirty = true;
+        }
+        for attempt in 1..=SAVE_TRIES {
+            left.retain(|chat| !self.save(chat, &mut chat.inner.lock().unwrap()));
+            if left.is_empty() {
+                return Ok(());
+            }
+            if attempt < SAVE_TRIES {
+                std::thread::sleep(SAVE_AGAIN_AFTER);
+            }
+        }
+        left.sort_by_key(|c| c.id);
+        let mut why = String::new();
+        for chat in &left {
+            why = chat.inner.lock().unwrap().unsaved.clone().unwrap_or_default();
+            tracing::error!(chat = chat.id, "chat still not saved after {SAVE_TRIES} tries: {why}");
+        }
+        let ids: Vec<_> = left.iter().map(|c| c.id.to_string()).collect();
+        bail!("cannot save chat {}: {why}", ids.join(", "))
+    }
+
+    /// Writes the chats whose last save is still due: nothing else saves one
+    /// that has gone idle.
+    fn save_due(&self) {
         let chats: Vec<_> = self.chats.lock().unwrap().values().cloned().collect();
         for chat in chats {
             let mut inner = chat.inner.lock().unwrap();
-            inner.dirty = true;
+            // Stopping: the files may be the next daemon's by now.
+            if self.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
             self.save(&chat, &mut inner);
         }
     }
@@ -1220,7 +1278,39 @@ impl ChatManager {
     pub async fn shutdown(&self) {
         // First, so an agent cannot start between the look and the wait.
         self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.save_all();
+        if self.handed_over.load(std::sync::atomic::Ordering::SeqCst) {
+            // Only what changed since the handoff's save: writing the rest
+            // again could replace what the new daemon has written since.
+            self.save_changed();
+        } else {
+            // What cannot be saved is in the log; the daemon stops all the same.
+            let _ = self.save_all();
+        }
+        self.end_agents().await;
+    }
+
+    /// [`Self::shutdown`] for a handoff to a new daemon, which reads the
+    /// chats from disk: refused, with nothing stopped, while one cannot be
+    /// saved.
+    pub async fn shutdown_if_saved(&self) -> Result<()> {
+        self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = self.save_all() {
+            self.resume();
+            return Err(e);
+        }
+        self.handed_over.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.end_agents().await;
+        Ok(())
+    }
+
+    fn save_changed(&self) {
+        let chats: Vec<_> = self.chats.lock().unwrap().values().cloned().collect();
+        for chat in chats {
+            self.save(&chat, &mut chat.inner.lock().unwrap());
+        }
+    }
+
+    async fn end_agents(&self) {
         let chats: Vec<_> = self.chats.lock().unwrap().values().cloned().collect();
         let table = crate::process::table();
         for c in chats {
@@ -1239,6 +1329,7 @@ impl ChatManager {
     /// a live upgrade that failed: agents start again (X79).
     pub fn resume(&self) {
         self.stopping.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.handed_over.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Brings back saved conversations after a daemon start. Agents are not
@@ -1319,6 +1410,10 @@ impl ChatManager {
                 stderr: Vec::new(),
                 saved_at: Instant::now(),
                 dirty: true,
+                unsaved: None,
+                keep_in: None,
+                came_from: None,
+                gone: false,
                 active_at: now_ms(),
                 started_at: 0,
                 frozen: false,
@@ -1337,12 +1432,10 @@ impl ChatManager {
         if self.waiting_for_login() {
             mark_waiting(&mut inner);
         }
+        // A file kept elsewhere (X86), or under an id another chat took
+        // meanwhile, goes once the chat is saved under its id now.
+        inner.came_from = (path != self.file(chat.id)).then(|| path.to_path_buf());
         self.save(&chat, &mut inner);
-        // Saved under its id now: a file kept elsewhere (X86), or under an
-        // id another chat took meanwhile, goes.
-        if path != self.file(chat.id) {
-            let _ = std::fs::remove_file(path);
-        }
         Some(chat.id)
     }
 
@@ -1351,6 +1444,13 @@ impl ChatManager {
     fn archived_dir(&self, session: &str) -> Option<PathBuf> {
         let plain = !session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         plain.then(|| self.dir.join("archived").join(session))
+    }
+
+    /// The chats archived to the folder `to` that still wait to be saved.
+    fn waiting_to_move(&self, to: &Path) -> Vec<Arc<Chat>> {
+        let mut chats: Vec<Arc<Chat>> = self.chats.lock().unwrap().values().cloned().collect();
+        chats.retain(|c| c.inner.lock().unwrap().keep_in.as_deref() == Some(to));
+        chats
     }
 
     /// Keeps chat `id` of session `session`, which is being archived (X86):
@@ -1366,12 +1466,19 @@ impl ChatManager {
             }
             self.settle(&chat, &mut inner, "Stopped");
             inner.dirty = true;
+            // Moved once saved: now, or when a later save gets through.
+            inner.keep_in = Some(to);
             self.save(&chat, &mut inner);
         }
+    }
+
+    /// Moves chat `id`'s saved file to the archive folder `to`, and forgets
+    /// the chat.
+    fn move_to_archive(&self, id: TerminalId, to: &Path) {
         self.chats.lock().unwrap().remove(&id);
         // A folder kept over several daemons may have a chat of this id.
         let free = |to: &Path| (1..).map(|n| to.join(if n == 1 { format!("{id}.json") } else { format!("{id}-{n}.json") })).find(|p| !p.exists()).expect("a free name");
-        let moved = crate::paths::ensure_private_dir(&to).and_then(|_| Ok(std::fs::rename(self.file(id), free(&to))?));
+        let moved = crate::paths::ensure_private_dir(to).and_then(|_| Ok(std::fs::rename(self.file(id), free(to))?));
         if let Err(e) = moved {
             tracing::warn!(chat = id, "keeping an archived chat failed: {e:#}");
         }
@@ -1412,32 +1519,59 @@ impl ChatManager {
     pub fn unarchive(&self, session: &str) -> Vec<TerminalId> {
         let Some(dir) = self.archived_dir(session) else { return Vec::new() };
         let mut back = Vec::new();
+        // The kept files that are older copies of the chats not yet moved.
+        let mut older = Vec::new();
+        // One that still waits to be saved never left: it gets its tab back.
+        for chat in self.waiting_to_move(&dir) {
+            let mut inner = chat.inner.lock().unwrap();
+            // Moved meanwhile: loaded below.
+            if inner.keep_in.as_ref() != Some(&dir) {
+                continue;
+            }
+            inner.keep_in = None;
+            older.extend(inner.came_from.clone());
+            inner.info.agent_state = agent_state(&inner.state.status);
+            if self.terms.get(chat.id).is_none() {
+                self.terms.register_chat(inner.info.clone());
+            }
+            back.push((chat.id, chat.id));
+        }
         // Loaded where it was kept, never moved over a live chat's file:
         // its id may have been taken since, ids starting again with each
         // daemon.
-        for (path, _) in Self::saved_in(&dir) {
-            back.extend(self.load(&path));
+        for (path, saved) in Self::saved_in(&dir) {
+            if !older.contains(&path) {
+                back.extend(self.load(&path).map(|id| (saved.info.id, id)));
+            }
         }
         let _ = std::fs::remove_dir(&dir);
-        back
+        back.sort_by_key(|(was, _)| *was);
+        back.into_iter().map(|(_, id)| id).collect()
     }
 
     /// Deletes session `session`'s kept chats, as it is removed (X86).
     pub fn forget_archived(&self, session: &str) {
-        if let Some(dir) = self.archived_dir(session) {
-            let _ = std::fs::remove_dir_all(dir);
+        let Some(dir) = self.archived_dir(session) else { return };
+        // One still waiting to be saved would bring the folder back.
+        for chat in self.waiting_to_move(&dir) {
+            let mut inner = chat.inner.lock().unwrap();
+            if inner.keep_in.as_ref() == Some(&dir) {
+                self.drop_chat(chat.id, &mut inner);
+            }
         }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn file(&self, id: TerminalId) -> PathBuf {
         self.dir.join(format!("{id}.json"))
     }
 
-    fn save(&self, chat: &Chat, inner: &mut Inner) {
-        if !inner.dirty {
-            return;
+    /// Writes `chat` to its file when it changed. True once nothing is left
+    /// to write; a failed write stays due, for [`Self::save_due`] to try.
+    fn save(&self, chat: &Chat, inner: &mut Inner) -> bool {
+        if inner.gone || !inner.dirty {
+            return true;
         }
-        inner.dirty = false;
         inner.saved_at = Instant::now();
         if let Some(t) = self.terms.get(chat.id) {
             inner.info = t.info();
@@ -1451,8 +1585,26 @@ impl ChatManager {
             Ok(())
         };
         if let Err(e) = write() {
-            tracing::warn!(chat = chat.id, "saving chat failed: {e:#}");
+            let why = format!("{e:#}");
+            // Said once per failure, not at every try.
+            if inner.unsaved.is_none() {
+                tracing::warn!(chat = chat.id, "saving chat failed: {why}");
+            }
+            inner.unsaved = Some(why);
+            return false;
         }
+        inner.dirty = false;
+        if let Some(path) = inner.came_from.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        if inner.unsaved.take().is_some() {
+            tracing::info!(chat = chat.id, "saved the chat after all");
+        }
+        if let Some(to) = inner.keep_in.take() {
+            inner.gone = true;
+            self.move_to_archive(chat.id, &to);
+        }
+        true
     }
 
     /// Ends `stopping` in the background; `shutdown` waits for it. The
@@ -1664,6 +1816,7 @@ impl ChatManager {
                     }
                 }
                 mgr.record(processes);
+                mgr.save_due();
             }
         });
     }
@@ -2617,6 +2770,215 @@ done
         panic!("timed out: {:?}", chats.state(id).unwrap());
     }
 
+    /// Makes chat `id`'s saves fail, as running out of descriptors would,
+    /// and leaves what is on the disk; removing the folder lets them through.
+    fn block_saves(dir: &Path, id: TerminalId) -> PathBuf {
+        let tmp = dir.join("chats").join(format!(".{id}.tmp"));
+        std::fs::create_dir(&tmp).unwrap();
+        tmp
+    }
+
+    /// Whether the file at `path` comes to hold `needle` within 6 s.
+    async fn comes_to_hold(path: &Path, needle: &str) -> bool {
+        for _ in 0..300 {
+            if std::fs::read_to_string(path).is_ok_and(|t| t.contains(needle)) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    /// A chat that has answered "hello" while its saves fail, and what
+    /// lets them through again.
+    async fn answered_unsaved(dir: &Path, chats: &ChatManager) -> (TerminalId, PathBuf) {
+        let id = chats.create(ChatCreate { cwd: dir.display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(chats, id, |s| s.agent_session.is_some()).await;
+        let blocked = block_saves(dir, id);
+        chats.send(id, "hi", &[]).unwrap();
+        wait_for(chats, id, |s| s.status == "done").await;
+        (id, blocked)
+    }
+
+    #[tokio::test]
+    async fn an_idle_chats_failed_save_is_tried_again_until_it_is_on_the_disk() {
+        let (dir, _terms, chats) = setup().await;
+        let (id, blocked) = answered_unsaved(dir.path(), &chats).await;
+        let file = dir.path().join("chats").join(format!("{id}.json"));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("hello"), "the save failed");
+        std::fs::remove_dir(blocked).unwrap();
+        assert!(comes_to_hold(&file, "hello").await, "nothing saved the idle chat again");
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn archiving_a_chat_whose_save_fails_keeps_it_until_it_is_saved() {
+        let (dir, terms, chats) = setup().await;
+        let (id, blocked) = answered_unsaved(dir.path(), &chats).await;
+        // As a session's archive does: the chat, then its tab.
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+        let live = dir.path().join("chats").join(format!("{id}.json"));
+        assert!(live.exists(), "the chat was dropped");
+        assert!(chats.archived("s1").is_empty(), "a stale file was archived");
+
+        std::fs::remove_dir(blocked).unwrap();
+        let kept = dir.path().join("chats/archived/s1").join(format!("{id}.json"));
+        assert!(comes_to_hold(&kept, "hello").await, "the chat was never archived");
+        assert!(!live.exists());
+        assert!(chats.archived("s1")[0].items.iter().any(|i| i.text == "hello"));
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn restoring_a_session_brings_back_a_chat_still_waiting_to_be_saved() {
+        let (dir, terms, chats) = setup().await;
+        let (id, blocked) = answered_unsaved(dir.path(), &chats).await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+        // A restore, or an archive that failed after its tabs had closed.
+        assert_eq!(chats.unarchive("s1"), vec![id]);
+        assert!(terms.get(id).is_some(), "its tab is not back");
+
+        std::fs::remove_dir(blocked).unwrap();
+        chats.save_all().unwrap();
+        assert!(chats.state(id).is_ok_and(|s| s.items.iter().any(|i| i.text == "hello")), "the chat of a live session was archived");
+        assert!(chats.archived("s1").is_empty());
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_chat_restored_and_archived_again_while_unsaved_comes_back_once() {
+        let (dir, terms, chats) = setup().await;
+        let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, id, |s| s.agent_session.is_some()).await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+        let blocked = block_saves(dir.path(), id);
+        assert_eq!(chats.unarchive("s1"), vec![id]);
+        // Said since: the kept file, still there, is now the older copy.
+        chats.send(id, "hi", &[]).unwrap();
+        wait_for(&chats, id, |s| s.status == "done").await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+
+        assert_eq!(chats.unarchive("s1"), vec![id]);
+        assert_eq!(chats.summaries().len(), 1);
+        assert!(chats.state(id).unwrap().items.iter().any(|i| i.text == "hello"), "the older copy replaced the chat");
+        std::fs::remove_dir(blocked).unwrap();
+        chats.save_all().unwrap();
+        assert!(chats.archived("s1").is_empty(), "the older copy stayed behind");
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_removed_sessions_unsaved_chat_is_never_written_again() {
+        let (dir, terms, chats) = setup().await;
+        let (id, blocked) = answered_unsaved(dir.path(), &chats).await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+        chats.forget_archived("s1");
+
+        std::fs::remove_dir(blocked).unwrap();
+        chats.save_all().unwrap();
+        assert!(chats.archived("s1").is_empty(), "the removed session's chat is on the disk again");
+        assert!(!dir.path().join("chats").join(format!("{id}.json")).exists());
+        chats.shutdown().await;
+    }
+
+    /// Saving takes the list of chats while it holds a chat, so nothing may
+    /// wait for a chat while it holds the list.
+    #[tokio::test]
+    async fn a_busy_chat_does_not_hold_up_the_others_while_waiting_chats_go_on() {
+        let (dir, _terms, chats) = setup().await;
+        let new = || chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        let (busy, other) = (new(), new());
+        wait_for(&chats, busy, |s| s.agent_session.is_some()).await;
+        wait_for(&chats, other, |s| s.agent_session.is_some()).await;
+        let chat = chats.get(busy).unwrap();
+        let held = chat.inner.lock().unwrap();
+        let going_on = std::thread::spawn({
+            let chats = chats.clone();
+            move || chats.start_waiting()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let chats = chats.clone();
+            move || tx.send(chats.state(other).is_ok())
+        });
+        let read = rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        going_on.join().unwrap();
+        assert_eq!(read, Ok(true), "the other chat could not be read");
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn bringing_back_a_chat_that_cannot_be_saved_keeps_its_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, terms, chats) = setup().await;
+        let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, id, |s| s.agent_session.is_some()).await;
+        chats.send(id, "hi", &[]).unwrap();
+        wait_for(&chats, id, |s| s.status == "done").await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+        let kept = dir.path().join("chats/archived/s1").join(format!("{id}.json"));
+        assert!(kept.exists());
+
+        let mode = |m| std::fs::set_permissions(dir.path().join("chats"), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let back = chats.unarchive("s1");
+        mode(0o700);
+        assert!(kept.exists(), "the only copy was removed");
+        // Once it is saved as a live chat, the kept file goes.
+        let live = dir.path().join("chats").join(format!("{}.json", back[0]));
+        assert!(comes_to_hold(&live, "hello").await);
+        assert!(!kept.exists());
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_leftovers_record_that_failed_is_written_at_a_later_look() {
+        let (dir, _terms, chats) = setup().await;
+        let path = dir.path().join("d.leftovers.json");
+        // A folder where the record goes: it cannot be written.
+        std::fs::create_dir(&path).unwrap();
+        chats.record_leftovers(path.clone(), Default::default());
+        let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        chats.send(id, "hi", &[]).unwrap();
+        wait_for(&chats, id, |s| s.status == "done").await;
+        // At least one look has failed by now.
+        tokio::time::sleep(LOOK_EVERY + Duration::from_millis(500)).await;
+        std::fs::remove_dir(&path).unwrap();
+        assert!(comes_to_hold(&path, "processes").await, "the record was never written");
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_old_daemons_last_save_after_a_handoff_leaves_the_newer_chat() {
+        let (dir, terms, old) = setup().await;
+        let id = old.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&old, id, |s| s.agent_session.is_some()).await;
+        old.send(id, "hi", &[]).unwrap();
+        wait_for(&old, id, |s| s.status == "done").await;
+        // The handoff: the old daemon saves, and the new one takes the chats.
+        old.shutdown_if_saved().await.unwrap();
+        let terms2 = TerminalManager::new(dir.path().join("sock2"), terms.base_env().clone());
+        let new = ChatManager::new(terms2, dir.path().join("chats"));
+        assert_eq!(new.restore(), 1);
+        new.send(id, "again", &[]).unwrap();
+        wait_for(&new, id, |s| s.status == "done" && s.items.iter().any(|i| i.text == "again")).await;
+        let file = dir.path().join("chats").join(format!("{id}.json"));
+        assert!(comes_to_hold(&file, "again").await);
+
+        // What the old daemon does as it stops serving.
+        old.shutdown().await;
+        assert!(std::fs::read_to_string(&file).unwrap().contains("again"), "the old daemon's save replaced the newer chat");
+        new.shutdown().await;
+    }
+
     /// X105: a fake `claude` that answers `initialize` with one model named
     /// after who asked (a chat or the models probe) and its profile.
     const MODELS_CLAUDE: &str = r#"#!/bin/sh
@@ -2666,7 +3028,7 @@ done
         let st = wait_for(&chats, info.id, |s| s.status == "done").await;
         assert_eq!(st.items.iter().find(|i| i.kind == "assistant").unwrap().text, "hello");
         assert_eq!(terms.get(info.id).unwrap().info().agent_state, AgentState::Done);
-        chats.save_all();
+        chats.save_all().unwrap();
 
         // A new daemon: same id, transcript back, agent not yet started.
         let terms2 = TerminalManager::new(dir.path().join("sock2"), terms.base_env().clone());
@@ -2776,7 +3138,7 @@ done
         wait_for(&chats2, new.id, |s| s.agent_session.is_some()).await;
         chats2.send(new.id, "second", &[]).unwrap();
         wait_for(&chats2, new.id, |s| s.status == "done").await;
-        chats2.save_all();
+        chats2.save_all().unwrap();
 
         let back = chats2.unarchive("s-1");
         assert_eq!(back.len(), 1);
@@ -2939,7 +3301,7 @@ done
     async fn a_message_still_queued_at_a_daemon_restart_is_not_delivered() {
         let (dir, terms, chats) = setup().await;
         let id = holding_a_queued_message(&chats, dir.path()).await;
-        chats.save_all();
+        chats.save_all().unwrap();
         let terms2 = TerminalManager::new(dir.path().join("sock2"), terms.base_env().clone());
         let chats2 = ChatManager::new(terms2, dir.path().join("chats"));
         chats2.restore();
@@ -3061,7 +3423,7 @@ done
         let (dir, terms, chats) = setup().await;
         let info = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap();
         wait_for(&chats, info.id, |s| s.agent_session.is_some()).await;
-        chats.save_all();
+        chats.save_all().unwrap();
         chats.shutdown().await;
 
         // After a daemon restart the agent is not running until it is needed.
@@ -3100,7 +3462,7 @@ done
         let chat = chats.get(info.id).unwrap();
         assert_eq!(chat.inner.lock().unwrap().cfg.mode.as_deref(), Some("plan"));
         assert!(chat.inner.lock().unwrap().restart);
-        chats.save_all();
+        chats.save_all().unwrap();
         let saved = std::fs::read_to_string(dir.path().join("chats").join(format!("{}.json", info.id))).unwrap();
         assert!(saved.contains("\"mode\":\"plan\""));
         chats.shutdown().await;
@@ -3122,7 +3484,7 @@ done
         assert!(last_start().contains("--permission-mode acceptEdits"), "{}", last_start());
 
         // So does a daemon restart.
-        chats.save_all();
+        chats.save_all().unwrap();
         chats.shutdown().await;
         let terms2 = TerminalManager::new(dir.path().join("sock2"), terms.base_env().clone());
         let chats2 = ChatManager::new(terms2, dir.path().join("chats"));
@@ -3475,7 +3837,7 @@ done
         assert_eq!(terms.get(a.id).unwrap().info().subagents, 0);
 
         // The daemon restarts while `b`'s subagent runs.
-        chats.save_all();
+        chats.save_all().unwrap();
         let terms2 = TerminalManager::new(dir.path().join("sock2"), terms.base_env().clone());
         let chats2 = ChatManager::new(terms2.clone(), dir.path().join("chats"));
         chats2.restore();
