@@ -3983,6 +3983,7 @@ impl SessionManager {
         })?;
         self.emit_sections();
         if dropped {
+            self.forget_unnamed_rules();
             self.forget_kept_chats(&held);
             self.emit_projects();
         }
@@ -9600,6 +9601,24 @@ done
         };
         let req = spawn_req(&r.id, "More tests", None, Some(child.terminals[0]));
         assert_eq!(mgr.create_session_prepared(req, fails, |_| async {}).await.unwrap_err().to_string(), "the design could not be copied");
+        let team = std::fs::read_to_string(home.path().join("team.json")).unwrap();
+        assert!(!team.contains("Mira"), "{team}");
+    }
+
+    /// Removing the last section of its project deletes the project's
+    /// sessions: the rules kept for a teammate let go that they alone named
+    /// go too.
+    #[tokio::test]
+    async fn the_kept_rules_go_when_the_last_section_of_their_project_drops_it() {
+        let (repo, home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
+        let s = mgr.create_session(spawn_req(&r.id, "Search bug", None, Some(chat))).await.unwrap();
+        mgr.let_go_teammate(&t.id).unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
+        let section = mgr.list_sections().into_iter().find(|c| c.project_ids.contains(&r.id)).unwrap().id;
+        mgr.section_remove_project(&section, &r.id).unwrap();
+        assert!(mgr.list_projects().is_empty());
         let team = std::fs::read_to_string(home.path().join("team.json")).unwrap();
         assert!(!team.contains("Mira"), "{team}");
     }
