@@ -37,17 +37,17 @@ function DockedAsk({ host, terminal, ask, asker }: { host: string; terminal: num
   return (
     <section aria-label="Waiting for your approval" className="flex flex-col gap-2.5 border-t border-[rgba(242,201,76,0.28)] bg-panel px-4 pt-3 pb-2">
       {asker && <AskerLine name={asker} />}
-      <div className="flex items-center gap-2 text-[14px] font-medium">
+      <div className="flex items-center gap-2 ui-text-14 font-medium">
         <SquareTerminal size={16} className="text-blocked" />
         {askHeadline(ask.tool)}
         <span className="flex-1" />
-        {ask.asked_at && <span className="text-[12px] font-normal text-faint">Waiting {ageText(ask.asked_at, now)}</span>}
+        {ask.asked_at && <span className="ui-text-12 font-normal text-faint">Waiting {ageText(ask.asked_at, now)}</span>}
       </div>
-      {askText(ask) && <code className={cx("scroll shrink-0 rounded-[8px] bg-raised px-3 py-2 font-mono text-[12.5px] break-all whitespace-pre-wrap", ask.diff ? "max-h-24" : "max-h-[40dvh]")}>{askText(ask)}</code>}
+      {askText(ask) && <code className={cx("scroll shrink-0 rounded-[8px] bg-raised px-3 py-2 font-mono ui-text-12.5 break-all whitespace-pre-wrap", ask.diff ? "max-h-24" : "max-h-[40dvh]")}>{askText(ask)}</code>}
       <AskDetail ask={ask} />
       {telling ? (
         <div className="flex flex-col gap-2">
-          <textarea autoFocus rows={2} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Tell Claude what to do instead…" className="rounded-[10px] border border-border-strong bg-bg p-2.5 text-[14.5px] outline-none" />
+          <textarea autoFocus rows={2} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Tell Claude what to do instead…" className="rounded-[10px] border border-border-strong bg-bg p-2.5 ui-text-14.5 outline-none" />
           <div className="grid grid-cols-2 gap-2">
             <Btn tone="ghost" onClick={() => setTelling(false)}>
               Back
@@ -70,13 +70,13 @@ function DockedAsk({ host, terminal, ask, asker }: { host: string; terminal: num
               Allow
             </Btn>
           </div>
-          <button type="button" onClick={() => setTelling(true)} className="flex h-9 items-center gap-2 text-[13.5px] text-muted">
+          <button type="button" onClick={() => setTelling(true)} className="flex h-9 items-center gap-2 ui-text-13.5 text-muted">
             <Plus size={16} /> Deny and tell Claude what to do…
           </button>
         </>
       )}
       {error && (
-        <p role="alert" className="m-0 text-[13px] leading-snug text-error">
+        <p role="alert" className="m-0 ui-text-13 leading-snug text-error">
           {error}
         </p>
       )}
@@ -95,7 +95,7 @@ function DockedQuestion({ host, terminal, ask }: { host: string; terminal: numbe
     <section aria-label="Claude has a question" className="scroll flex max-h-[55vh] flex-col gap-3 border-t border-[rgba(242,201,76,0.28)] bg-panel px-4 pt-3 pb-2">
       {qs.map((q, qi) => (
         <div key={q.question} className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-2 text-[14px] font-medium">
+          <div className="flex items-center gap-2 ui-text-14 font-medium">
             <MessageCircleQuestion size={16} className="text-blocked" />
             {q.question}
           </div>
@@ -106,15 +106,15 @@ function DockedQuestion({ host, terminal, ask }: { host: string; terminal: numbe
               onClick={() => toggle(qi, o.label, q.multiSelect)}
               className={cx("flex flex-col rounded-[10px] border px-3 py-2 text-left", picks[qi].labels.includes(o.label) ? "border-accent bg-selected" : "border-border-strong bg-raised")}
             >
-              <span className="text-[14px]">{o.label}</span>
-              {o.description && <span className="text-[12.5px] text-muted">{o.description}</span>}
+              <span className="ui-text-14">{o.label}</span>
+              {o.description && <span className="ui-text-12.5 text-muted">{o.description}</span>}
             </button>
           ))}
           <input
             value={picks[qi].other}
             onChange={(e) => setPicks((p) => p.map((x, i) => (i === qi ? { ...x, other: e.target.value } : x)))}
             placeholder="Other…"
-            className="h-10 rounded-[10px] border border-border-strong bg-bg px-3 text-[14px] outline-none"
+            className="h-10 rounded-[10px] border border-border-strong bg-bg px-3 ui-text-14 outline-none"
           />
         </div>
       ))}
@@ -122,7 +122,7 @@ function DockedQuestion({ host, terminal, ask }: { host: string; terminal: numbe
         Answer
       </Btn>
       {error && (
-        <p role="alert" className="m-0 text-[13px] leading-snug text-error">
+        <p role="alert" className="m-0 ui-text-13 leading-snug text-error">
           {error}
         </p>
       )}
@@ -135,24 +135,24 @@ function QueuedView({ st, onSendNow, onAside, busy }: { st: ChatState; onSendNow
   const actions = queuedActions(st.queued);
   return (
     <section aria-label="Queued messages" className="flex flex-col items-end gap-1.5">
-      <div className="flex items-center gap-1.5 text-[12px] text-faint">
+      <div className="flex items-center gap-1.5 ui-text-12 text-faint">
         {tone === "sending" && <Loader2 size={12} className="animate-spin text-accent" />}
         <span>
-          {line.text} {line.command && <span className="font-mono text-[11.5px]">{line.command}</span>}
+          {line.text} {line.command && <span className="font-mono ui-text-11.5">{line.command}</span>}
           {line.tail}
         </span>
       </div>
       {st.queued.map((q) => (
-        <div key={q.id} className="selectable max-w-[85%] rounded-[14px] rounded-br-[4px] border border-dashed border-[#3a3a3a] px-3.5 py-2.5 text-[14.5px] leading-[1.45] whitespace-pre-wrap text-[#b8b8b8]">
+        <div key={q.id} className="selectable max-w-[85%] rounded-[14px] rounded-br-[4px] border border-dashed border-[#3a3a3a] px-3.5 py-2.5 ui-text-14.5 leading-[1.45] whitespace-pre-wrap text-[#b8b8b8]">
           {q.text}
         </div>
       ))}
       {actions && (
         <div className="flex items-center gap-2">
-          <button type="button" disabled={busy} onClick={() => onAside(actions.aside)} className="flex h-9 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] text-muted disabled:opacity-40">
+          <button type="button" disabled={busy} onClick={() => onAside(actions.aside)} className="flex h-9 items-center gap-1.5 rounded-[8px] px-2.5 ui-text-13 text-muted disabled:opacity-40">
             <MessageSquareDashed size={14} /> Ask aside
           </button>
-          <button type="button" disabled={busy} onClick={() => onSendNow(actions.params)} className="flex h-9 items-center gap-1.5 rounded-[8px] border border-border-strong bg-raised px-2.5 text-[13px] disabled:opacity-40">
+          <button type="button" disabled={busy} onClick={() => onSendNow(actions.params)} className="flex h-9 items-center gap-1.5 rounded-[8px] border border-border-strong bg-raised px-2.5 ui-text-13 disabled:opacity-40">
             <CornerDownLeft size={14} /> {actions.sendNow}
           </button>
         </div>
@@ -166,21 +166,21 @@ function AsideSheet({ aside, onRequeue, onClose }: { aside: Aside; onRequeue: ()
   return (
     <Sheet label="Aside" onClose={onClose}>
       <div className="scroll flex flex-col gap-3 px-4 pb-2">
-        <div className="flex items-center gap-2 text-[13px]">
+        <div className="flex items-center gap-2 chrome-text-13">
           <MessageSquareDashed size={15} className="text-accent" />
           <span className="font-medium">Aside</span>
           <span className="text-muted">Not added to the session · can't run tools</span>
         </div>
-        <div className="text-[14.5px]">{aside.question}</div>
+        <div className="ui-text-14.5">{aside.question}</div>
         {aside.answer ? (
           <>
             <Markdown text={aside.answer.text} />
-            <span className="font-mono text-[12px] text-faint">{asideFooter(aside.answer)}</span>
+            <span className="font-mono ui-text-12 text-faint">{asideFooter(aside.answer)}</span>
           </>
         ) : aside.error ? (
-          <span className="text-[13.5px] text-error">{aside.error}</span>
+          <span className="ui-text-13.5 text-error">{aside.error}</span>
         ) : (
-          <span className="flex items-center gap-2 text-[13.5px] text-muted">
+          <span className="flex items-center gap-2 ui-text-13.5 text-muted">
             <Loader2 size={14} className="animate-spin text-accent" /> Answering from the conversation
           </span>
         )}
@@ -202,7 +202,7 @@ function HeldLine({ host, terminal, what, onTakeBack }: { host: string; terminal
   const params = useHeld((s) => s.held[heldKey(host, terminal, what)]?.params);
   if (!held) return null;
   return (
-    <div role="status" className="flex items-center gap-3 border-t border-border bg-panel px-4 py-2 text-[13px] text-muted">
+    <div role="status" className="flex items-center gap-3 border-t border-border bg-panel px-4 py-2 ui-text-13 text-muted">
       <Loader2 size={14} className="flex-none animate-spin text-accent" />
       <span className="min-w-0 flex-1 leading-snug">
         {held.line}
@@ -215,7 +215,7 @@ function HeldLine({ host, terminal, what, onTakeBack }: { host: string; terminal
           const h = cancelHeld(host, terminal, what);
           if (h) onTakeBack(h.params);
         }}
-        className="h-8 flex-none rounded-[8px] border border-border-strong px-2.5 text-[13px] text-fg disabled:opacity-40"
+        className="h-8 flex-none rounded-[8px] border border-border-strong px-2.5 ui-text-13 text-fg disabled:opacity-40"
       >
         Take back
       </button>
@@ -230,7 +230,7 @@ function FailedAnswer({ host, terminal }: { host: string; terminal: number }) {
   const failed = useHeld((s) => s.failed[key]);
   if (!failed) return null;
   return (
-    <button type="button" role="alert" aria-label={`${failed.line} Dismiss`} onClick={() => dismissFailed(key)} className="border-t border-border bg-panel px-4 py-2 text-left text-[13px] leading-snug text-error">
+    <button type="button" role="alert" aria-label={`${failed.line} Dismiss`} onClick={() => dismissFailed(key)} className="border-t border-border bg-panel px-4 py-2 text-left ui-text-13 leading-snug text-error">
       {failed.line}
     </button>
   );
@@ -289,7 +289,7 @@ function Composer({ host, terminal, running }: { host: string; terminal: number;
         }}
       />
       {error && (
-        <p role="alert" className="m-0 border-t border-border bg-panel px-4 py-2 text-[13px] leading-snug text-error">
+        <p role="alert" className="m-0 border-t border-border bg-panel px-4 py-2 ui-text-13 leading-snug text-error">
           {error}
         </p>
       )}
@@ -297,7 +297,7 @@ function Composer({ host, terminal, running }: { host: string; terminal: number;
       <ImageStrip images={attached.images} onRemove={attached.remove} />
       <div className="flex items-end gap-2 px-3 pt-2 pb-1">
         <AttachButton onPicked={(files) => void attached.add(files)} />
-        <textarea rows={1} value={text} onChange={(e) => setText(e.target.value)} placeholder={running ? "Queue a message…" : "Message Claude…"} className="max-h-32 min-h-10 flex-1 resize-none rounded-[20px] border border-border-strong bg-panel px-3.5 py-2 text-[15px] outline-none" />
+        <textarea rows={1} value={text} onChange={(e) => setText(e.target.value)} placeholder={running ? "Queue a message…" : "Message Claude…"} className="max-h-32 min-h-10 flex-1 resize-none rounded-[20px] border border-border-strong bg-panel px-3.5 py-2 ui-text-15 outline-none" />
         {running && !message ? (
           <button type="button" aria-label="Stop" onClick={() => void rpc(host, M.chatInterrupt, { id: terminal }).catch(console.error)} className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-raised">
             <Square size={14} fill="currentColor" />
@@ -326,7 +326,7 @@ function Ring({ percent }: { percent: number }) {
 export function ChatTab({ host, session }: { host: string; session: Session }) {
   const d = useApp((s) => s.data[host]);
   const terminal = d ? sessionChat(d, session.id) : null;
-  if (terminal === null) return <div className="p-6 text-[14px] text-muted">This session has no agent conversation. Its terminal is in the Terminal tab.</div>;
+  if (terminal === null) return <div className="p-6 ui-text-14 text-muted">This session has no agent conversation. Its terminal is in the Terminal tab.</div>;
   return <ChatView host={host} terminal={terminal} cwd={session.path} from={{ kind: "session", host, id: session.id, tab: "chat" }} />;
 }
 
@@ -371,12 +371,12 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
 
   if (!st && loadError !== null)
     return (
-      <div role="alert" className="p-6 text-[14px] text-muted">
+      <div role="alert" className="p-6 ui-text-14 text-muted">
         This conversation could not be loaded.
-        <div className="mt-1 text-[13px] break-words">{loadError}</div>
+        <div className="mt-1 ui-text-13 break-words">{loadError}</div>
       </div>
     );
-  if (!st) return <div className="p-6 text-[14px] text-muted">Loading the conversation…</div>;
+  if (!st) return <div className="p-6 ui-text-14 text-muted">Loading the conversation…</div>;
   const leftOut = leftOutLine(st.left_out, 0);
   const ask = st.pending[0];
   const agents = { id: terminal, st };
@@ -388,7 +388,7 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
   return (
     <div className="flex h-full flex-col">
       <main ref={scroller} className="scroll flex min-h-0 flex-1 flex-col gap-2 px-4 py-3">
-        {leftOut && <div className="self-center text-center text-[12.5px] text-muted">{leftOut}</div>}
+        {leftOut && <div className="self-center text-center ui-text-12.5 text-muted">{leftOut}</div>}
         {blocks.map((b) => (
           <ChatBlockView key={blockKey(b)} block={b} cwd={cwd} agents={agents} onAgent={setAgentOpen} />
         ))}
@@ -408,9 +408,9 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
             }}
           />
         )}
-        {queueNote && <div className="self-end text-[12.5px] text-muted">{queueNote}</div>}
-        {st.status === "working" && !ask && <div className="text-[13px] text-muted italic">Working…</div>}
-        {waitingForLogin(st.status, hostLabel) && <div className="text-[13px] text-muted">{waitingForLogin(st.status, hostLabel)}</div>}
+        {queueNote && <div className="self-end ui-text-12.5 text-muted">{queueNote}</div>}
+        {st.status === "working" && !ask && <div className="ui-text-13 text-muted italic">Working…</div>}
+        {waitingForLogin(st.status, hostLabel) && <div className="ui-text-13 text-muted">{waitingForLogin(st.status, hostLabel)}</div>}
       </main>
       <AgentsStrip
         st={st}
@@ -428,7 +428,7 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
         (ask.tool === "ExitPlanMode" ? (
           <section className="flex items-center gap-3 border-t border-[rgba(242,201,76,0.28)] bg-panel px-4 py-3">
             <ListChecks size={17} className="text-blocked" />
-            <span className="flex-1 text-[14.5px] font-medium">Claude has a plan</span>
+            <span className="flex-1 ui-text-14.5 font-medium">Claude has a plan</span>
             <Btn tone="primary" onClick={() => showScreen({ kind: "plan", host, terminal, ask: ask.id, from })}>
               Review plan
             </Btn>
@@ -439,7 +439,7 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
           <DockedAsk key={ask.id} host={host} terminal={terminal} ask={ask} asker={askerName(ask, st.subagents ?? [])} />
         ))}
       {!ask && <Composer host={host} terminal={terminal} running={turnRunning(st.status)} />}
-      <footer className="flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-muted" style={{ paddingBottom: "max(var(--safe-bottom), 8px)" }}>
+      <footer className="flex items-center gap-2 px-3 py-1.5 ui-text-12.5 text-muted" style={{ paddingBottom: "max(var(--safe-bottom), 8px)" }}>
         {footer.context !== null && (
           <span className="flex items-center gap-1">
             <Ring percent={footer.context} />
@@ -496,7 +496,7 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
                   settings(o.patch);
                   setPicker(null);
                 }}
-                className={cx("flex min-h-12 items-center rounded-[10px] px-3 text-left text-[15px]", st.mode === o.id && "text-accent")}
+                className={cx("flex min-h-12 items-center rounded-[10px] px-3 text-left ui-text-15", st.mode === o.id && "text-accent")}
               >
                 {o.label}
               </button>
@@ -505,7 +505,7 @@ export function ChatView({ host, terminal, cwd, from }: { host: string; terminal
               <>
                 <div className="eyebrow px-3 pt-2">Effort</div>
                 {efforts.map((e) => (
-                  <button key={e.id} type="button" onClick={() => (settings({ effort: e.id }), setPicker(null))} className={cx("flex min-h-11 items-center rounded-[10px] px-3 text-left text-[15px]", st.effort === e.id && "text-accent")}>
+                  <button key={e.id} type="button" onClick={() => (settings({ effort: e.id }), setPicker(null))} className={cx("flex min-h-11 items-center rounded-[10px] px-3 text-left ui-text-15", st.effort === e.id && "text-accent")}>
                     {e.label}
                   </button>
                 ))}

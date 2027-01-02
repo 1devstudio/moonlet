@@ -21,8 +21,8 @@ export class Crash extends Component<{ children: ReactNode }, { error: Error | n
     if (!error) return this.props.children;
     return (
       <div role="alert" className="flex h-full flex-col justify-center gap-3 bg-bg px-6" style={{ paddingTop: "var(--safe-top)", paddingBottom: "var(--safe-bottom)" }}>
-        <div className="text-[17px] font-semibold">This screen failed to draw</div>
-        <p className="selectable m-0 font-mono text-[12.5px] leading-snug break-words text-muted">{error.message}</p>
+        <div className="ui-text-17 font-semibold">This screen failed to draw</div>
+        <p className="selectable m-0 font-mono ui-text-12.5 leading-snug break-words text-muted">{error.message}</p>
         <Btn tone="primary" onClick={() => location.reload()}>
           Reload
         </Btn>

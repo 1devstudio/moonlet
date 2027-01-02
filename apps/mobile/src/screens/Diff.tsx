@@ -42,14 +42,14 @@ function Line({ row, commenting, onComment }: { row: Extract<DiffRow, { kind: "l
     <div
       {...press}
       className={cx(
-        "flex min-h-[22px] font-mono text-[12px] leading-[22px] select-none",
+        "flex min-h-[22px] font-mono ui-text-12 leading-[22px] select-none",
         row.sign === "+" && DIFF_LINE.add,
         row.sign === "-" && DIFF_LINE.del,
         commenting && "outline outline-1 outline-accent",
       )}
     >
-      <span className="w-9 flex-none pr-1 text-right text-faint">{row.old ?? ""}</span>
-      <span className="w-9 flex-none pr-1 text-right text-faint">{row.new ?? ""}</span>
+      <span className="min-w-9 flex-none whitespace-nowrap pr-1 text-right text-faint">{row.old ?? ""}</span>
+      <span className="min-w-9 flex-none whitespace-nowrap pr-1 text-right text-faint">{row.new ?? ""}</span>
       <span className="w-4 flex-none text-center">{row.sign === " " ? "" : row.sign}</span>
       <span className="min-w-0 flex-1 pr-2 break-all whitespace-pre-wrap">{row.text || " "}</span>
     </div>
@@ -120,14 +120,14 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
           <ChevronLeft size={24} />
         </button>
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[15.5px] font-semibold">{name}</span>
-          <span className="flex items-center gap-2 text-[12px] text-muted">
+          <span className="truncate chrome-text-15.5 font-semibold">{name}</span>
+          <span className="flex items-center gap-2 chrome-text-12 text-muted">
             <span className="truncate font-mono">{dir || "."}</span>
             {file && <DiffStat add={file.additions} del={file.deletions} />}
           </span>
         </div>
         {index >= 0 && (
-          <span className="px-1 text-[12.5px] text-muted">
+          <span className="px-1 chrome-text-12.5 text-muted">
             {index + 1} / {order.length}
           </span>
         )}
@@ -139,15 +139,15 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
         </button>
       </header>
       <main className="scroll min-h-0 flex-1 pb-4">
-        {text === null && <div className="p-6 text-[14px] text-muted">Loading the diff…</div>}
-        {text !== null && rows.length === 0 && <div className="p-6 text-[14px] text-muted">{text.startsWith("Cannot") ? text : "No textual changes."}</div>}
+        {text === null && <div className="p-6 ui-text-14 text-muted">Loading the diff…</div>}
+        {text !== null && rows.length === 0 && <div className="p-6 ui-text-14 text-muted">{text.startsWith("Cannot") ? text : "No textual changes."}</div>}
         {rows.map((r, i) =>
           r.kind === "hunk" ? (
             <div key={i} className="mt-2 flex items-center gap-2 border-y border-border bg-panel px-3 py-1.5">
-              <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-faint">{r.header}</span>
+              <span className="min-w-0 flex-1 truncate font-mono ui-text-11.5 text-faint">{r.header}</span>
               {editable && (
                 <>
-                  <button type="button" disabled={busy || !diff} onClick={() => void act(() => rpc(host, M.gitApplyPatch, { path: session.path, patch: hunkPatch(diff!, r.index), cached: true }))} className="h-7 rounded-[7px] border border-border-strong px-2 text-[12px]">
+                  <button type="button" disabled={busy || !diff} onClick={() => void act(() => rpc(host, M.gitApplyPatch, { path: session.path, patch: hunkPatch(diff!, r.index), cached: true }))} className="h-7 rounded-[7px] border border-border-strong px-2 ui-text-12">
                     Stage hunk
                   </button>
                   <button
@@ -167,12 +167,12 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
               <Line row={r} commenting={comment?.row === i} onComment={() => setComment({ row: i, text: "" })} />
               {comment?.row === i && (
                 <div className="flex flex-col gap-2 border-y border-border bg-panel px-3 py-2.5">
-                  <label htmlFor="cm" className="flex items-center gap-1.5 text-[12.5px] text-muted">
+                  <label htmlFor="cm" className="flex items-center gap-1.5 ui-text-12.5 text-muted">
                     <AgentIcon agent="claude" size={13} /> Comment to Claude on line {r.new ?? r.old}
                   </label>
-                  <textarea id="cm" autoFocus rows={2} value={comment.text} onChange={(e) => setComment({ row: i, text: e.target.value })} className="rounded-[10px] border border-border-strong bg-bg p-2.5 text-[14.5px] outline-none" />
+                  <textarea id="cm" autoFocus rows={2} value={comment.text} onChange={(e) => setComment({ row: i, text: e.target.value })} className="rounded-[10px] border border-border-strong bg-bg p-2.5 ui-text-14.5 outline-none" />
                   {commentError && (
-          <p role="alert" className="m-0 text-[13px] leading-snug text-error">
+          <p role="alert" className="m-0 ui-text-13 leading-snug text-error">
             {commentError}
           </p>
         )}
@@ -191,7 +191,7 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
         )}
       </main>
       <div className="flex items-center gap-2 border-t border-border px-4 pt-2.5" style={{ paddingBottom: "max(var(--safe-bottom), 10px)" }}>
-        <span className="flex-1 text-[12px] text-faint">Long-press a line to comment</span>
+        <span className="flex-1 ui-text-12 text-faint">Long-press a line to comment</span>
         {!editable ? (
           <Btn onClick={() => showScreen({ kind: "diff", host, id, path, against: "head" })}>Stage or discard vs HEAD</Btn>
         ) : (
@@ -214,7 +214,7 @@ export function DiffScreen({ host, id, path, against }: { host: string; id: stri
       {confirm && (
         <Sheet label="Discard" onClose={() => setConfirm(null)}>
           <div className="flex flex-col gap-3 px-4 pb-2">
-            <p className="m-0 text-[15px]">{confirm.title}</p>
+            <p className="m-0 ui-text-15">{confirm.title}</p>
             <div className="grid grid-cols-2 gap-2">
               <Btn tone="ghost" onClick={() => setConfirm(null)}>
                 Cancel

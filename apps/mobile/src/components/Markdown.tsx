@@ -19,7 +19,7 @@ export function Markdown({ text, className, user = false }: { text: string; clas
   };
   return (
     <div
-      className={cx("chat-md selectable text-[14.5px] leading-[1.5]", user && "user-md", className)}
+      className={cx("chat-md selectable ui-text-14.5 leading-[1.5]", user && "user-md", className)}
       dangerouslySetInnerHTML={{ __html: html }}
       onKeyDown={(e) => copyCode(e, e.key)}
       onClick={(e) => {

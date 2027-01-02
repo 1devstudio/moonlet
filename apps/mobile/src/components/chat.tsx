@@ -57,7 +57,7 @@ export function StatusMark({ status }: { status: ToolCall["status"] }) {
 /** Unified diff lines, coloured. */
 export function DiffLines({ diff }: { diff: string }) {
   return (
-    <pre className="selectable scroll m-0 max-h-[320px] rounded-[8px] bg-panel py-1 font-mono text-[11.5px] leading-[1.5]">
+    <pre className="selectable scroll m-0 max-h-[320px] rounded-[8px] bg-panel py-1 font-mono ui-text-11.5 leading-[1.5]">
       {diff.split("\n").map((l, i) => (
         <div
           key={i}
@@ -81,7 +81,7 @@ export function AskDetail({ ask }: { ask: PermissionAsk }) {
   return (
     <>
       {ask.diff && <DiffLines diff={ask.diff} />}
-      {input && <pre className="selectable scroll m-0 max-h-[320px] rounded-[8px] bg-panel px-2 py-1.5 font-mono text-[11.5px] leading-[1.5] break-all whitespace-pre-wrap text-muted">{input}</pre>}
+      {input && <pre className="selectable scroll m-0 max-h-[320px] rounded-[8px] bg-panel px-2 py-1.5 font-mono ui-text-11.5 leading-[1.5] break-all whitespace-pre-wrap text-muted">{input}</pre>}
     </>
   );
 }
@@ -97,12 +97,12 @@ export function ToolRow({ tool, cwd }: { tool: ToolCall; cwd: string }) {
   const expandable = !!(tool.diff || tool.output || command || plan);
   return (
     <div>
-      <button type="button" onClick={() => expandable && setOpen(!open)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-left text-[13.5px]">
+      <button type="button" onClick={() => expandable && setOpen(!open)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-left ui-text-13.5">
         <Icon size={15} className="shrink-0 text-muted" />
         <span className="shrink-0 font-medium">{tool.name}</span>
-        <span className={cx("min-w-0 truncate font-mono text-[12.5px]", tool.status === "denied" ? "text-faint line-through" : "text-muted")}>{rel(tool.summary, cwd)}</span>
+        <span className={cx("min-w-0 truncate font-mono ui-text-12.5", tool.status === "denied" ? "text-faint line-through" : "text-muted")}>{rel(tool.summary, cwd)}</span>
         {stat && (stat.add > 0 || stat.del > 0) && (
-          <span className="shrink-0 font-mono text-[12px]">
+          <span className="shrink-0 font-mono ui-text-12">
             <span className="text-add">+{stat.add}</span> <span className="text-del">−{stat.del}</span>
           </span>
         )}
@@ -119,7 +119,7 @@ export function ToolRow({ tool, cwd }: { tool: ToolCall; cwd: string }) {
               <Markdown text={plan.plan} />
             </div>
           ) : (
-            <pre className="selectable scroll m-0 max-h-[300px] rounded-[8px] bg-panel p-2.5 font-mono text-[11.5px] leading-[1.5] break-all whitespace-pre-wrap text-muted">
+            <pre className="selectable scroll m-0 max-h-[300px] rounded-[8px] bg-panel p-2.5 font-mono ui-text-11.5 leading-[1.5] break-all whitespace-pre-wrap text-muted">
               {command && <span className="text-fg">$ {command}\n</span>}
               {tool.output?.trim()}
             </pre>
@@ -136,7 +136,7 @@ function ToolGroup({ tools, cwd }: { tools: ChatItem[]; cwd: string }) {
   if (tools.length === 1 && tools[0].tool) return <ToolRow tool={tools[0].tool} cwd={cwd} />;
   return (
     <div>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-9 items-center gap-1.5 text-[13.5px] text-muted">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-9 items-center gap-1.5 ui-text-13.5 text-muted">
         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
         {toolGroupLabel(tools.length)}
         {status !== "ok" && <StatusMark status={status} />}
@@ -148,16 +148,16 @@ function ToolGroup({ tools, cwd }: { tools: ChatItem[]; cwd: string }) {
 
 function Thinking({ item }: { item: ChatItem }) {
   const [open, setOpen] = useState(false);
-  if (item.partial) return <div className="text-[13.5px] text-muted italic">Thinking…</div>;
+  if (item.partial) return <div className="ui-text-13.5 text-muted italic">Thinking…</div>;
   if (!item.text.trim()) return null;
   return (
     <div>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-left text-[13.5px]">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-9 w-full min-w-0 items-center gap-2 text-left ui-text-13.5">
         <Brain size={15} className="shrink-0 text-muted" />
         <span className="shrink-0 font-medium">Thinking</span>
         {!open && <span className="min-w-0 truncate text-muted">{thinkingPreview(item.text)}</span>}
       </button>
-      {open && <div className="selectable mb-2 ml-6 border-l border-border pl-3 text-[13.5px] leading-relaxed whitespace-pre-wrap text-muted italic">{item.text}</div>}
+      {open && <div className="selectable mb-2 ml-6 border-l border-border pl-3 ui-text-13.5 leading-relaxed whitespace-pre-wrap text-muted italic">{item.text}</div>}
     </div>
   );
 }
@@ -165,7 +165,7 @@ function Thinking({ item }: { item: ChatItem }) {
 /** "Agent <name>" over an ask a subagent makes (X42). */
 export function AskerLine({ name }: { name: string }) {
   return (
-    <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted">
+    <div className="flex min-w-0 items-center gap-1.5 ui-text-12.5 text-muted">
       <Bot size={13} className="shrink-0" />
       <span className="shrink-0">Agent</span>
       <span className="min-w-0 truncate text-fg">{name}</span>
@@ -189,15 +189,15 @@ function LaunchedCard({ tools, chat, onOpen }: { tools: ChatItem[]; chat: Agents
   const list = launchedRows(tools, rows);
   return (
     <div className="flex-none overflow-hidden rounded-[12px] border border-border bg-panel">
-      <div className="flex h-10 items-center border-b border-border px-3.5 text-[13.5px] font-medium">Launched {agentCount(list.length)}</div>
+      <div className="flex h-10 items-center border-b border-border px-3.5 ui-text-13.5 font-medium">Launched {agentCount(list.length)}</div>
       {list.map((r) => {
         const row = rows.find((x) => x.agent.tool_use_id === r.key);
         return (
           <button key={r.key} type="button" disabled={!row} onClick={() => row && onOpen(agentKey(row.chat, row.agent.id))} className="flex min-h-11 w-full items-center gap-2.5 px-3.5 text-left">
             <StateGlyph state={r.state ? AGENT_STATE[r.state].glyph : "idle"} size={12} />
-            <span className="min-w-0 flex-1 truncate text-[14px]">{r.description}</span>
-            {r.state && <span className={cx("shrink-0 text-[12.5px]", AGENT_STATE[r.state].text)}>{r.label}</span>}
-            <span className="w-10 shrink-0 text-right font-mono text-[12px] text-faint tabular-nums">{r.elapsed}</span>
+            <span className="min-w-0 flex-1 truncate ui-text-14">{r.description}</span>
+            {r.state && <span className={cx("shrink-0 ui-text-12.5", AGENT_STATE[r.state].text)}>{r.label}</span>}
+            <span className="min-w-10 shrink-0 text-right whitespace-nowrap font-mono ui-text-12 text-faint tabular-nums">{r.elapsed}</span>
           </button>
         );
       })}
@@ -215,9 +215,9 @@ export function AgentsStrip({ st, chat, onAgents, onRetry, onReview }: { st: Cha
   if (!view) return null;
   return (
     <div aria-label="Agents" aria-hidden={view.collapsed} inert={view.collapsed} className={cx("agents-strip above-input flex-none", view.collapsed && "collapsed")}>
-      <div className="flex h-full items-center gap-2.5 pr-2 pl-4 text-[13px]">
+      <div className="flex h-full items-center gap-2.5 pr-2 pl-4 ui-text-13">
         <AgentsStripSummary view={view} />
-        <span className="ml-auto shrink-0 font-mono text-[12px] text-faint tabular-nums">{view.clock}</span>
+        <span className="ml-auto shrink-0 font-mono ui-text-12 text-faint tabular-nums">{view.clock}</span>
         {view.button === "review" && onReview && (
           <button type="button" onClick={onReview} className="h-8 shrink-0 px-1 text-accent">
             Review changes
@@ -246,18 +246,18 @@ export function AgentsStrip({ st, chat, onAgents, onRetry, onReview }: { st: Cha
 /** Every agent of the chat, each opening its detail (X42). */
 export function AgentsList({ chat, onOpen }: { chat: AgentsOf; onOpen: (key: string) => void }) {
   const rows = useAgentRows(chat);
-  if (!rows.length) return <p className="m-0 px-4 pb-2 text-[14px] text-muted">No agents yet</p>;
+  if (!rows.length) return <p className="m-0 px-4 pb-2 ui-text-14 text-muted">No agents yet</p>;
   return (
     <div className="scroll flex flex-col px-2 pb-2">
       {rows.map((r) => (
         <button key={agentKey(r.chat, r.agent.id)} type="button" onClick={() => onOpen(agentKey(r.chat, r.agent.id))} className="flex min-h-12 w-full flex-col justify-center gap-0.5 rounded-[10px] px-2.5 py-2 text-left">
           <span className="flex w-full items-center gap-2.5">
             <StateGlyph state={AGENT_STATE[r.state].glyph} size={12} />
-            <span className="min-w-0 flex-1 truncate text-[14.5px]">{r.agent.description}</span>
-            <span className={cx("shrink-0 text-[12.5px]", AGENT_STATE[r.state].text)}>{AGENT_STATE[r.state].label}</span>
-            <span className="w-10 shrink-0 text-right font-mono text-[12px] text-faint tabular-nums">{r.elapsed}</span>
+            <span className="min-w-0 flex-1 truncate ui-text-14.5">{r.agent.description}</span>
+            <span className={cx("shrink-0 ui-text-12.5", AGENT_STATE[r.state].text)}>{AGENT_STATE[r.state].label}</span>
+            <span className="min-w-10 shrink-0 text-right whitespace-nowrap font-mono ui-text-12 text-faint tabular-nums">{r.elapsed}</span>
           </span>
-          {r.line && <span className={cx("truncate pl-[22px] text-[13px]", r.line.tone === "error" ? "text-error" : "text-muted")}>{r.line.text}</span>}
+          {r.line && <span className={cx("truncate pl-[22px] ui-text-13", r.line.tone === "error" ? "text-error" : "text-muted")}>{r.line.text}</span>}
         </button>
       ))}
     </div>
@@ -273,15 +273,15 @@ export function AgentDetail({ chat, agent, onStop }: { chat: AgentsOf; agent: st
     <div className="scroll flex flex-col gap-3 px-4 pb-2">
       <div className="flex items-center gap-2">
         <StateGlyph state={AGENT_STATE[row.state].glyph} />
-        <span className="min-w-0 flex-1 text-[16px] font-medium">{a.description}</span>
-        <span className="font-mono text-[12.5px] text-faint tabular-nums">{row.elapsed}</span>
+        <span className="min-w-0 flex-1 ui-text-16 font-medium">{a.description}</span>
+        <span className="font-mono ui-text-12.5 text-faint tabular-nums">{row.elapsed}</span>
       </div>
-      <div className={cx("text-[13px]", AGENT_STATE[row.state].text)}>
+      <div className={cx("ui-text-13", AGENT_STATE[row.state].text)}>
         {[AGENT_STATE[row.state].label, a.kind, a.model && modelLabel(a.model)].filter(Boolean).join(" · ")}
       </div>
-      {row.line && <div className={cx("text-[13.5px]", row.line.tone === "error" ? "text-error" : row.line.tone === "muted" ? "text-muted" : "text-fg")}>{row.line.text}</div>}
+      {row.line && <div className={cx("ui-text-13.5", row.line.tone === "error" ? "text-error" : row.line.tone === "muted" ? "text-muted" : "text-fg")}>{row.line.text}</div>}
       <div className="eyebrow">Prompt</div>
-      <div className="selectable rounded-[10px] bg-raised px-3 py-2.5 text-[13.5px] leading-[1.45] whitespace-pre-wrap">{a.prompt}</div>
+      <div className="selectable rounded-[10px] bg-raised px-3 py-2.5 ui-text-13.5 leading-[1.45] whitespace-pre-wrap">{a.prompt}</div>
       {a.report && (
         <>
           <div className="eyebrow">Report</div>
@@ -313,9 +313,9 @@ export function ChatBlockView({ block, cwd, agents, onAgent = () => {} }: { bloc
     case "tool":
       return it.tool ? <ToolRow tool={it.tool} cwd={cwd} /> : null;
     case "error":
-      return <div className="rounded-[10px] border border-[rgba(239,95,95,0.3)] px-3 py-2 text-[13.5px] text-error">{it.text}</div>;
+      return <div className="rounded-[10px] border border-[rgba(239,95,95,0.3)] px-3 py-2 ui-text-13.5 text-error">{it.text}</div>;
     case "system":
-      return <div className="text-center text-[12.5px] text-faint">{it.text}</div>;
+      return <div className="text-center ui-text-12.5 text-faint">{it.text}</div>;
     default:
       return <Markdown text={it.text} />;
   }

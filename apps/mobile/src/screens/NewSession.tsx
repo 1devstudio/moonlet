@@ -36,11 +36,11 @@ type Picker = "project" | "agent" | "model" | "base" | "source" | "mode" | null;
 function RowButton({ label, value, hint, hintAccent, onClick, icon, mono }: { label: string; value: string; hint?: string; hintAccent?: boolean; onClick: () => void; icon?: ReactNode; mono?: boolean }) {
   return (
     <button type="button" onClick={onClick} className="flex min-h-[50px] items-center gap-2.5 border-b border-border px-3.5 text-left last:border-b-0">
-      <span className="w-[72px] text-[14px] text-muted">{label}</span>
+      <span className="w-[72px] ui-text-14 text-muted">{label}</span>
       <span className="flex min-w-0 flex-1 items-center gap-1.5">
         {icon}
-        <span className={cx("truncate text-[15px]", mono && "font-mono text-[14px]")}>{value}</span>
-        {hint && <span className={cx("truncate text-[12.5px]", hintAccent ? "text-accent-2" : "text-faint")}>{hint}</span>}
+        <span className={cx("truncate ui-text-15", mono && "font-mono ui-text-14")}>{value}</span>
+        {hint && <span className={cx("truncate ui-text-12.5", hintAccent ? "text-accent-2" : "text-faint")}>{hint}</span>}
       </span>
       <ChevronRight size={16} className="text-faint" />
     </button>
@@ -53,8 +53,8 @@ function Choices<T extends string>({ items, current, onPick }: { items: { id: T;
       {items.map((i) => (
         <button key={i.id} type="button" onClick={() => onPick(i.id)} className="flex min-h-12 items-center gap-3 rounded-[10px] px-3 text-left">
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-[15px]">{i.label}</span>
-            {i.hint && <span className="truncate text-[12.5px] text-faint">{i.hint}</span>}
+            <span className="truncate ui-text-15">{i.label}</span>
+            {i.hint && <span className="truncate ui-text-12.5 text-faint">{i.hint}</span>}
           </span>
           {i.id === current && <Check size={16} className="text-accent" />}
         </button>
@@ -89,40 +89,40 @@ function SourceSheet({ host, project, base, onBranch, onPr, onClose }: { host: s
       <div className="flex flex-col gap-2 px-4 pb-1">
         <div className="grid grid-cols-2 rounded-[10px] bg-raised p-[3px]">
           {(["branch", "pr"] as const).map((t) => (
-            <button key={t} type="button" onClick={() => (setTab(t), setQ(""))} className={cx("h-9 rounded-[8px] text-[13.5px]", tab === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+            <button key={t} type="button" onClick={() => (setTab(t), setQ(""))} className={cx("h-9 rounded-[8px] ui-text-13.5", tab === t ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
               {t === "branch" ? "Branches" : "Pull requests"}
             </button>
           ))}
         </div>
         <label className="flex h-10 items-center gap-2 rounded-[10px] border border-border-strong bg-bg px-3">
           <Search size={15} className="text-faint" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tab === "branch" ? "Search by name" : "Search by number or title"} className="min-w-0 flex-1 bg-transparent text-[14.5px] outline-none" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tab === "branch" ? "Search by name" : "Search by number or title"} className="min-w-0 flex-1 bg-transparent ui-text-14.5 outline-none" />
         </label>
       </div>
       <div className="scroll flex min-h-[200px] flex-col px-2">
         {error ? (
-          <p className="px-3 py-2 text-[13.5px] text-error">{error}</p>
+          <p className="px-3 py-2 ui-text-13.5 text-error">{error}</p>
         ) : !found ? (
-          <p className="px-3 py-2 text-[13.5px] text-muted">Loading…</p>
+          <p className="px-3 py-2 ui-text-13.5 text-muted">Loading…</p>
         ) : !found.list.length ? (
-          <p className="px-3 py-2 text-[13.5px] text-muted">{q ? "Nothing matches." : found.tab === "branch" ? "No branches." : "No open pull requests."}</p>
+          <p className="px-3 py-2 ui-text-13.5 text-muted">{q ? "Nothing matches." : found.tab === "branch" ? "No branches." : "No open pull requests."}</p>
         ) : found.tab === "branch" ? (
           found.list.map((b) => (
             <button key={b} type="button" onClick={() => onBranch(b)} className="flex min-h-12 items-center gap-2.5 rounded-[10px] px-3 text-left">
               <GitBranch size={15} className="flex-none text-faint" />
-              <span className="min-w-0 flex-1 truncate font-mono text-[14px]">{b}</span>
+              <span className="min-w-0 flex-1 truncate font-mono ui-text-14">{b}</span>
             </button>
           ))
         ) : (
           found.list.map((i) => (
             <button key={i.number} type="button" onClick={() => onPr(i)} className="flex min-h-12 items-center gap-2.5 rounded-[10px] px-3 text-left">
-              <span className="w-12 flex-none font-mono text-[13px] text-faint">#{i.number}</span>
-              <span className="min-w-0 flex-1 truncate text-[15px]">{i.title}</span>
+              <span className="min-w-12 flex-none whitespace-nowrap font-mono ui-text-13 text-faint">#{i.number}</span>
+              <span className="min-w-0 flex-1 truncate ui-text-15">{i.title}</span>
             </button>
           ))
         )}
       </div>
-      <p className="px-5 pt-1 text-[12px] leading-snug text-faint">{pickerHint(tab, null, base)}</p>
+      <p className="px-5 pt-1 ui-text-12 leading-snug text-faint">{pickerHint(tab, null, base)}</p>
     </Sheet>
   );
 }
@@ -134,7 +134,7 @@ function AttachmentCard({ a, onRemove }: { a: Attachment; onRemove: () => void }
   return (
     <div className="flex flex-col rounded-[10px] border border-border bg-raised">
       <div className="flex min-h-11 items-center gap-2 pr-1 pl-3">
-        <button type="button" onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13.5px]">
+        <button type="button" onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-center gap-2 text-left ui-text-13.5">
           <Icon size={14} className="flex-none text-muted" />
           <span className="min-w-0 flex-1 truncate">
             <span className="text-muted">{a.lead}</span>
@@ -149,7 +149,7 @@ function AttachmentCard({ a, onRemove }: { a: Attachment; onRemove: () => void }
         )}
       </div>
       {open && a.body && (
-        <div className="scroll max-h-56 border-t border-border px-3 py-2 text-[13px]">
+        <div className="scroll max-h-56 border-t border-border px-3 py-2 ui-text-13">
           <Markdown text={a.body} />
         </div>
       )}
@@ -316,29 +316,29 @@ export function NewSessionScreen() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center px-4 pb-2" style={{ paddingTop: "calc(var(--safe-top) + 10px)" }}>
-        <button type="button" onClick={() => showTab("sessions")} className="text-[15px] text-accent-2">
+        <button type="button" onClick={() => showTab("sessions")} className="chrome-text-15 text-accent-2">
           Cancel
         </button>
-        <span className="flex-1 text-center text-[16px] font-semibold">New session</span>
+        <span className="flex-1 text-center chrome-text-16 font-semibold">New session</span>
         <span className="w-[52px]" />
       </div>
       <div className="scroll flex min-h-0 flex-1 flex-col gap-4 px-4 pt-2 pb-4">
         {!choice ? (
-          <p className="text-[14px] text-muted">No project in this workspace yet. Add one in the desktop app.</p>
+          <p className="ui-text-14 text-muted">No project in this workspace yet. Add one in the desktop app.</p>
         ) : (
           <>
             <div className="flex flex-col gap-2">
               {fromTask ? (
                 <div className="flex min-h-12 items-center gap-2 rounded-[12px] border border-border bg-panel pr-1 pl-3">
                   <TrackerMark mark={(trackerOf(fromTask.connection) ?? "github").charAt(0).toUpperCase()} />
-                  <span className="flex-none font-mono text-[14px] font-semibold">{fromTask.key}</span>
-                  <span className="min-w-0 flex-1 truncate text-[14px]">{fromTask.title}</span>
+                  <span className="flex-none font-mono ui-text-14 font-semibold">{fromTask.key}</span>
+                  <span className="min-w-0 flex-1 truncate ui-text-14">{fromTask.title}</span>
                   <button type="button" aria-label={`Start without ${fromTask.key}`} onClick={() => useApp.setState({ newFrom: null })} className="flex h-9 w-9 flex-none items-center justify-center text-faint">
                     <X size={16} />
                   </button>
                 </div>
               ) : (
-                <label htmlFor="task" className="text-[13px] text-muted">
+                <label htmlFor="task" className="ui-text-13 text-muted">
                   What do you want to work on?
                 </label>
               )}
@@ -347,24 +347,24 @@ export function NewSessionScreen() {
               ))}
               <div className="flex flex-col rounded-[14px] border border-border-strong bg-panel">
                 <ImageStrip images={images} onRemove={attached.remove} />
-                <textarea id="task" rows={4} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={c.attachments.length ? c.placeholder : "Describe the task…"} className="resize-none bg-transparent p-3.5 text-[15px] leading-[1.45] outline-none" />
+                <textarea id="task" rows={4} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={c.attachments.length ? c.placeholder : "Describe the task…"} className="resize-none bg-transparent p-3.5 ui-text-15 leading-[1.45] outline-none" />
                 <div className={cx("flex items-center gap-2 border-t border-border px-2 py-1.5", fromTask && "hidden")}>
                   <button type="button" aria-label="Dictate" onClick={() => document.getElementById("task")?.focus()} className="flex h-9 w-9 items-center justify-center text-muted">
                     <Mic size={18} />
                   </button>
                   {attach.button && <AttachButton compact onPicked={(files) => (setAttachError(null), void attached.add(files))} />}
                   <span className="flex-1" />
-                  <span className="truncate pr-2 font-mono text-[12px] text-faint">
+                  <span className="truncate pr-2 font-mono ui-text-12 text-faint">
                     {c.branch.name}
                     {c.branch.existing && <span className="font-sans"> · existing branch</span>}
                   </span>
                 </div>
               </div>
-              {attachError && <span className="text-[12.5px] text-error">{attachError}</span>}
-              {attach.note && <span className="text-[12.5px] text-faint">{attach.note}</span>}
+              {attachError && <span className="ui-text-12.5 text-error">{attachError}</span>}
+              {attach.note && <span className="ui-text-12.5 text-faint">{attach.note}</span>}
             </div>
             {fromTask && (
-              <div className="flex min-h-11 items-center gap-2 rounded-[12px] border border-border bg-panel px-3 text-[13px]">
+              <div className="flex min-h-11 items-center gap-2 rounded-[12px] border border-border bg-panel px-3 ui-text-13">
                 <GitBranch size={14} className="flex-none text-muted" />
                 <span className="min-w-0 flex-1 truncate font-mono">{c.branch.name}</span>
                 <span className="flex-none text-faint">{c.branch.existing ? "existing branch" : `from ${baseName}`}</span>
@@ -374,8 +374,8 @@ export function NewSessionScreen() {
               <button type="button" role="checkbox" aria-checked={assign} onClick={() => setAssign(!assign)} className="flex items-start gap-3 px-1 text-left">
                 <span className={cx("mt-[1px] flex h-[22px] w-[22px] flex-none items-center justify-center rounded-[6px] border", assign ? "border-fg bg-fg text-bg" : "border-border-strong")}>{assign && <Check size={15} strokeWidth={3} />}</span>
                 <span className="flex flex-col gap-0.5">
-                  <span className="text-[15px]">{preset.assign.label}</span>
-                  <span className="text-[12.5px] text-muted">{preset.assign.title}</span>
+                  <span className="ui-text-15">{preset.assign.label}</span>
+                  <span className="ui-text-12.5 text-muted">{preset.assign.title}</span>
                 </span>
               </button>
             )}
@@ -398,15 +398,15 @@ export function NewSessionScreen() {
             </div>
             {agent === "claude" && !fromTask && (
               <div className="flex flex-col gap-2">
-                <span className="text-[13px] text-muted">Mode</span>
+                <span className="ui-text-13 text-muted">Mode</span>
                 <div className="grid grid-cols-4 rounded-[10px] bg-panel p-[3px]">
                   {MODES.map((m) => (
-                    <button key={m.id} type="button" onClick={() => setMode(m.id)} className={cx("h-9 rounded-[8px] text-[13.5px]", mode === m.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
+                    <button key={m.id} type="button" onClick={() => setMode(m.id)} className={cx("h-9 rounded-[8px] ui-text-13.5", mode === m.id ? "bg-border-strong font-semibold text-fg" : "text-muted")}>
                       {m.label}
                     </button>
                   ))}
                 </div>
-                <span className="text-[12.5px] leading-snug text-faint">{modeHelp(mode)}</span>
+                <span className="ui-text-12.5 leading-snug text-faint">{modeHelp(mode)}</span>
               </div>
             )}
           </>
@@ -414,8 +414,8 @@ export function NewSessionScreen() {
       </div>
       {choice && (
         <div className="flex flex-col gap-2.5 border-t border-border px-4 pt-3 pb-3">
-          <span className="text-[12.5px] text-muted">{setupLine(c.start, choice.hostLabel, config?.setup)}</span>
-          {(error || branchError) && <span className="text-[12.5px] text-error">{error ?? branchError}</span>}
+          <span className="ui-text-12.5 text-muted">{setupLine(c.start, choice.hostLabel, config?.setup)}</span>
+          {(error || branchError) && <span className="ui-text-12.5 text-error">{error ?? branchError}</span>}
           <Btn tone="primary" disabled={busy || !c.create} onClick={() => void start()}>
             {busy ? "Starting…" : "Start session"} <ArrowRight size={16} />
           </Btn>

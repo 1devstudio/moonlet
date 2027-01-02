@@ -67,11 +67,11 @@ export function WorkspacePill() {
 
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} className="flex h-9 min-w-0 items-center gap-[7px] rounded-[18px] border border-border-strong bg-panel px-3 text-[13.5px] whitespace-nowrap">
+      <button type="button" onClick={() => setOpen(true)} className="flex h-9 min-w-0 items-center gap-[7px] rounded-[18px] border border-border-strong bg-panel px-3 chrome-text-13.5 whitespace-nowrap">
         <span className="h-2 w-2 rounded-full" style={{ background: current ? colorHex(current.color) : "var(--color-muted)" }} />
         {current?.name ?? "All workspaces"}
         {/* Two of one name in one account (X68): which one is chosen. */}
-        {current?.from && <span className="max-w-[96px] truncate text-[12px] text-faint">from {current.from}</span>}
+        {current?.from && <span className="max-w-[96px] truncate chrome-text-12 text-faint">from {current.from}</span>}
         <ChevronDown size={14} className="text-muted" />
       </button>
       {open && (
@@ -87,7 +87,7 @@ export function WorkspacePill() {
                       updateSettings({ workspace: c.ref });
                       close();
                     }}
-                    className="flex min-h-12 items-center gap-3 rounded-[10px] px-3 text-left text-[15px]"
+                    className="flex min-h-12 items-center gap-3 rounded-[10px] px-3 text-left ui-text-15"
                   >
                     <ChoiceLine c={c} />
                     {isChosen(c.ref, shown) && <Check size={16} className="text-accent" />}
@@ -95,7 +95,7 @@ export function WorkspacePill() {
                 </Fragment>
               ))}
               {targets.length > 0 && (
-                <button type="button" onClick={() => setStep({ kind: "merge" })} className="mt-1 flex min-h-12 items-center gap-3 rounded-[10px] border-t border-border px-3 text-left text-[15px] text-muted">
+                <button type="button" onClick={() => setStep({ kind: "merge" })} className="mt-1 flex min-h-12 items-center gap-3 rounded-[10px] border-t border-border px-3 text-left ui-text-15 text-muted">
                   <Merge size={16} /> Merge with…
                 </button>
               )}
@@ -105,7 +105,7 @@ export function WorkspacePill() {
             <div className="flex flex-col px-2 pb-2">
               <div className="eyebrow px-3 pt-1 pb-1">Merge {current?.name} into</div>
               {targets.map((c) => (
-                <button key={`${c.ref.account}/${c.ref.id}`} type="button" onClick={() => void ask(c)} className="flex min-h-12 items-center gap-3 rounded-[10px] px-3 text-left text-[15px]">
+                <button key={`${c.ref.account}/${c.ref.id}`} type="button" onClick={() => void ask(c)} className="flex min-h-12 items-center gap-3 rounded-[10px] px-3 text-left ui-text-15">
                   <ChoiceLine c={c} />
                 </button>
               ))}
@@ -122,9 +122,9 @@ export function WorkspacePill() {
           )}
           {step.kind === "confirm" && (
             <div className="flex flex-col gap-3 px-4 pt-1 pb-2">
-              <span className="text-[16px] font-semibold">{step.prompt.title}</span>
-              <p className="text-[14px] leading-[1.45] text-muted">{confirmView(step.prompt, false).message}</p>
-              {error && <span className="text-[12.5px] text-error">{error}</span>}
+              <span className="chrome-text-16 font-semibold">{step.prompt.title}</span>
+              <p className="ui-text-14 leading-[1.45] text-muted">{confirmView(step.prompt, false).message}</p>
+              {error && <span className="ui-text-12.5 text-error">{error}</span>}
               <Btn tone="primary" disabled={busy} onClick={() => void merge(step)}>
                 <Merge size={16} /> {step.prompt.action}
               </Btn>
@@ -145,7 +145,7 @@ function ChoiceLine({ c }: { c: { name: string; color: WorkspaceChoice["color"] 
       <span className={cx("h-2.5 w-2.5 flex-none rounded-full", !c.color && "border border-muted")} style={c.color ? { background: colorHex(c.color) } : undefined} />
       <span className="flex-1">
         {c.name}
-        {c.from && <span className="ml-2 text-[12.5px] text-faint">from {c.from}</span>}
+        {c.from && <span className="ml-2 ui-text-12.5 text-faint">from {c.from}</span>}
       </span>
     </>
   );

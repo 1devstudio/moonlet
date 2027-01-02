@@ -19,13 +19,13 @@ import { Markdown } from "./Markdown";
 import { Sheet } from "./Sheet";
 import { Btn, cx } from "./ui";
 
-const field = "h-11 w-full rounded-[10px] border border-border-strong bg-bg px-3 text-[15px] outline-none";
+const field = "h-11 w-full rounded-[10px] border border-border-strong bg-bg px-3 ui-text-15 outline-none";
 const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
 function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button type="button" aria-pressed={on} onClick={onClick} className="flex h-11 items-center">
-      <span className={cx("flex h-8 items-center rounded-full border px-3 text-[13px]", on ? "border-fg bg-fg text-bg" : "border-border-strong")}>{children}</span>
+      <span className={cx("flex h-8 items-center rounded-full border px-3 ui-text-13", on ? "border-fg bg-fg text-bg" : "border-border-strong")}>{children}</span>
     </button>
   );
 }
@@ -33,9 +33,9 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
 function Label({ text, note, children }: { text: string; note?: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-[13px] text-muted">{text}</span>
+      <span className="ui-text-13 text-muted">{text}</span>
       {children}
-      {note && <span className="text-[12.5px] leading-snug text-faint">{note}</span>}
+      {note && <span className="ui-text-12.5 leading-snug text-faint">{note}</span>}
     </div>
   );
 }
@@ -66,14 +66,14 @@ export function NewChannelSheet({ host, workspace, onClose }: { host: string; wo
         <Btn tone="ghost" className="justify-self-start" onClick={onClose}>
           Cancel
         </Btn>
-        <h2 className="m-0 text-[16px] font-semibold">New channel</h2>
+        <h2 className="m-0 chrome-text-16 font-semibold">New channel</h2>
         <Btn tone="ghost" className="justify-self-end font-semibold !text-fg" disabled={busy || !made.ok} onClick={create}>
           {busy ? "Creating…" : "Create"}
         </Btn>
       </div>
       <div className="scroll flex flex-col gap-4 px-4 pb-4">
         {error && (
-          <p role="alert" className="m-0 text-[13px] text-error">
+          <p role="alert" className="m-0 ui-text-13 text-error">
             {error}
           </p>
         )}
@@ -90,7 +90,7 @@ export function NewChannelSheet({ host, workspace, onClose }: { host: string; wo
           </div>
         </Label>
         <Label text="Goal">
-          <textarea aria-label="Goal" rows={2} value={form.goal} onChange={(e) => setForm({ ...form, goal: e.target.value })} placeholder="What the channel is for" className="rounded-[10px] border border-border-strong bg-bg p-3 text-[15px] outline-none" />
+          <textarea aria-label="Goal" rows={2} value={form.goal} onChange={(e) => setForm({ ...form, goal: e.target.value })} placeholder="What the channel is for" className="rounded-[10px] border border-border-strong bg-bg p-3 ui-text-15 outline-none" />
         </Label>
         <Label text="Teammates" note={mates.length ? undefined : "No teammates in this workspace."}>
           {mates.length > 0 && (
@@ -103,7 +103,7 @@ export function NewChannelSheet({ host, workspace, onClose }: { host: string; wo
             </div>
           )}
           {mates.filter((m) => m.why).map((m) => (
-            <span key={m.id} className="text-[12.5px] text-faint">{`${m.name}: ${m.why}`}</span>
+            <span key={m.id} className="ui-text-12.5 text-faint">{`${m.name}: ${m.why}`}</span>
           ))}
         </Label>
         {tasks.length > 0 && (
@@ -146,28 +146,28 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
   return (
     <Sheet label={`Close #${c.slug}`} onClose={onClose}>
       <div className="flex flex-none flex-col gap-1 px-4 pt-1 pb-3">
-        <h2 className="m-0 text-[17px] font-semibold">Close channel</h2>
-        {view.paths.length > 0 && <span className="text-[13px] text-muted">{!c.projects.length ? "Saved to the team's wiki:" : `Saved to the project${view.paths.length > 1 ? "s'" : "'s"} wiki:`}</span>}
+        <h2 className="m-0 chrome-text-17 font-semibold">Close channel</h2>
+        {view.paths.length > 0 && <span className="ui-text-13 text-muted">{!c.projects.length ? "Saved to the team's wiki:" : `Saved to the project${view.paths.length > 1 ? "s'" : "'s"} wiki:`}</span>}
         {view.paths.map((p) => (
-          <code key={p} className="font-mono text-[12.5px] break-all">
+          <code key={p} className="font-mono ui-text-12.5 break-all">
             {p}
           </code>
         ))}
-        {view.taken && <span className="text-[13px] text-muted">{view.taken}</span>}
-        {view.unkept && <span className="text-[13px] text-muted">{view.unkept}</span>}
+        {view.taken && <span className="ui-text-13 text-muted">{view.taken}</span>}
+        {view.unkept && <span className="ui-text-13 text-muted">{view.unkept}</span>}
       </div>
       <div className="scroll flex min-h-0 flex-col gap-3 px-4 pb-3">
         <div className="flex items-center">
-          <h3 className="m-0 flex-1 text-[13px] font-semibold text-muted">{editing ? "Summary" : "Summary preview"}</h3>
+          <h3 className="m-0 flex-1 ui-text-13 font-semibold text-muted">{editing ? "Summary" : "Summary preview"}</h3>
           <Btn tone="ghost" className="!px-1" disabled={summary === null || busy} onClick={() => setEditing(!editing)}>
             {editing ? "Preview" : "Edit"}
           </Btn>
         </div>
         {summary !== null &&
           (editing ? (
-            <textarea aria-label="Summary" rows={12} value={summary} disabled={busy} onChange={(e) => setSummary(e.target.value)} className="resize-none rounded-[10px] border border-border-strong bg-bg p-3 font-mono text-[13px] outline-none" />
+            <textarea aria-label="Summary" rows={12} value={summary} disabled={busy} onChange={(e) => setSummary(e.target.value)} className="resize-none rounded-[10px] border border-border-strong bg-bg p-3 font-mono ui-text-13 outline-none" />
           ) : (
-            <div className="rounded-[12px] border border-border bg-bg px-3.5 py-3 text-[14.5px]">
+            <div className="rounded-[12px] border border-border bg-bg px-3.5 py-3 ui-text-14.5">
               <Markdown text={summary} />
             </div>
           ))}
@@ -181,12 +181,12 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
           </div>
         )}
         {busy && (
-          <span role="status" className="text-[13px] text-muted">
+          <span role="status" className="ui-text-13 text-muted">
             {doing}
           </span>
         )}
         {error && (
-          <p role="alert" className="m-0 text-[13px] text-error">
+          <p role="alert" className="m-0 ui-text-13 text-error">
             {error}
           </p>
         )}
@@ -206,7 +206,7 @@ export function CloseChannelSheet({ host, c, onClose }: { host: string; c: Chann
 
 const SheetHead = ({ title, onClose }: { title: string; onClose: () => void }) => (
   <div className="flex flex-none items-center px-4 pb-1">
-    <h2 className="m-0 min-w-0 flex-1 truncate text-[17px] font-semibold">{title}</h2>
+    <h2 className="m-0 min-w-0 flex-1 truncate chrome-text-17 font-semibold">{title}</h2>
     <button type="button" aria-label="Close" onClick={onClose} className="-mr-2 flex h-11 w-11 flex-none items-center justify-center text-muted">
       <X size={18} />
     </button>
@@ -233,9 +233,9 @@ export function TeammatesSheet({ host, c, onClose }: { host: string; c: Channel;
     <Sheet label="Teammates" onClose={onClose}>
       <SheetHead title="Teammates" onClose={onClose} />
       <div className="scroll flex flex-col px-4 pb-3">
-        <p className="m-0 pb-2 text-[13px] text-muted">Checked teammates are in #{c.slug}. Tap one to add or remove them.</p>
+        <p className="m-0 pb-2 ui-text-13 text-muted">Checked teammates are in #{c.slug}. Tap one to add or remove them.</p>
         {error && (
-          <p role="alert" className="m-0 pb-2 text-[13px] text-error">
+          <p role="alert" className="m-0 pb-2 ui-text-13 text-error">
             {error}
           </p>
         )}
@@ -245,8 +245,8 @@ export function TeammatesSheet({ host, c, onClose }: { host: string; c: Channel;
               <TeamMark name={m.name} color={team.find((t) => t.id === m.id)?.color ?? "clay"} size={26} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="text-[15px]">{m.name}</span>
-              <span className="truncate text-[13px] text-muted">{m.line}</span>
+              <span className="ui-text-15">{m.name}</span>
+              <span className="truncate ui-text-13 text-muted">{m.line}</span>
             </span>
             <span className={cx("flex h-6 w-6 flex-none items-center justify-center rounded-full border", m.on ? "border-fg bg-fg text-bg" : "border-border-strong")}>{m.on && <Check size={14} />}</span>
           </button>
@@ -273,16 +273,16 @@ export function ChannelSessionsSheet({ host, c, onClose }: { host: string; c: Ch
     <Sheet label="Sessions" onClose={onClose}>
       <SheetHead title="Sessions" onClose={onClose} />
       <div className="scroll flex flex-col gap-4 px-4 pb-4">
-        <p className="m-0 text-[13px] text-muted">{list.summary}</p>
+        <p className="m-0 ui-text-13 text-muted">{list.summary}</p>
         {list.groups.map((g) => (
           <section key={g.project} aria-label={g.project} className="flex flex-col">
-            <h3 className="m-0 text-[13px] font-semibold text-muted">{g.project}</h3>
+            <h3 className="m-0 ui-text-13 font-semibold text-muted">{g.project}</h3>
             {g.rows.map((s) => (
               <button key={s.id} type="button" onClick={() => openFromChannel(host, s.id, { kind: "channel", host, id: c.id })} className={cx(row, "py-2")}>
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[15px]">{s.name}</span>
-                  <span className="truncate text-[13px] text-muted">{[s.who, s.task, s.agent].filter(Boolean).join(" · ")}</span>
-                  {s.needsYou && <span className="text-[13px] text-blocked">Needs you</span>}
+                  <span className="truncate ui-text-15">{s.name}</span>
+                  <span className="truncate ui-text-13 text-muted">{[s.who, s.task, s.agent].filter(Boolean).join(" · ")}</span>
+                  {s.needsYou && <span className="ui-text-13 text-blocked">Needs you</span>}
                 </span>
                 <ArrowUpRight size={16} className="flex-none text-faint" />
               </button>
@@ -316,7 +316,7 @@ export function RenameChannelSheet({ host, c, onClose }: { host: string; c: Chan
           <Btn tone="ghost" className="justify-self-start" onClick={onClose}>
             Cancel
           </Btn>
-          <h2 className="m-0 text-[16px] font-semibold">Rename channel</h2>
+          <h2 className="m-0 chrome-text-16 font-semibold">Rename channel</h2>
           <Btn type="submit" tone="ghost" className="justify-self-end font-semibold !text-fg" disabled={busy || !slug}>
             Save
           </Btn>
@@ -334,11 +334,11 @@ export function RenameChannelSheet({ host, c, onClose }: { host: string; c: Chan
             className={field}
           />
           {error ? (
-            <span role="alert" className="text-[13px] text-error">
+            <span role="alert" className="ui-text-13 text-error">
               {error}
             </span>
           ) : (
-            <span className="text-[13px] text-faint">{slug ? `Teammates see it as #${slug}.` : "A channel's name needs a letter or a digit."}</span>
+            <span className="ui-text-13 text-faint">{slug ? `Teammates see it as #${slug}.` : "A channel's name needs a letter or a digit."}</span>
           )}
         </div>
       </form>

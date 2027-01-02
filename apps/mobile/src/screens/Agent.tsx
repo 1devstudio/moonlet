@@ -19,16 +19,16 @@ export function AgentScreen({ host, terminal }: { host: string; terminal: number
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-w-0 items-center gap-2">
             {t && <StateGlyph state={t.agent_state} />}
-            <span className="truncate text-[16px] font-semibold">{t ? agentPlace(t, undefined).label : "Agent"}</span>
+            <span className="truncate chrome-text-16 font-semibold">{t ? agentPlace(t, undefined).label : "Agent"}</span>
           </div>
-          <span className="truncate text-[12px] text-muted">{hostLabel}</span>
+          <span className="truncate chrome-text-12 text-muted">{hostLabel}</span>
         </div>
       </header>
       <div className="min-h-0 flex-1">
         {t ? (
           <ChatView host={host} terminal={terminal} cwd={t.cwd} from={{ kind: "agent", host, terminal }} />
         ) : (
-          <p className="p-6 text-[14px] text-muted">This agent is no longer running. Its host may be offline.</p>
+          <p className="p-6 ui-text-14 text-muted">This agent is no longer running. Its host may be offline.</p>
         )}
       </div>
     </div>
