@@ -689,14 +689,9 @@ impl ChatManager {
     /// In the daemon a login started, after [`Self::restore`]: the chats
     /// that waited for login send what they held (X113).
     pub fn start_waiting(&self) {
-        let waiting: Vec<TerminalId> = self
-            .chats
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, c)| c.inner.lock().unwrap().state.status == WAITING_FOR_LOGIN)
-            .map(|(id, _)| *id)
-            .collect();
+        // Looked at off the list's lock: a save takes it with a chat held.
+        let chats: Vec<(TerminalId, Arc<Chat>)> = self.chats.lock().unwrap().iter().map(|(id, c)| (*id, c.clone())).collect();
+        let waiting: Vec<TerminalId> = chats.into_iter().filter(|(_, c)| c.inner.lock().unwrap().state.status == WAITING_FOR_LOGIN).map(|(id, _)| id).collect();
         for id in waiting {
             let gone_on = self.get(id).and_then(|chat| {
                 let mut inner = chat.inner.lock().unwrap();
@@ -1451,6 +1446,13 @@ impl ChatManager {
         plain.then(|| self.dir.join("archived").join(session))
     }
 
+    /// The chats archived to the folder `to` that still wait to be saved.
+    fn waiting_to_move(&self, to: &Path) -> Vec<Arc<Chat>> {
+        let mut chats: Vec<Arc<Chat>> = self.chats.lock().unwrap().values().cloned().collect();
+        chats.retain(|c| c.inner.lock().unwrap().keep_in.as_deref() == Some(to));
+        chats
+    }
+
     /// Keeps chat `id` of session `session`, which is being archived (X86):
     /// its agent stops and its transcript moves out of the live chats, so a
     /// daemon start does not bring it back. Closing its tab next leaves it.
@@ -1517,21 +1519,47 @@ impl ChatManager {
     pub fn unarchive(&self, session: &str) -> Vec<TerminalId> {
         let Some(dir) = self.archived_dir(session) else { return Vec::new() };
         let mut back = Vec::new();
+        // The kept files that are older copies of the chats not yet moved.
+        let mut older = Vec::new();
+        // One that still waits to be saved never left: it gets its tab back.
+        for chat in self.waiting_to_move(&dir) {
+            let mut inner = chat.inner.lock().unwrap();
+            // Moved meanwhile: loaded below.
+            if inner.keep_in.as_ref() != Some(&dir) {
+                continue;
+            }
+            inner.keep_in = None;
+            older.extend(inner.came_from.clone());
+            inner.info.agent_state = agent_state(&inner.state.status);
+            if self.terms.get(chat.id).is_none() {
+                self.terms.register_chat(inner.info.clone());
+            }
+            back.push((chat.id, chat.id));
+        }
         // Loaded where it was kept, never moved over a live chat's file:
         // its id may have been taken since, ids starting again with each
         // daemon.
-        for (path, _) in Self::saved_in(&dir) {
-            back.extend(self.load(&path));
+        for (path, saved) in Self::saved_in(&dir) {
+            if !older.contains(&path) {
+                back.extend(self.load(&path).map(|id| (saved.info.id, id)));
+            }
         }
         let _ = std::fs::remove_dir(&dir);
-        back
+        back.sort_by_key(|(was, _)| *was);
+        back.into_iter().map(|(_, id)| id).collect()
     }
 
     /// Deletes session `session`'s kept chats, as it is removed (X86).
     pub fn forget_archived(&self, session: &str) {
-        if let Some(dir) = self.archived_dir(session) {
-            let _ = std::fs::remove_dir_all(dir);
+        let Some(dir) = self.archived_dir(session) else { return };
+        // One still waiting to be saved would bring the folder back.
+        for chat in self.waiting_to_move(&dir) {
+            let mut inner = chat.inner.lock().unwrap();
+            if inner.keep_in.as_ref() == Some(&dir) {
+                self.drop_chat(chat.id, &mut inner);
+            }
         }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn file(&self, id: TerminalId) -> PathBuf {
@@ -2799,6 +2827,90 @@ done
         assert!(comes_to_hold(&kept, "hello").await, "the chat was never archived");
         assert!(!live.exists());
         assert!(chats.archived("s1")[0].items.iter().any(|i| i.text == "hello"));
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn restoring_a_session_brings_back_a_chat_still_waiting_to_be_saved() {
+        let (dir, terms, chats) = setup().await;
+        let (id, blocked) = answered_unsaved(dir.path(), &chats).await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+        // A restore, or an archive that failed after its tabs had closed.
+        assert_eq!(chats.unarchive("s1"), vec![id]);
+        assert!(terms.get(id).is_some(), "its tab is not back");
+
+        std::fs::remove_dir(blocked).unwrap();
+        chats.save_all().unwrap();
+        assert!(chats.state(id).is_ok_and(|s| s.items.iter().any(|i| i.text == "hello")), "the chat of a live session was archived");
+        assert!(chats.archived("s1").is_empty());
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_chat_restored_and_archived_again_while_unsaved_comes_back_once() {
+        let (dir, terms, chats) = setup().await;
+        let id = chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        wait_for(&chats, id, |s| s.agent_session.is_some()).await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+        let blocked = block_saves(dir.path(), id);
+        assert_eq!(chats.unarchive("s1"), vec![id]);
+        // Said since: the kept file, still there, is now the older copy.
+        chats.send(id, "hi", &[]).unwrap();
+        wait_for(&chats, id, |s| s.status == "done").await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+
+        assert_eq!(chats.unarchive("s1"), vec![id]);
+        assert_eq!(chats.summaries().len(), 1);
+        assert!(chats.state(id).unwrap().items.iter().any(|i| i.text == "hello"), "the older copy replaced the chat");
+        std::fs::remove_dir(blocked).unwrap();
+        chats.save_all().unwrap();
+        assert!(chats.archived("s1").is_empty(), "the older copy stayed behind");
+        chats.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_removed_sessions_unsaved_chat_is_never_written_again() {
+        let (dir, terms, chats) = setup().await;
+        let (id, blocked) = answered_unsaved(dir.path(), &chats).await;
+        chats.archive(id, "s1");
+        terms.kill(id, true).unwrap();
+        chats.forget_archived("s1");
+
+        std::fs::remove_dir(blocked).unwrap();
+        chats.save_all().unwrap();
+        assert!(chats.archived("s1").is_empty(), "the removed session's chat is on the disk again");
+        assert!(!dir.path().join("chats").join(format!("{id}.json")).exists());
+        chats.shutdown().await;
+    }
+
+    /// Saving takes the list of chats while it holds a chat, so nothing may
+    /// wait for a chat while it holds the list.
+    #[tokio::test]
+    async fn a_busy_chat_does_not_hold_up_the_others_while_waiting_chats_go_on() {
+        let (dir, _terms, chats) = setup().await;
+        let new = || chats.create(ChatCreate { cwd: dir.path().display().to_string(), agent: "claude".into(), ..Default::default() }).unwrap().id;
+        let (busy, other) = (new(), new());
+        wait_for(&chats, busy, |s| s.agent_session.is_some()).await;
+        wait_for(&chats, other, |s| s.agent_session.is_some()).await;
+        let chat = chats.get(busy).unwrap();
+        let held = chat.inner.lock().unwrap();
+        let going_on = std::thread::spawn({
+            let chats = chats.clone();
+            move || chats.start_waiting()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let chats = chats.clone();
+            move || tx.send(chats.state(other).is_ok())
+        });
+        let read = rx.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        going_on.join().unwrap();
+        assert_eq!(read, Ok(true), "the other chat could not be read");
         chats.shutdown().await;
     }
 
