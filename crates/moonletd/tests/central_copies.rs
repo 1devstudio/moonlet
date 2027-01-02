@@ -5371,6 +5371,92 @@ async fn a_session_whose_folder_is_on_another_branch_stays_there_after_a_sleep()
     assert!(theirs.iter().any(|s| s["id"] == made["id"]), "studio-mini no longer runs it");
 }
 
+/// A session studio-mini continued and the MacBook keeps a copy of, with
+/// three files that differ: `both.ts` changed on each side, `gone-here.ts`
+/// deleted on the MacBook and `gone-there.ts` on studio-mini, each changed
+/// on the other side. Gives the worktrees there and here.
+async fn with_files_that_differ(origin: &Origin) -> (Daemon, Daemon, Value, PathBuf, PathBuf) {
+    let (mini, mut book, made) = continued_and_back(origin).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    for name in ["both.ts", "gone-here.ts", "gone-there.ts"] {
+        std::fs::write(there.join("src").join(name), "as it was\n").unwrap();
+    }
+    within(Duration::from_secs(30), "the files in the copy", || async { here.join("src/gone-there.ts").exists() }).await;
+    // One more, which comes only once the copy counts from those.
+    std::fs::write(there.join("src/next.ts"), "next\n").unwrap();
+    within(Duration::from_secs(30), "the next file in the copy", || async { here.join("src/next.ts").exists() }).await;
+    book.stop();
+    std::fs::write(there.join("src/both.ts"), "from studio-mini\n").unwrap();
+    std::fs::write(there.join("src/gone-here.ts"), "from studio-mini too\n").unwrap();
+    std::fs::remove_file(there.join("src/gone-there.ts")).unwrap();
+    std::fs::write(here.join("src/both.ts"), "from the MacBook\n").unwrap();
+    std::fs::write(here.join("src/gone-there.ts"), "from the MacBook too\n").unwrap();
+    std::fs::remove_file(here.join("src/gone-here.ts")).unwrap();
+    book.restart().await;
+    within(Duration::from_secs(30), "the three files to differ", || async {
+        let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+        copies.iter().any(|c| c["session"] == made["id"] && c["differs"] == json!(["src/both.ts", "src/gone-here.ts", "src/gone-there.ts"]))
+    })
+    .await;
+    (mini, book, made, there, here)
+}
+
+/// The three files of [`with_files_that_differ`] in `dir`.
+fn the_three(dir: &Path) -> [Option<String>; 3] {
+    ["both.ts", "gone-here.ts", "gone-there.ts"].map(|name| std::fs::read_to_string(dir.join("src").join(name)).ok())
+}
+
+fn texts(of: [Option<&str>; 3]) -> [Option<String>; 3] {
+    of.map(|t| t.map(str::to_string))
+}
+
+/// X73: of a file both sides changed, a bring keeps the MacBook's version in
+/// the worktree and sets studio-mini's aside, in a folder named for the
+/// session and studio-mini that only the user can read. So too when one side
+/// deleted it.
+#[tokio::test]
+async fn a_bring_sets_aside_the_other_hosts_version_of_a_file_that_differs() {
+    use std::os::unix::fs::PermissionsExt;
+    let origin = Origin::new();
+    let (_mini, book, made, _there, here) = with_files_that_differ(&origin).await;
+    let leftovers = book.home.path().join("sync-leftovers");
+    let before = named(&leftovers, "");
+    let back: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    assert_eq!(path_of(&back), here);
+    assert_eq!(the_three(&here), texts([Some("from the MacBook\n"), None, Some("from the MacBook too\n")]));
+    let new: Vec<PathBuf> = named(&leftovers, "").into_iter().filter(|p| !before.contains(p)).collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(new[0].file_name().unwrap().to_string_lossy().starts_with("fix-cart-studio-mini-"), "{new:?}");
+    assert_eq!(the_three(&new[0]), texts([Some("from studio-mini\n"), Some("from studio-mini too\n"), None]));
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&new[0]), mode(&new[0].join("src/both.ts"))), (0o700, 0o600));
+}
+
+/// X73: when studio-mini's version cannot be set aside, the bring says so
+/// and nothing is replaced: the session goes on there with its files. It is
+/// brought once the version can be kept.
+#[tokio::test]
+async fn a_bring_that_cannot_set_a_version_aside_leaves_the_session_there() {
+    let origin = Origin::new();
+    let (mini, book, made, _there, here) = with_files_that_differ(&origin).await;
+    let leftovers = book.home.path().join("sync-leftovers");
+    std::fs::create_dir_all(&leftovers).unwrap();
+    let before = named(&leftovers, "");
+    read_only(&leftovers, true);
+    let refused = book.try_call("session.bring", json!({ "session": made["id"] })).await;
+    read_only(&leftovers, false);
+    let refused = refused.expect_err("studio-mini's version is nowhere");
+    assert!(refused.contains("cannot set aside studio-mini's version of a file both changed: "), "{refused}");
+    assert_eq!(named(&leftovers, ""), before);
+    let theirs: Vec<Value> = mini.call("session.list", json!({})).await;
+    let theirs = theirs.iter().find(|s| s["id"] == made["id"]).expect("studio-mini no longer runs it");
+    assert_eq!(the_three(&path_of(theirs)), texts([Some("from studio-mini\n"), Some("from studio-mini too\n"), None]));
+    assert_eq!(the_three(&here), texts([Some("from the MacBook\n"), None, Some("from the MacBook too\n")]));
+
+    let _: Value = book.call("session.bring", json!({ "session": made["id"] })).await;
+    assert_eq!(named(&leftovers, "fix-cart-studio-mini-").len(), 1);
+}
+
 /// Why the MacBook's copy of session `made` paused, once it has.
 async fn pause_reason(book: &Daemon, made: &Value) -> String {
     within_value(Duration::from_secs(30), "the copy paused", || async {
@@ -6864,6 +6950,40 @@ async fn a_session_whose_copy_cannot_be_read_for_a_while_comes_back_later() {
     within(Duration::from_secs(30), "fix-cart handed back again", || async { network.asked("session.give_back") > before }).await;
     mode(0o644);
     back_on_the_mac(&mini, &book, &made).await;
+}
+
+/// X73: a session coming back after a sleep whose differing file can't be
+/// set aside is not taken again and again: it stays there, and the log says
+/// why.
+#[tokio::test]
+async fn a_session_whose_version_cannot_be_set_aside_stays_there_after_a_sleep() {
+    let origin = Origin::new();
+    let (mini, book, network, made) = asked_back_before_its_copy_was_opened(&origin).await;
+    opens_the_copy_leaving(&book, &network, &made, Some("session.take")).await;
+    let (there, here) = there_and_here(&mini, &book, &made).await;
+    network.cut(true);
+    std::fs::write(there.join("src/both.ts"), "from studio-mini\n").unwrap();
+    std::fs::write(here.join("src/both.ts"), "from the MacBook\n").unwrap();
+    network.cut_back();
+    within(Duration::from_secs(30), "the file to differ", || async {
+        let copies: Vec<Value> = book.call("sync.list", json!({})).await;
+        copies.iter().any(|c| c["session"] == made["id"] && c["differs"] == json!(["src/both.ts"]))
+    })
+    .await;
+    let leftovers = book.home.path().join("sync-leftovers");
+    std::fs::create_dir_all(&leftovers).unwrap();
+    read_only(&leftovers, true);
+    let back = network.asked("session.give_back");
+    network.leave_unanswered(None);
+    within(Duration::from_secs(60), "fix-cart handed back", || async { network.asked("session.give_back") > back }).await;
+    let asked = network.asked("session.take");
+    // Two more looks.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    read_only(&leftovers, false);
+    assert_eq!(network.asked("session.take"), asked, "taken again");
+    let log = std::fs::read_to_string(book.home.path().join("logs/moonletd.log")).unwrap();
+    let why = log.lines().find(|l| l.contains("leaves the session where it runs")).unwrap_or_default();
+    assert!(why.contains("cannot set aside studio-mini's version"), "{why}");
 }
 
 /// X73: a copy studio-mini doesn't have, however often it is asked: the

@@ -2254,7 +2254,7 @@ impl LiveCopies {
         }
         let files = async {
             // A copy that can't be read now may be later: no pause.
-            crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE).await.map_err(|e| internal(unread(e)))?;
+            let local = crate::copied_files::snapshot(&self.sessions, &path, MAX_FILE).await.map_err(|e| internal(unread(e)))?.tree;
             let from = match k.base.clone().or(k.tree.clone()) {
                 Some(from) => from,
                 // Never in sync, and ahead: this Mac's commits are changes of
@@ -2265,13 +2265,21 @@ impl LiveCopies {
                 // `made_from`: the folder can have been on another branch.
                 None => git_sync::commit_tree(&repo, &own).await.map_err(internal)?,
             };
-            let (base, differs) = apply_tries(&self.sessions, &path, Some((k.sent_base.as_ref().filter(|_| k.base.is_none() && !ahead).unwrap_or(&from), &from)), &fetched.tree, &k.host)
+            let sent = k.sent_base.as_ref().filter(|_| k.base.is_none() && !ahead).unwrap_or(&from);
+            // What both sides changed keeps this Mac's version, and the
+            // session's goes with the worktree it has there: it is set
+            // aside here first, before anything is replaced.
+            let both = if from == local { Vec::new() } else { reconciled(&path, sent.clone(), from.clone(), fetched.tree.clone(), local).await.map_err(internal)?.2 };
+            self.set_aside(&k, &path, &fetched.tree, &both).await?;
+            let (base, differs) = apply_tries(&self.sessions, &path, Some((sent, &from)), &fetched.tree, &k.host)
                 .await
                 .map_err(|e| match e {
                     Stop::Offline => RpcError::new("disconnected", "the central host is not connected"),
                     Stop::Gone => RpcError::new("not_found", "the session is gone"),
                     Stop::Paused(reason) => RpcError::new("paused", reason),
                 })?;
+            // Edited here since.
+            self.set_aside(&k, &path, &fetched.tree, &differs.iter().filter(|p| !both.contains(p)).cloned().collect::<Vec<_>>()).await?;
             git_sync::set_base_ref(&repo, &k.id, &base)
                 .await
                 .map_err(internal)?;
@@ -2288,6 +2296,20 @@ impl LiveCopies {
         };
         files.await.map_err(|e| told(e, kept_on.as_deref()))?;
         Ok(kept_on)
+    }
+
+    /// Writes the files `paths` as they are in `theirs`, the central host's
+    /// files, to `sync-leftovers/<copy folder>-<host>-<when>`: all or none.
+    /// One deleted there has nothing to keep.
+    async fn set_aside(&self, k: &Kept, path: &Path, theirs: &str, paths: &[String]) -> Result<(), RpcError> {
+        let failed = |e: anyhow::Error| RpcError::new("paused", format!("cannot set aside {}'s version of a file both changed: {e:#}", k.host));
+        let mut files = std::collections::BTreeMap::new();
+        // None to look for, as in most brings: the tree isn't listed.
+        for (p, e) in (if paths.is_empty() { Files::new() } else { git_sync::read_files(path, theirs).await.map_err(failed)? }).iter().filter(|(p, e)| paths.contains(p) && e.mode != "160000") {
+            files.insert(format!("files/{p}"), git_sync::blob(path, &e.oid).await.map_err(failed)?);
+        }
+        let name = format!("{}-{}", path.file_name().unwrap_or_default().to_string_lossy(), k.host).replace(|c: char| !c.is_ascii_alphanumeric() && !"._-".contains(c), "-");
+        if files.is_empty() { Ok(()) } else { crate::copies::write_leftovers(&self.home.join("sync-leftovers"), &name, &files).map_err(failed) }
     }
 
     /// Lets go of held copy `h` and keeps its worktree: this Mac now owns
