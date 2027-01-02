@@ -9712,6 +9712,27 @@ done
         mgr.create_session(spawn_req(&r.id, "Search", None, Some(own))).await.unwrap();
     }
 
+    /// A terminal still running for a session deleted with its project
+    /// (opened in it after its archive) names a session this host no longer
+    /// knows: it is refused where a teammate's would be checked.
+    #[tokio::test]
+    async fn a_still_running_terminal_of_a_deleted_session_is_refused() {
+        let (repo, _home, mgr, _chats) = structured().await;
+        let r = mgr.add_project(&repo.path().display().to_string()).await.unwrap();
+        let other = crate::git::tests::repo().await;
+        let o = mgr.add_project(&other.path().display().to_string()).await.unwrap();
+        let s = mgr.create_session(spawn_req(&r.id, "Search", None, None)).await.unwrap();
+        mgr.archive(SessionArchive { id: s.id.clone(), remove_worktree: false, delete_branch: false, delete_remote: false, merged_head: None }).await.unwrap();
+        let archived = mgr.session(&s.id).unwrap();
+        let shell = mgr.spawn_in(&archived, TerminalCreate { cwd: "/tmp".into(), command: vec!["/bin/sleep".into(), "30".into()], ..Default::default() }).unwrap().id;
+        mgr.remove_project(&r.id).unwrap();
+        assert!(mgr.session(&s.id).is_err());
+        assert!(mgr.terminals.list().iter().any(|i| i.id == shell && i.session_id.as_deref() == Some(s.id.as_str())), "the terminal still runs");
+        assert_eq!(mgr.teammate_behind(shell).unwrap_err().to_string(), "this terminal's session is not known here");
+        let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(shell))).await.unwrap_err();
+        assert_eq!(err.to_string(), "this terminal's session is not known here");
+    }
+
     /// Rules kept for a teammate let go that cannot be read whole refuse
     /// its sessions: they are never the user's own.
     #[tokio::test]
