@@ -375,6 +375,48 @@ impl Store {
         read_capped(&self.dir.join("own.json"), HEAD_CAP).and_then(|b| parse_head(&b)).unwrap_or_default()
     }
 
+    /// The wiki's `head.json` while it names the projects this host knew, as
+    /// a member's record does.
+    fn naming_projects(&self) -> Option<Head> {
+        let head = read_capped(&self.dir.join("head.json"), HEAD_CAP).and_then(|b| parse_head(&b));
+        head.filter(|h| self.kind.name == WIKI.name && h.projects.is_some())
+    }
+
+    /// This host's record of its wiki from its time as a member, while
+    /// `head.json` still is that (X142): it names the projects this host
+    /// knew, and no version as offered. Never a night's: that may be older
+    /// than what the disk has.
+    pub fn member_record(&self) -> Option<Head> {
+        self.naming_projects().filter(|r| r.seen.is_empty())
+    }
+
+    /// Before this host loads the folder as the central host's: its record
+    /// as a member, if it has one, becomes the record of its own wiki, so
+    /// its first round tells what changed here from what changed elsewhere
+    /// since (X142). Saved first, and done again when stopped between the
+    /// two files. The head then names no projects, also one that took offers
+    /// before: quiet for 30 days it would read as a member's record.
+    pub fn start_as_central(&mut self) -> Result<()> {
+        let Some(mut head) = self.naming_projects() else { return Ok(()) };
+        if head.seen.is_empty() {
+            // Else this host's own rounds kept it since, in step with the
+            // head; but its last round as a member may have left pages
+            // unwritten. Not those of a project it did not know then: its own
+            // rounds may have written them since.
+            let mut own = self.load_own();
+            if head.files != own.files {
+                own = head.clone();
+            }
+            let knew = |path: &str| (self.kind.key_of)(path).is_none_or(|p| head.projects.as_ref().is_some_and(|had| had.contains(p)));
+            for (path, held) in head.behind.iter().filter(|(path, _)| knew(path)) {
+                own.behind.entry(path.clone()).or_insert(held.clone());
+            }
+            self.save_own(&own)?;
+        }
+        (head.projects, head.behind) = Default::default();
+        self.keep_head(&head)
+    }
+
     /// Keeps `own` as the central host's record of its own wiki.
     pub fn save_own(&self, own: &Head) -> Result<()> {
         let _lock = self.lock()?;
@@ -1033,5 +1075,20 @@ mod tests {
     fn the_wiki_keeps_days_and_is_called_this_wiki() {
         assert!(WIKI.keeps_days);
         assert_eq!((WIKI.called)("index.md"), "this wiki");
+    }
+
+    /// X142: only the wiki starts from the record as a member. A team
+    /// folder's own record stays as it is: a missing file there still
+    /// counts as deleted when the whole folder is gone.
+    #[test]
+    fn a_team_folder_does_not_start_from_the_record_as_a_member() {
+        let team = tempfile::tempdir().unwrap();
+        let record = Head { files: crate::synced_folder::Manifest::from([("TEAM.md".to_string(), Version { stamp: Stamp { ms: 1, n: 0, member: "mini".into() }, blob: Some(Blob([7; 32])), base: None, of: None })]), projects: Some(Default::default()), ..Head::default() };
+        for (kind, starts) in [("wiki", true), ("team", false)] {
+            let mut store = Store::open(team.path(), kind, "ws-1", &["ws-1".to_string()]).unwrap();
+            store.keep_head(&record).unwrap();
+            store.start_as_central().unwrap();
+            assert_eq!(store.load_own().files == record.files, starts, "{kind}");
+        }
     }
 }

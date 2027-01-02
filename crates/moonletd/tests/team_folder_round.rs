@@ -380,6 +380,32 @@ async fn a_mac_away_for_a_team_purge_and_off_carries_it_out_once_it_is_back() {
     assert_eq!(text(&air, &mira, "notes/plain.md").as_deref(), Some("# Plain\n"));
 }
 
+/// X142 for the team folder: Mira's home is away as the central host purges
+/// one of her notes, and the note is changed there meanwhile. Back, its
+/// round brings the note back nowhere, and its own copy goes.
+#[tokio::test]
+async fn a_purged_team_file_changed_on_a_mac_away_comes_back_on_no_host() {
+    let (mini, mut book, air, mira) = account(ROUNDS_EVERY_200_MS).await;
+    put(&book, &mira, "notes/secret.md", "# A secret, first\n");
+    for (d, host) in [(&mini, "the central host"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("the note on {host}"), || async { text(d, &mira, "notes/secret.md").is_some() }).await;
+    }
+    book.stop();
+    let path = format!("{}/notes/secret.md", mira.id);
+    let _: Value = mini.call("team.purge_folder", json!({ "kind": "team", "workspace": mira.workspace, "path": path })).await;
+    for (d, host) in [(&mini, "the central host"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("the note gone from {host}"), || async { text(d, &mira, "notes/secret.md").is_none() }).await;
+    }
+    put(&book, &mira, "notes/secret.md", "# A secret, changed while away\n");
+    book.restart().await;
+    within(GOES_ROUND_WITHIN, "the note gone from the MacBook", || async { text(&book, &mira, "notes/secret.md").is_none() }).await;
+    put(&book, &mira, "notes/after.md", "# After the purge\n");
+    for (d, host) in [(&mini, "the central host"), (&air, "the Air")] {
+        within(GOES_ROUND_WITHIN, &format!("a later note on {host}"), || async { text(d, &mira, "notes/after.md").is_some() }).await;
+        assert_eq!((text(d, &mira, "notes/secret.md"), set_asides(d, &mira)), (None, vec![]), "{host}");
+    }
+}
+
 /// X127: the Air has no teammate in workspace Lab, and has
 /// received only one file of its team folder, `TEAM.md` written on the
 /// MacBook. It shows Lab's team as synced and available, with the shared

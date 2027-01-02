@@ -4246,6 +4246,7 @@ impl Daemon {
             purges: self.sessions.folder_purges(),
             clock: self.sessions.clock_fork().ok_or_else(|| RpcError::new("no_account", "this host shares no account"))?,
             authors: self.sessions.folder_authors(),
+            central: self.link.info().central.is_none(),
         })
     }
 
@@ -6451,7 +6452,7 @@ impl Daemon {
         }
         let now = now_ms();
         let night = moonlet_core::team_memory::wiki_copy_due(now, moonlet_core::team::local_offset_s(now));
-        self.member_folders.tick(night.as_deref()).await;
+        self.member_folders.tick(night.as_deref(), self.link.info().central.is_some()).await;
         if let Some(day) = night {
             self.team_folders.night(&day).await;
         }

@@ -1087,6 +1087,90 @@ async fn a_mac_away_for_a_purge_and_off_carries_the_purge_out_once_it_is_back() 
     assert_eq!(text(&wiki_of(&book, &ws), "naming.md").as_deref(), Some("# Naming\n"));
 }
 
+/// X142: the MacBook's second text of a page is with the old central host
+/// alone, its third is not sent yet, and studio-max, which has the first, is
+/// the central host now. Its app purges the page: back, the MacBook brings
+/// it back nowhere, and the rest of the wiki goes round.
+#[tokio::test]
+async fn a_page_purged_on_a_new_central_host_with_an_older_text_of_it_comes_back_on_no_host() {
+    let (mut mini, addr) = central().await;
+    let mut max = mac("22222222-2222-4222-8222-222222222222", "studio-max", json!({})).await;
+    let mut book = mac(BOOK, "Alex's MacBook Pro", json!({})).await;
+    link(&max, &mini, &addr, "studio-max").await;
+    link(&book, &mini, &addr, "Alex's MacBook Pro").await;
+    for d in [&mini, &max, &book] {
+        within(Duration::from_secs(10), "every member known", || async { known(d).await == 3 }).await;
+    }
+    let ws = workspaces(&mini).await[0].clone();
+    for d in [&max, &book] {
+        within(Duration::from_secs(10), "the workspace on every host", || async { workspaces(d).await.contains(&ws) }).await;
+    }
+    switch(&mini, &ws, true).await;
+    std::fs::write(wiki_of(&book, &ws).join("team/plan.md"), "# Plan, first\n").unwrap();
+    within(Duration::from_secs(30), "the first text on every host", || async { [&mini, &max].iter().all(|d| text(&wiki_of(d, &ws), "plan.md").as_deref() == Some("# Plan, first\n")) }).await;
+    max.stop();
+    std::fs::write(wiki_of(&book, &ws).join("team/plan.md"), "# Plan, second\n").unwrap();
+    within(Duration::from_secs(30), "the second text on the old central host", || async { text(&wiki_of(&mini, &ws), "plan.md").as_deref() == Some("# Plan, second\n") }).await;
+    book.stop();
+    mini.stop();
+    std::fs::write(wiki_of(&book, &ws).join("team/plan.md"), "# Plan, third\n").unwrap();
+
+    // It listens from now on, where the old one did: a test has one address.
+    std::fs::write(max.home.path().join("mobile.json"), format!(r#"{{ "enabled": true, "port": {} }}"#, free_port())).unwrap();
+    max.env.iter_mut().filter(|(k, _)| k == "MOONLET_MOBILE_ADDRS").for_each(|(_, v)| *v = "127.0.0.1".into());
+    max.restart().await;
+    let _: Value = max.call("link.set", json!({ "central": null })).await;
+    let max_addr = mini_addr(&max);
+    within(Duration::from_secs(10), "the new central host listening", || async { max.call::<Value>("mobile.status", json!({})).await["listening"] == json!([max_addr]) }).await;
+    switch(&max, &ws, true).await;
+    assert_eq!(text(&wiki_of(&max, &ws), "plan.md").as_deref(), Some("# Plan, first\n"));
+    purge(&max, &ws, "team/plan.md").await;
+    within(Duration::from_secs(20), "the page gone from the new central host", || async { left_of(&max, &ws, "plan.md", "# Plan").is_empty() }).await;
+    book.restart().await;
+    assert_eq!(text(&wiki_of(&book, &ws), "plan.md").as_deref(), Some("# Plan, third\n"));
+    link(&book, &max, &max_addr, "Alex's MacBook Pro").await;
+    within(Duration::from_secs(30), "the page gone from the MacBook", || async { text(&wiki_of(&book, &ws), "plan.md").is_none() }).await;
+    std::fs::write(wiki_of(&book, &ws).join("team/after.md"), "# After\n").unwrap();
+    within(Duration::from_secs(30), "a new page on the new central host", || async { text(&wiki_of(&max, &ws), "after.md").is_some() }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for (d, host) in [(&max, "the new central host"), (&book, "the MacBook")] {
+        assert_eq!((text(&wiki_of(d, &ws), "plan.md"), set_asides(&wiki_of(d, &ws))), (None, vec![]), "{host}");
+    }
+}
+
+/// X142: a Mac that was the central host for a while and is a member again,
+/// its daemon running all along, goes by what its wiki had last: a page
+/// written there then, and deleted on another Mac since, comes back on no
+/// host.
+#[tokio::test]
+async fn a_mac_that_was_the_central_host_for_a_while_brings_back_no_page_deleted_since() {
+    let (mut mini, book, air) = account_of().await;
+    let ws = workspaces(&mini).await.remove(0);
+    let wikis = [&mini, &book, &air].map(|d| wiki_of(d, &ws));
+    let [_, on_book, on_air] = &wikis;
+    on(&mut mini, &ws).await;
+    for page in ["plan.md", "other.md"] {
+        std::fs::write(on_book.join("team").join(page), "first\n").unwrap();
+        within(Duration::from_secs(30), "the page on every host", || async { wikis.iter().all(|w| text(w, page).is_some()) }).await;
+    }
+    let link: Value = serde_json::from_slice(&std::fs::read(book.home.path().join("link.json")).unwrap()).unwrap();
+    let latest = || async { listed_page(&listed(&book, &ws).await, "team/plan.md")["latest"].clone() };
+    let first = latest().await;
+    let _: Value = book.call("link.set", json!({ "central": null })).await;
+    std::fs::write(on_book.join("team/plan.md"), "second\n").unwrap();
+    within(Duration::from_secs(30), "the change in the MacBook's own round", || async { ![&first, &Value::Null].contains(&&latest().await) }).await;
+
+    std::fs::remove_file(on_air.join("team/plan.md")).unwrap();
+    within(Duration::from_secs(30), "the page gone from the mini", || async { text(&wikis[0], "plan.md").is_none() }).await;
+    let _: Value = book.call("link.set", json!({ "central": link["central"] })).await;
+    std::fs::write(on_book.join("team/after.md"), "after\n").unwrap();
+    within(Duration::from_secs(30), "the MacBook's next page on the Air", || async { text(on_air, "after.md").is_some() }).await;
+    tokio::time::sleep(PAST_TWO_CHECKS).await;
+    for (wiki, host) in wikis.iter().zip(["the mini", "the MacBook", "the Air"]) {
+        assert_eq!(pages(wiki), ["after.md", "other.md"], "{host}");
+    }
+}
+
 /// X142 12: a Mac hears of a purge days after it was made, team files off,
 /// and copied the page at night meanwhile: the page leaves that day's copy
 /// too, and the day's other page stays.

@@ -591,10 +591,12 @@ fn take_offer(head: &mut Head, offered: &Checked, shape: &Shape, dropped: &BTree
             continue;
         }
         let (winner, loser) = match current {
-            // On top of nothing: a new file, unless it replaced a version,
-            // or is older than the deletes kept, so its delete may be
-            // forgotten. That one is handed back, never brought back.
-            None if o.base.is_some() || o.stamp.ms < now_ms.saturating_sub(KEEP_MS) => (None, Some(o)),
+            // On top of nothing: a file this head never had, or one deleted
+            // so long ago that the delete is forgotten. A change from inside
+            // the days deletes are kept is later than any such delete, and
+            // wins as it does over one still kept. An older one is handed
+            // back, never brought back.
+            None if o.stamp.ms < now_ms.saturating_sub(KEEP_MS) => (None, Some(o)),
             None => (Some(o), None),
             Some(h) if on_top(h) => (Some(o), None),
             Some(h) if o.stamp > h.stamp => (Some(o), Some(h.clone())),
@@ -1544,6 +1546,63 @@ mod tests {
         let merged = laptop.sync(T0 + 40 * DAY, &mut c);
         assert_eq!(blobs_aside(&merged.aside), vec![("team/a.md".to_string(), Some(b("laptop-away")))]);
         assert_eq!(live(&laptop.mine), BTreeMap::new());
+    }
+
+    /// A change and a delete the head still has: the later one wins, to the
+    /// last of the 30 days.
+    #[test]
+    fn a_change_against_a_delete_still_kept_wins_only_when_it_is_later() {
+        for (changed, pages) in [(T0 + 2 * MIN, vec![]), (T0 + 9 * MIN, vec!["team/a.md"])] {
+            for now in [T0 + 10 * MIN, T0 + 5 * MIN + 30 * DAY] {
+                let mut c = central();
+                let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+                laptop.edit(T0, "team/a.md", "v0");
+                laptop.sync(T0, &mut c);
+                mini.sync(T0, &mut c);
+                laptop.edit(changed, "team/a.md", "v1");
+                mini.delete(T0 + 5 * MIN, "team/a.md");
+                mini.sync(T0 + 5 * MIN, &mut c);
+                prune(&mut c.head, now);
+                assert!(c.head.files.contains_key("team/a.md"), "the delete is kept");
+                laptop.sync(now, &mut c);
+                assert_eq!(live(&c.head.files).into_keys().collect::<Vec<_>>(), pages, "changed {} min after T0, now {now}", (changed - T0) / MIN);
+            }
+        }
+    }
+
+    /// A page deleted, its delete forgotten, and a host that did not change
+    /// it since: however far its clock is ahead, the page stays deleted.
+    #[test]
+    fn a_clock_far_ahead_brings_back_no_page_whose_delete_is_forgotten() {
+        for ahead in [0, 20, 400] {
+            let mut c = central();
+            let (mut laptop, mut mini) = (Host::new("laptop.aaaaaa"), Host::new("mini.bbbbbb"));
+            for (at, text) in [(T0, "v0"), (T0 + MIN, "v1")] {
+                laptop.edit(at + ahead * DAY, "team/a.md", text);
+                laptop.sync(at, &mut c);
+            }
+            mini.sync(T0 + MIN, &mut c);
+            mini.delete(T0 + 2 * MIN, "team/a.md");
+            mini.sync(T0 + 2 * MIN, &mut c);
+            prune(&mut c.head, T0 + 33 * DAY);
+            laptop.edit(T0 + (33 + ahead) * DAY, "team/b.md", "new");
+            laptop.sync(T0 + 33 * DAY, &mut c);
+            assert_eq!(live(&c.head.files), BTreeMap::from([("team/b.md".to_string(), b("new"))]), "{ahead} days ahead");
+        }
+    }
+
+    /// A copy set aside the head does not have is not taken, whatever it
+    /// stands on.
+    #[test]
+    fn a_copy_set_aside_the_head_does_not_have_is_taken_from_no_member() {
+        for base in [None, Some(stamp(T0, 0, "laptop.aaaaaa"))] {
+            let mut c = central();
+            let of = Aside { page: "team/a.md".into(), lost: stamp(T0, 0, "laptop.aaaaaa"), cleared: false };
+            let copy = Version { stamp: stamp(T0 + 1, 0, "laptop.aaaaaa"), blob: Some(b("x")), base, of: Some(of) };
+            let path = set_aside_path(&PLAIN, "team/a.md", &stamp(T0, 0, "laptop.aaaaaa"));
+            offer(&mut c.head, &check([(path, copy)].into(), |_| true).unwrap(), "laptop.aaaaaa", &members(), &mut c.clock, T0 + MIN).unwrap();
+            assert_eq!(c.head.files, Manifest::new());
+        }
     }
 
     #[test]
