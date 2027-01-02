@@ -127,6 +127,12 @@ impl Daemon {
             .unwrap();
     }
 
+    /// Another daemon, the `moonletd` at `exe`, started on the same home
+    /// while this one runs.
+    pub fn beside(&self, exe: &Path) -> Child {
+        spawn(exe, self.home.path(), &self.socket, &self.env)
+    }
+
     /// This Mac's app: it sends the credential its daemon wrote (X75).
     pub async fn app(&self) -> Client {
         Client::connect_app(&self.socket, self.home.path())

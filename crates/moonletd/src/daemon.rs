@@ -100,6 +100,10 @@ pub struct Daemon {
     /// Rung for a wiki round soon (X142 8): a page changed, the Mac woke,
     /// the link came up, or the central host took a member's change.
     wiki_kick: Arc<tokio::sync::Notify>,
+    /// Held while the wikis' rounds run, until their records are saved.
+    wiki_rounds: tokio::sync::Mutex<()>,
+    /// Set by [`Self::finish_wiki_round`]: no wiki round and no upgrade starts.
+    stopping: AtomicBool,
     /// The digests of the wiki's days this host has read (X142 9a).
     wiki_days: Arc<crate::team_files::DayDigests>,
     /// The purges a warning was logged for that stopped a wiki's rounds.
@@ -1523,6 +1527,8 @@ impl Daemon {
             team_folders: Default::default(),
             member_folders: Default::default(),
             wiki_kick: Default::default(),
+            wiki_rounds: Default::default(),
+            stopping: AtomicBool::new(false),
             wiki_days: Default::default(),
             wiki_stopped: Default::default(),
             folder_rate: Default::default(),
@@ -1838,12 +1844,13 @@ impl Daemon {
         self.handed_off.load(Ordering::SeqCst)
     }
 
-    /// False if another upgrade is already running.
+    /// False if another upgrade is already running, or this daemon stops.
     pub fn begin_upgrade(&self) -> bool {
-        !self.upgrading.swap(true, Ordering::SeqCst)
+        !self.stopping.load(Ordering::SeqCst) && !self.upgrading.swap(true, Ordering::SeqCst)
     }
 
     pub fn end_upgrade(&self) {
+        self.stopping.store(false, Ordering::SeqCst);
         self.upgrading.store(false, Ordering::SeqCst);
     }
 
@@ -1855,6 +1862,16 @@ impl Daemon {
 
     pub fn clear_call_off(&self) {
         *self.called_off.lock().unwrap() = None;
+    }
+
+    /// Before this daemon stops or hands over: the wiki round that runs ends
+    /// and saves its record, for `limit` at most (X142 6c). Before
+    /// [`Self::request_shutdown`], which closes the link a member's round
+    /// goes over. No other round starts, also once the limit is over, unless
+    /// it was an upgrade that fails ([`Self::end_upgrade`]).
+    pub async fn finish_wiki_round(&self, limit: std::time::Duration) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let _ = tokio::time::timeout(limit, self.wiki_rounds.lock()).await;
     }
 
     pub fn set_handed_off(&self) {
@@ -2608,6 +2625,9 @@ impl Daemon {
                 if self.upgrading.load(Ordering::SeqCst) {
                     return Err(RpcError::new("busy", "an update is handing this daemon's sessions over"));
                 }
+                // Answered only then: what starts moonlet again next does not
+                // find this daemon.
+                self.finish_wiki_round(std::time::Duration::from_secs(5)).await;
                 let me = self.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -6348,6 +6368,8 @@ impl Daemon {
     /// synced folders; then every head waiting for its second is written
     /// and, after the night hour, each kept as the night's copy (X142 6c).
     async fn keep_team_folders(self: &Arc<Self>) {
+        let _rounds = self.wiki_rounds.lock().await;
+        let goes_round = |kind, ws: &str| !self.stopping.load(Ordering::SeqCst) && self.sessions.folder_on(kind, ws);
         let live: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
         self.wiki_days.keep_workspaces(&moonlet_core::paths::home().join("wiki-days"), &live);
         self.sessions.keep_wiki_indexes(&live);
@@ -6355,7 +6377,7 @@ impl Daemon {
         let cloud = self.link.info().worker.cloud;
         if let Some(host) = self.link.folders_host().filter(|_| !cloud && self.sessions.has_account()) {
             let workspaces: Vec<String> = self.sessions.list_workspaces().into_iter().map(|w| w.id).collect();
-            for ws in workspaces.iter().filter(|ws| self.sessions.folder_on(&WIKI, ws)) {
+            for ws in workspaces.iter().filter(|ws| goes_round(&WIKI, ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(ws) else { continue };
                 ensure_wiki_folders(&shared).await;
                 // Test builds only: the first member round panics once, with
@@ -6406,7 +6428,7 @@ impl Daemon {
                 }
             }
             // Each workspace's team folder with team sync on (X127).
-            for ws in workspaces.iter().filter(|ws| self.sessions.folder_on(&TEAM, ws)) {
+            for ws in workspaces.iter().filter(|ws| goes_round(&TEAM, ws)) {
                 let Some(spot) = self.team_folders_made(ws) else { continue };
                 let Some(clock) = self.sessions.clock_fork() else { continue };
                 let leftovers = self.sessions.wiki_index_place(ws).0.join("sync-leftovers");
@@ -6424,7 +6446,7 @@ impl Daemon {
         // The central host's own wiki, its teammates' pages, in the head
         // it holds for the members (X142 6c-central).
         if self.link.info().central.is_none() && !cloud && self.sessions.has_account() {
-            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.folder_on(&WIKI, ws)) {
+            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| goes_round(&WIKI, ws)) {
                 let Ok((shared, projects)) = self.sessions.wiki_shared(&ws) else { continue };
                 ensure_wiki_folders(&shared).await;
                 let Some((members, me)) = self.sessions.folder_logs() else { continue };
@@ -6449,7 +6471,7 @@ impl Daemon {
                 }
             }
             // Its own team folders, in the heads it holds for the members (X127).
-            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| self.sessions.folder_on(&TEAM, ws)) {
+            for ws in self.sessions.list_workspaces().into_iter().map(|w| w.id).filter(|ws| goes_round(&TEAM, ws)) {
                 let Some(spot) = self.team_folders_made(&ws) else { continue };
                 let Some((members, me)) = self.sessions.folder_logs() else { continue };
                 let join = |clock: &moonlet_core::account::Log| self.sessions.clock_join(clock);

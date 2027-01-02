@@ -7450,6 +7450,21 @@ async fn a_daemon_stopped_with_sigterm_leaves_nothing_its_agents_started() {
     assert!(gone_within(server, 1).await, "the agent's server outlived the daemon");
 }
 
+/// X79: the same when it is asked to stop twice, as by `moonletd stop` and
+/// then by the Mac shutting down.
+#[tokio::test]
+async fn a_daemon_asked_to_stop_twice_leaves_nothing_its_agents_started() {
+    let mut d = fake_claude_daemon(FAKE_CLAUDE_WITH_SERVER).await;
+    let server = agent_with_a_server(&d).await;
+    let mut c = d.client().await;
+    tokio::spawn(async move { c.request::<_, bool>(methods::DAEMON_SHUTDOWN, ()).await });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let daemon = nix::unistd::Pid::from_raw(d.child.id() as i32);
+    nix::sys::signal::kill(daemon, nix::sys::signal::Signal::SIGTERM).unwrap();
+    let _ = d.child.wait();
+    assert!(gone_within(server, 1).await, "the agent's server outlived the daemon");
+}
+
 /// X79: a live upgrade stops the chats' agents before the handoff; when the
 /// handoff fails, the old daemon goes on serving and its chats start agents
 /// again.
