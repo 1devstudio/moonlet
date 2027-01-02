@@ -38,18 +38,25 @@ pub trait ChildLimit {
     fn original_open_files(&mut self) -> &mut Self;
 }
 
+/// Sets `limit` in the child, between fork and exec.
+fn give_back(command: &mut std::process::Command, limit: libc::rlimit) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setrlimit is a system call that only reads `limit`, safe
+    // between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            // A refusal is ignored: a child that keeps the raised limit is
+            // harmless, one that fails to start is not.
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            Ok(())
+        });
+    }
+}
+
 impl ChildLimit for std::process::Command {
     fn original_open_files(&mut self) -> &mut Self {
-        use std::os::unix::process::CommandExt;
         if let Some(&original) = ORIGINAL.get() {
-            // SAFETY: setrlimit is a system call that only reads `original`,
-            // safe between fork and exec.
-            unsafe {
-                self.pre_exec(move || match libc::setrlimit(libc::RLIMIT_NOFILE, &original) {
-                    0 => Ok(()),
-                    _ => Err(io::Error::last_os_error()),
-                });
-            }
+            give_back(self, original);
         }
         self
     }
@@ -59,5 +66,19 @@ impl ChildLimit for tokio::process::Command {
     fn original_open_files(&mut self) -> &mut Self {
         self.as_std_mut().original_open_files();
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_starts_even_when_its_limit_cannot_be_set() {
+        // A soft limit above the hard one is always refused.
+        let refused = libc::rlimit { rlim_cur: 2, rlim_max: 1 };
+        let mut command = std::process::Command::new("/usr/bin/true");
+        give_back(&mut command, refused);
+        assert!(command.status().expect("the child starts").success());
     }
 }
