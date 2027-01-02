@@ -823,7 +823,8 @@ async function whileLeaving(key: string, leave: () => Promise<void>): Promise<vo
 
 /** Opens a design's chat as its screen opens (X65): starts its agent when
  *  none runs (`agent`, the one its chat shows), unless it is another
- *  member's copy, or opening it started one already. */
+ *  member's copy, cannot be read (its chat says why), or opening it
+ *  started one already. */
 export async function openDesignAgent(host: string, workspace: string, design: Design, agent: number | null): Promise<void> {
   const key = itemKey(host, workspace, design.slug);
   if (agent !== null) {
@@ -831,7 +832,7 @@ export async function openDesignAgent(host: string, workspace: string, design: D
     return;
   }
   // A start the daemon has not answered counts as one: an agent seen and gone meanwhile is no reason for a second.
-  if (design.owner || leaving.has(key) || removalFailed.has(key) || opened.has(key) || unanswered.includes(key)) return;
+  if (design.owner || design.error || leaving.has(key) || removalFailed.has(key) || opened.has(key) || unanswered.includes(key)) return;
   opened.add(key);
   try {
     await startDesignAgent(host, workspace, design.slug);

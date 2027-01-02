@@ -12,7 +12,7 @@ import { errorToast, toast, updateSettings, useStore } from "../../lib/store";
 import { Splitter } from "../Splitter";
 import { chatHasItem, chatKey, revealInChat, useChat } from "../../lib/chat";
 import type { ChatItem, Design, DesignComment, DesignSnapshot, DesignToken } from "../../lib/protocol";
-import { briefShown, designSubtitle } from "../../lib/design";
+import { agentPane, briefShown, designSubtitle } from "../../lib/design";
 import {
   addPageMid,
   commentsOf,
@@ -152,8 +152,9 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
   useEffect(() => {
     void openDesignAgent(host, workspace, design, agent);
     // The design's own, not each new listing of it.
-  }, [host, workspace, design.slug, design.owner, agent]);
+  }, [host, workspace, design.slug, design.owner, design.error, agent]);
   const startAgent = () => void startDesignAgent(host, workspace, design.slug).catch(errorToast);
+  const pane = agentPane(design, starting);
   const startOver = async () => {
     const ok = await askConfirm({
       title: "Start a new conversation?",
@@ -238,8 +239,9 @@ export function DesignScreen({ host, workspace, viewedIn = workspace, design, in
               />
             ) : (
               <div className="flex flex-col items-start gap-3 p-5">
-                <p className="ui-text-13 text-muted">{starting ? "Starting this design's agent…" : "This design's agent is not running."}</p>
-                {!design.owner && (
+                <p className={cx("ui-text-13", pane.canStart ? "text-muted" : "text-error")}>{pane.text}</p>
+                {pane.detail && <p className="ui-text-12 break-all font-mono text-muted">{pane.detail}</p>}
+                {!design.owner && pane.canStart && (
                   <Button size="sm" variant="primary" disabled={starting} onClick={startAgent}>
                     <AgentIcon agent="claude" size={12} /> {starting ? "Starting…" : "Start agent"}
                   </Button>

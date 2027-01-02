@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Design, DesignSystem } from "./protocol";
-import { briefShown, designAgentState, designOpenAction, isDesignModeChange, workspaceDesigns, designsEmpty, designSubtitle, designRow, designSlug, newDesignReady, newDesignSystem, systemSummary, picksInWorkspace, systemFolder, systemLabel } from "./design";
+import { agentPane, briefShown, designAgentState, designOpenAction, isDesignModeChange, workspaceDesigns, designsEmpty, designSubtitle, designRow, designSlug, newDesignReady, newDesignSystem, systemSummary, picksInWorkspace, systemFolder, systemLabel } from "./design";
 
 const NOW = 1_761_200_000_000;
 const DAY = 86_400_000;
@@ -153,6 +153,22 @@ describe("a design's sidebar row (X65)", () => {
   it("has no dot without an agent, and says unreadable when its design.toml could not be read", () => {
     expect(designRow(design({ agent: null, agent_state: null }), NOW, null)).toEqual({ state: null, text: "2d", tone: "muted", comments: false });
     expect(designRow(design({ error: "cannot read design.toml" }), NOW, null)).toEqual({ state: null, text: "unreadable", tone: "error", comments: false });
+  });
+});
+
+describe("a design's chat without an agent (X65)", () => {
+  it("offers Start agent, and says when one is starting", () => {
+    expect(agentPane(design({ agent: null }), false)).toEqual({ text: "This design's agent is not running.", detail: null, canStart: true });
+    expect(agentPane(design({ agent: null }), true)).toEqual({ text: "Starting this design's agent…", detail: null, canStart: true });
+  });
+
+  it("says no agent can start on a design that cannot be read, and why, with no Start agent", () => {
+    const broken = design({ slug: "gamma", name: "gamma", agent: null, error: "cannot read design.toml: No such file or directory (os error 2)" });
+    expect(agentPane(broken, false)).toEqual({
+      text: "This design cannot be read, so its agent cannot start. Its design.toml is missing or broken.",
+      detail: "cannot read design.toml: No such file or directory (os error 2)",
+      canStart: false,
+    });
   });
 });
 

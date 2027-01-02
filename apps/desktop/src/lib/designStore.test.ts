@@ -354,6 +354,17 @@ describe("a Design mode agent's permission mode", () => {
     expect(useStore.getState().toasts.map((t) => t.text)).toEqual(["Settings page's agent did not start: agent: moonlet CLI not found"]);
   });
 
+  it("starts no agent by itself for a design that cannot be read: its chat says why", async () => {
+    useStore.setState({ toasts: [] });
+    answers["design.list"] = () => [];
+    answers["design.agent.start"] = () => {
+      throw new Error("cannot read design.toml: No such file or directory (os error 2)");
+    };
+    await openDesignAgent("local", "w-1devstudio", design({ slug: "gamma", agent: null, error: "cannot read design.toml: No such file or directory (os error 2)" }), null);
+    expect(calls.some((c) => c.method === "design.agent.start")).toBe(false);
+    expect(useStore.getState().toasts).toEqual([]);
+  });
+
   it("still starts a design's agent once it is gone, when opening the design found it running", async () => {
     // Shown before its agent is listed, as while the design is being made,
     // copied or moved: the daemon gives the one that runs, and starts none.

@@ -48,6 +48,22 @@ export function designRow(d: Design, now: number, state: AgentState | null): Des
   return { state: dot, text: shortAge(now - d.updated_at), tone: "muted", comments: false };
 }
 
+export interface AgentPane {
+  text: string;
+  /** Why, in the daemon's words; null when there is nothing more to say. */
+  detail: string | null;
+  /** Whether Start agent is offered. */
+  canStart: boolean;
+}
+
+/** What a workspace design's chat says while no agent runs in it (X65):
+ *  Start agent, or, for a design whose design.toml cannot be read (such as
+ *  after a removal that failed partway), why no agent can start. */
+export function agentPane(d: Design, starting: boolean): AgentPane {
+  if (d.error) return { text: "This design cannot be read, so its agent cannot start. Its design.toml is missing or broken.", detail: d.error, canStart: false };
+  return { text: starting ? "Starting this design's agent…" : "This design's agent is not running.", detail: null, canStart: true };
+}
+
 /** "now", "12m", "5h", "3d", "2w". */
 export function shortAge(ms: number): string {
   if (ms < 60_000) return "now";
