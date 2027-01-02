@@ -6,6 +6,7 @@ import { inDemo, leaveDemo } from "./lib/demo";
 import App from "./App";
 import { Crash } from "./components/Crash";
 import { installDemo } from "./lib/demoIpc";
+import { watchTextScale } from "./lib/textScale";
 import "./index.css";
 
 // Webview problems go to the app log.
@@ -22,6 +23,9 @@ window.addEventListener("unhandledrejection", (e) => console.error(e.reason));
 
 // Demo mode (X123): the demo Mac answers in place of real Macs.
 if (inDemo()) installDemo(() => leaveDemo());
+
+// The iOS text size (1DE-69), read before anything of the app's is drawn.
+watchTextScale();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

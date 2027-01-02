@@ -18,11 +18,17 @@ body,
   background: var(--color-bg);
   color: var(--color-fg);
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: calc(15px * var(--ui-scale, 1));
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
   overflow: hidden;
+}
+
+/* Text in bars, badges and other chrome: as moonlet.css's `ui-text-N`, but
+   capped (lib/textScale.ts). */
+@utility chrome-text-* {
+  font-size: calc(--value(number) * 1px * var(--ui-scale-chrome, 1));
 }
 
 :root {
@@ -59,7 +65,7 @@ body,
   }
 
   .eyebrow {
-    font-size: 12px;
+    font-size: calc(12px * var(--ui-scale-chrome, 1));
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
