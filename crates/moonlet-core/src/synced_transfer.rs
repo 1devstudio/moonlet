@@ -145,11 +145,11 @@ pub fn receive(store: &Store, head: &mut Head, folder: &Folder, from: &str, byte
     let mut taken = head.clone();
     taken.files.retain(|path, _| !dropped(path));
     // What the head holds was offered, and so was what each was changed
-    // from: a record from this host's time as a member does not say so
-    // (X142). Not a stamp the next prune forgets, or each round would write
-    // the head.
+    // from and the one each copy set aside is of: a record from this host's
+    // time as a member does not say so (X142). Not a stamp the next prune
+    // forgets, or each round would write the head.
     let kept_from = now_ms.saturating_sub(crate::synced_folder::KEEP_MS);
-    let offered = taken.files.values().flat_map(|v| std::iter::once(&v.stamp).chain(&v.base)).filter(|s| s.ms >= kept_from);
+    let offered = taken.files.values().flat_map(|v| std::iter::once(&v.stamp).chain(&v.base).chain(v.of.as_ref().map(|a| &a.lost))).filter(|s| s.ms >= kept_from);
     taken.seen.extend(offered.cloned().collect::<Vec<_>>());
     // Each version new to the head is one its author may write (X127): a
     // teammate's folder its home's, the history the central host's. One
@@ -2689,6 +2689,27 @@ mod tests {
             assert_eq!(["team/a.md", "team/air.md", "team/b.md"].map(|p| host.page(p)), some(["changed on lap", "changed on lap", "b, changed on air"]));
         }
         assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
+    }
+
+    /// X142: the same where the version it still has lost to one made at
+    /// once: the new central host has it as a copy set aside.
+    #[test]
+    fn a_mac_with_a_version_set_aside_as_the_central_host_changes_is_not_refused() {
+        let (mut mini, (mut lap, mut air, mut before)) = members_of_mini();
+        lap.write("team/a.md", "changed on lap");
+        for host in [&mut lap, &mut air] {
+            host.round(&mut mini, T0 + 1).unwrap();
+        }
+        before.write("team/a.md", "changed on studio");
+        before.round(&mut mini, T0 + 2).unwrap();
+        let mut studio = now_central(before);
+        for at in [T0 + 3, T0 + 13] {
+            for host in [&mut air, &mut lap] {
+                round_again(host, &mut studio, at).unwrap();
+            }
+        }
+        assert!(air.page("team/a.md").unwrap().ends_with("\nchanged on studio"));
+        assert_eq!(texts_set_aside(&studio), ["changed on lap"]);
     }
 
     /// X142: a page a former member, central host since before 0.2.22, could
