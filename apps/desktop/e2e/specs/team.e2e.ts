@@ -234,6 +234,33 @@ describe("team", () => {
     await expect($(routines)).toHaveText(expect.stringContaining("No routines"));
   });
 
+  // 1DE-70: a teammate's page opens on the tab it was left on; another
+  // teammate still opens on its own, Work. Follows the case above, whose
+  // Rina it opens.
+  it("opens a teammate on the tab it was left on after leaving its page", async () => {
+    const ws = rpc<{ id: string }[]>(w, "workspace.list", {});
+    rpc(w, "team.hire", { workspace: ws[0].id, name: "Tess", role: "QA" });
+    await expect(row("Tess")).toBeDisplayed();
+    const routines = $('//aside[@aria-label="Routines"]');
+    const work = $('//aside[@aria-label="Work"]');
+    await row("Rina").click();
+    await $(tab("Routines")).click();
+    await expect(routines).toBeDisplayed();
+
+    await row("Tess").click();
+    await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Tess");
+    await expect(work).toBeDisplayed();
+    await $('//section[@aria-label="Team"]//button[@title="Team overview"]').click();
+    await expect($('//header[@aria-label="Team overview"]')).toBeDisplayed();
+
+    await row("Rina").click();
+    await expect($('//header[@aria-label="Teammate"]//h1')).toHaveText("Rina");
+    await expect(routines).toBeDisplayed();
+    await expect($(tab("Routines"))).toHaveAttribute("aria-selected", "true");
+    await row("Tess").click();
+    await expect(work).toBeDisplayed();
+  });
+
   // X133: the Memory tab lists a teammate's files, edits one and finds a line.
   it("shows a teammate's memory, saves an edit and searches it", async () => {
     const ws = rpc<{ id: string }[]>(w, "workspace.list", {});
