@@ -2815,15 +2815,16 @@ impl SessionManager {
 
     /// The projects a caller sees: all of them, or for a teammate's chat the
     /// ones the teammate may work in (X127).
-    pub fn projects_for(&self, terminal: Option<TerminalId>) -> Vec<Project> {
+    pub fn projects_for(&self, terminal: Option<TerminalId>) -> Result<Vec<Project>> {
         let all = self.list_projects();
-        let Some(t) = terminal.and_then(|t| self.teammate_of(t)) else {
-            return all;
+        // Its chat's teammate, or its session's, also once let go (X127).
+        let Some(t) = terminal.map(|t| self.teammate_behind(t)).transpose()?.flatten() else {
+            return Ok(all);
         };
         let st = self.state.lock().unwrap();
-        all.into_iter()
+        Ok(all.into_iter()
             .filter(|p| crate::team::may_work_in(&t, &p.id, st.holds_project(&t.workspace, &p.id, None)))
-            .collect()
+            .collect())
     }
 
     /// The teammate's chat, started when it has none: Claude Code with no
@@ -9471,9 +9472,9 @@ done
         let (t, chat) = teammate(&mgr, vec![r.id.clone()]).await;
         let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(chat))).await.unwrap_err();
         assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
-        let seen: Vec<String> = mgr.projects_for(Some(chat)).into_iter().map(|p| p.id).collect();
+        let seen: Vec<String> = mgr.projects_for(Some(chat)).unwrap().into_iter().map(|p| p.id).collect();
         assert_eq!(seen, [r.id.clone()]);
-        assert_eq!(mgr.projects_for(None).len(), 2);
+        assert_eq!(mgr.projects_for(None).unwrap().len(), 2);
         // Paused: no session, no message.
         mgr.update_teammate(TeamUpdate { id: t.id.clone(), paused: Some(true), ..Default::default() }, Path::new("/opt/moonlet")).unwrap();
         let err = mgr.create_session(spawn_req(&r.id, "Paused", None, Some(chat))).await.unwrap_err();

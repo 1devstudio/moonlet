@@ -829,3 +829,34 @@ async fn a_restored_chat_with_the_old_secret_is_refused_while_its_sessions_keep_
     let agent = Agent::of(d.home.path(), opened.id.into()).await;
     assert_eq!(reaches(&agent, &site).await, (Err("Mira may not work in site".to_string()), vec![json!("Search")]));
 }
+
+/// The names of the projects `agent` lists.
+async fn listed_projects(agent: &Agent) -> Vec<serde_json::Value> {
+    let seen = agent.calls(methods::PROJECT_LIST, json!({})).await.unwrap();
+    seen.as_array().unwrap().iter().map(|p| p["name"].clone()).collect()
+}
+
+/// X127: a session a teammate started lists the projects the teammate may
+/// work in, and hands work on to another of them; once the teammate is let
+/// go, those its kept rules allow. The user's own session lists them all.
+#[tokio::test]
+async fn a_teammates_session_lists_only_the_projects_its_teammate_may_work_in() {
+    let (d, ws) = with_callers().await;
+    let (jaunt, site, _docs) = (jaunt(&d).await, project(&d, "site").await, project(&d, "docs").await);
+    let noa: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Noa", "role": "QA", "project_ids": [jaunt.id, site.id], "all_projects": false})).await;
+    let chat: serde_json::Value = d.call(methods::TEAM_CHAT, json!({"id": noa.id})).await;
+    let chat = Agent::of(d.home.path(), chat["chat"].as_u64().unwrap()).await;
+    let made = chat.calls(methods::SESSION_CREATE, json!({"project_id": jaunt.id, "name": "Search", "agent": "claude"})).await.unwrap();
+    let noas = Agent::of(d.home.path(), made["terminals"][0].as_u64().unwrap()).await;
+    assert_eq!(listed_projects(&noas).await, [json!("jaunt"), json!("site")]);
+    let handed = noas.calls(methods::SESSION_CREATE, json!({"project_id": site.id, "name": "Site search"})).await.unwrap();
+    assert_eq!((handed["name"].clone(), handed["teammate"].clone()), (json!("Site search"), json!(noa.id)));
+
+    let (mira, _session, miras) = miras_session(&d, &ws, &jaunt).await;
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    assert_eq!(listed_projects(&miras).await, [json!("jaunt")]);
+
+    let own: serde_json::Value = d.call(methods::SESSION_CREATE, json!({"project_id": jaunt.id, "name": "Mine", "agent": "claude"})).await;
+    let own = Agent::of(d.home.path(), own["terminals"][0].as_u64().unwrap()).await;
+    assert_eq!(listed_projects(&own).await, [json!("jaunt"), json!("site"), json!("docs")]);
+}
