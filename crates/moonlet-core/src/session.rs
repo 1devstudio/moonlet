@@ -2128,6 +2128,12 @@ impl SessionManager {
         self.state.lock().unwrap().sessions.iter().any(|s| s.teammate.is_some())
     }
 
+    /// Session `s` with [`Self::let_go_name`], as the app lists it.
+    fn named(&self, mut s: Session) -> Session {
+        s.let_go_name = self.let_go_name(&s);
+        s
+    }
+
     /// The name of the teammate let go whose rules session `s` keeps, for
     /// its bar (X127).
     fn let_go_name(&self, s: &Session) -> Option<String> {
@@ -4697,7 +4703,7 @@ impl SessionManager {
         F: std::future::Future<Output = Result<()>> + Send + 'static,
         G: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.create_session_with(req, prepare, on_saved, None, None).await
+        self.create_session_with(req, prepare, on_saved, None, None).await.map(|s| self.named(s))
     }
 
     /// [`Self::create_session_prepared`], or with `fork` a fork's (X112):
@@ -5401,7 +5407,8 @@ impl SessionManager {
         // Only a started tab tells the app; a session whose chats alone
         // came back is live too (X22).
         self.emit_sessions();
-        self.session(id)
+        // Named as listed: the reply takes the listed one's place in the app.
+        self.session(id).map(|s| self.named(s))
     }
 
     pub fn update(&self, mut req: SessionUpdate) -> Result<Session> {
@@ -9547,7 +9554,7 @@ done
         assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
         // Its own project works, and the session it starts is held the same.
         let second = mgr.create_session(spawn_req(&r.id, "Search tests", None, Some(agent))).await.unwrap();
-        assert_eq!(second.teammate.as_deref(), Some(t.id.as_str()));
+        assert_eq!((second.teammate.as_deref(), second.let_go_name.as_deref()), (Some(t.id.as_str()), Some("Mira")));
         let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(second.terminals[0]))).await.unwrap_err();
         assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
 
@@ -9606,6 +9613,8 @@ done
         mgr.archive(keep(&s.id)).await.unwrap();
         let (mgr, _chats, _) = started_again(home.path(), mgr, chats, false).await;
         let s = mgr.unarchive(&s.id).await.unwrap();
+        // The reply names who was let go, as the list does, for the bar.
+        assert_eq!(s.let_go_name.as_deref(), Some("Mira"));
         let err = mgr.create_session(spawn_req(&o.id, "Elsewhere", None, Some(terminal_in(&mgr, &s)))).await.unwrap_err();
         assert_eq!(err.to_string(), format!("Mira may not work in {}", o.name));
 
