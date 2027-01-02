@@ -860,3 +860,34 @@ async fn a_teammates_session_lists_only_the_projects_its_teammate_may_work_in() 
     let own = Agent::of(d.home.path(), own["terminals"][0].as_u64().unwrap()).await;
     assert_eq!(listed_projects(&own).await, [json!("jaunt"), json!("site"), json!("docs")]);
 }
+
+/// Run by [`the_app_lists_every_project_from_a_teammates_session_terminal`]
+/// inside a terminal: connects as the app (this test binary is the app the
+/// daemon trusts in tests) and writes what `project.list` answers.
+#[tokio::test]
+#[ignore = "run inside a terminal by another test"]
+async fn the_app_in_a_terminal_lists_projects() {
+    let (Ok(sock), Ok(home), Ok(out)) = (std::env::var("HELPER_SOCK"), std::env::var("HELPER_HOME"), std::env::var("HELPER_OUT")) else { return };
+    let mut app = moonlet_core::client::Client::connect_app(std::path::Path::new(&sock), std::path::Path::new(&home)).await.unwrap();
+    let answer = match app.request::<_, serde_json::Value>(methods::PROJECT_LIST, json!({})).await {
+        Ok(v) => json!({"names": v.as_array().unwrap().iter().map(|p| p["name"].clone()).collect::<Vec<_>>()}),
+        Err(e) => json!({"error": e.to_string()}),
+    };
+    std::fs::write(format!("{out}.tmp"), answer.to_string()).unwrap();
+    std::fs::rename(format!("{out}.tmp"), out).unwrap();
+}
+
+/// X127: the app lists every project, also when it runs from a terminal of
+/// a session a teammate started.
+#[tokio::test]
+async fn the_app_lists_every_project_from_a_teammates_session_terminal() {
+    let (d, ws) = with_callers().await;
+    let (jaunt, _site) = (jaunt(&d).await, project(&d, "site").await);
+    let (_mira, session, _agent) = miras_session(&d, &ws, &jaunt).await;
+    let out = d.home.path().join("app-answer.json");
+    let command = [std::env::current_exe().unwrap().display().to_string(), "--exact".into(), "the_app_in_a_terminal_lists_projects".into(), "--ignored".into()];
+    let env = json!({"HELPER_SOCK": d.socket, "HELPER_HOME": d.home.path(), "HELPER_OUT": out});
+    let _: TerminalInfo = d.call(methods::TERMINAL_CREATE, json!({"cwd": session["path"], "session_id": session["id"], "command": command, "env": env})).await;
+    let answer: serde_json::Value = within_value(Duration::from_secs(20), "the app's answer", || async { serde_json::from_slice(&std::fs::read(&out).ok()?).ok() }).await;
+    assert_eq!(answer, json!({"names": ["jaunt", "site"]}));
+}

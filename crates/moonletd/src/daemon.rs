@@ -10369,7 +10369,9 @@ impl Daemon {
                 // Callers from before teammates send no params; a terminal
                 // that cannot be read is refused, not taken as no teammate.
                 let r: m::ProjectList = if p.is_null() { m::ProjectList::default() } else { params(p)? };
-                ok(w.projects_for(self.calling_terminal(conn).await?.or(r.terminal)).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?)
+                // The app lists every project, from whatever terminal it runs in.
+                let own = if unproven_local(conn) { self.calling_terminal(conn).await? } else { None };
+                ok(w.projects_for(own.or(r.terminal)).map_err(|e| RpcError::new("forbidden", format!("{e:#}")))?)
             }
             m::PROJECT_IDENTITY => {
                 let r: m::GitPath = params(p)?;

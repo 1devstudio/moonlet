@@ -68,7 +68,7 @@ Delegation
 - [ ] A teammate with no project limit (`all_projects`) may start a session in any project of its workspace, and in no other workspace's.
 - [ ] A project named for a teammate must be in the teammate's workspace.
 - [ ] A session a teammate started asks under the teammate's limits too: the sessions it starts keep to the teammate's projects, carry the teammate, and are refused while the teammate is paused. Once the teammate is let go, they keep its rules until taken over (above).
-- [x] `project.list` from a session a teammate started lists the projects the teammate may work in, as from its chat, and by its kept rules once it is let go; a teammate of several projects hands work on to another of them; the user's own sessions list every project. (`a_teammates_session_lists_only_the_projects_its_teammate_may_work_in` in `moonletd/tests/team.rs`)
+- [x] `project.list` from a session a teammate started lists the projects the teammate may work in, as from its chat, and by its kept rules once it is let go; a teammate of several projects hands work on to another of them; the user's own sessions list every project, and so does the app, from whatever terminal it runs in. (`a_teammates_session_lists_only_the_projects_its_teammate_may_work_in`, `the_app_lists_every_project_from_a_teammates_session_terminal` in `moonletd/tests/team.rs`)
 - [ ] `moonlet project ls` run from a teammate's chat lists only the projects the teammate may work in.
 
 Boards
