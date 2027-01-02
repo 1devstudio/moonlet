@@ -696,7 +696,12 @@ fn purge_unnamed(m: &Member, folder: &Folder, named: &dyn Fn(&str) -> bool) -> a
 /// write.
 pub fn load_mine(store: &Store, clock: &mut Log, now_ms: u64) -> anyhow::Result<(Manifest, Seen)> {
     let head = store.load(clock, now_ms, &Purges::default())?;
-    Ok((head.files.clone(), Seen::starting(head)))
+    // A head that names no projects is from this host's time as the central
+    // host, and may name changes its disk does not have yet. What the disk
+    // has is in its own record.
+    let own = Some(store.load_own()).filter(|own| head.projects.is_none() && own.projects.is_some());
+    let mine = own.unwrap_or(head);
+    Ok((mine.files.clone(), Seen::starting(mine)))
 }
 
 /// A member's round, first half (X142 6c): the purges it missed applied
@@ -2619,6 +2624,41 @@ mod tests {
             let all = pages_after_rounds(&mut studio, &mut lap, &mut air, T0 + 3);
             assert_eq!(all, texts([Some("# Wiki\n"), Some("a\n"), Some("b\n")]), "as a member: {as_member}");
         }
+    }
+
+    /// The central host `mini`, a member of another from now on, with what
+    /// its store kept.
+    fn now_a_member(c: Central) -> Host {
+        let Central { _team: team, mut store, head, mut clock, projects, .. } = c;
+        store.keep_head(&head).unwrap();
+        let (mine, seen) = load_mine(&store, &mut clock, T0 + 3).unwrap();
+        Host { team, store, clock, mine, seen, projects, ..Host::new("central") }
+    }
+
+    /// A round of `host` with `c`, done again with every text when `c` lacks
+    /// one, as the daemon does.
+    fn round_again(host: &mut Host, c: &mut Central, at: u64) -> Result<(), Refused> {
+        let first = host.round(c, at).map(|_| ());
+        host.every_blob = first == Err(Refused::MissingBlob);
+        if host.every_blob { host.round(c, at).map(|_| ()) } else { first }
+    }
+
+    /// X142: a central host made a member before its own round wrote a
+    /// member's change to its wiki: the change stands.
+    #[test]
+    fn a_central_host_made_a_member_before_its_own_round_undoes_no_change() {
+        let (mut mini, (mut lap, _, before)) = members_of_mini();
+        mini.own_round(T0 + 1);
+        lap.write("team/a.md", "changed on lap");
+        lap.round(&mut mini, T0 + 2).unwrap();
+        let (mut studio, mut mini) = (now_central(before), now_a_member(mini));
+        for at in [T0 + 4, T0 + 14] {
+            round_again(&mut lap, &mut studio, at).unwrap();
+            round_again(&mut mini, &mut studio, at + 1).unwrap();
+        }
+        lap.round(&mut studio, T0 + 24).unwrap();
+        assert_eq!([lap.page("team/a.md"), mini.page("team/a.md")], ["changed on lap"; 2].map(|t| Some(t.to_string())));
+        assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
     }
 
     /// X142: a Mac away as a page was changed, and since then the central
