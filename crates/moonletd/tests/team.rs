@@ -799,3 +799,33 @@ async fn a_sessions_agent_keeps_its_teammates_rules_after_the_last_teammate_is_l
     assert!(team.is_empty());
     assert_eq!(reaches(&agent, &site).await, (Err("Mira may not work in site".to_string()), vec![json!("Search")]));
 }
+
+/// Once a teammate is let go, its rules kept for its sessions answer for
+/// no chat and no secret: its chat restored with its old secret is
+/// refused, while its session's agent keeps the rules.
+#[tokio::test]
+async fn a_restored_chat_with_the_old_secret_is_refused_while_its_sessions_keep_the_rules() {
+    let (mut d, ws) = with_callers().await;
+    let (jaunt, site) = (jaunt(&d).await, project(&d, "site").await);
+    let mira: Teammate = d.call(methods::TEAM_HIRE, json!({"workspace": ws, "name": "Mira", "role": "CTO", "project_ids": [jaunt.id], "all_projects": false})).await;
+    let chat: serde_json::Value = d.call(methods::TEAM_CHAT, json!({"id": mira.id})).await;
+    let chat = Agent::of(d.home.path(), chat["chat"].as_u64().unwrap()).await;
+    let session = chat.calls(methods::SESSION_CREATE, json!({"project_id": jaunt.id, "name": "Search", "agent": "claude"})).await.unwrap();
+    let saved_chat = d.home.path().join(format!("chats/{}.json", chat.terminal));
+    let saved = std::fs::read(&saved_chat).unwrap();
+    let _: serde_json::Value = d.call(methods::TEAM_LET_GO, json!({"id": mira.id})).await;
+    d.stop();
+    std::fs::write(&saved_chat, saved).unwrap();
+    d.restart().await;
+    let chat = next_agent(&d, &chat).await;
+    assert!(!chat.token.is_empty());
+    let refused = Err("this chat's teammate is not known here".to_string());
+    let asked = json!({"terminal": chat.terminal, "token": chat.token});
+    assert_eq!(chat.calls(methods::TEAM_ROSTER, asked.clone()).await, refused);
+    assert_eq!(chat.calls(methods::TEAM_ROUTINES, asked).await, refused);
+    assert_eq!(chat.calls(methods::SESSION_CREATE, json!({"project_id": jaunt.id, "name": "More"})).await, refused);
+
+    let opened: TerminalInfo = d.call(methods::TERMINAL_CREATE, json!({"cwd": session["path"], "session_id": session["id"], "kind": "agent", "agent": "claude", "chat": true})).await;
+    let agent = Agent::of(d.home.path(), opened.id.into()).await;
+    assert_eq!(reaches(&agent, &site).await, (Err("Mira may not work in site".to_string()), vec![json!("Search")]));
+}

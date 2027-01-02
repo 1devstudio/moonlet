@@ -142,12 +142,20 @@ impl SessionManager {
             self.leave_channels(t);
         }
         self.team.keep_own(&synced, &homes, &wrote);
-        let adopted = self.team.adopt(synced, &untaken, rows, stamps, &homes, &me);
+        let adopted = self.team.adopt(synced, &untaken, rows, stamps, &homes, &me, &|ws| self.projects_of_workspace(ws));
         if !untaken.is_empty() {
             self.team.take_again(leaving);
         }
         match adopted {
-            Ok(changed) => changed.then_some((before, me)),
+            Ok(changed) => {
+                // Rules kept for one let go elsewhere go where no session
+                // names it; the app's bars say who was let go.
+                self.forget_unnamed_rules();
+                if changed {
+                    self.emit_sessions();
+                }
+                changed.then_some((before, me))
+            }
             Err(e) => {
                 tracing::warn!("the team from the account is not saved: {e:#}");
                 self.end_chats(before.iter().filter(|(t, _)| self.team.left_unsaved(&t.id)).flat_map(|(_, chats)| chats.clone()));
@@ -3287,6 +3295,35 @@ mod tests {
         assert_eq!(h.book.list_team(), []);
         assert!(!h.book.terminals.list().iter().any(|i| i.id == chat), "its chat is gone");
         assert!(!h.book.team.holds_token(&mira.id, &token));
+    }
+
+    /// A session keeps its teammate's rules after the teammate is let go on
+    /// another host; a host where no session names it keeps nothing of it.
+    #[tokio::test]
+    async fn a_teammate_let_go_on_another_host_leaves_its_rules_only_where_a_session_names_it() {
+        let (h, mira, chat, _chats) = running_on_book().await;
+        let repo = crate::git::tests::repo().await;
+        let r = h.book.add_project(&repo.path().display().to_string()).await.unwrap();
+        let req = SessionCreate { name: Some("Search".into()), agent: Some("none".into()), spawned_by: Some(chat), cols: 80, rows: 24, ..SessionCreate::new(&r.id) };
+        let s = h.book.create_session(req).await.unwrap();
+        let mut events = h.book.terminals.subscribe_events();
+        h.air.let_go_on_log(&mira.id).unwrap();
+        h.sync();
+        assert_eq!(h.book.list_team(), []);
+        // The app hears of it, for the session's bar.
+        let mut named = Vec::new();
+        while let Ok(m) = events.try_recv() {
+            if let moonlet_proto::Message::Event { name, data } = m
+                && name == methods::EV_SESSIONS_CHANGED
+            {
+                named.extend(data.as_array().into_iter().flatten().filter(|d| d["id"] == s.id.as_str()).map(|d| d["let_go_name"].clone()));
+            }
+        }
+        assert_eq!(named.last(), Some(&serde_json::json!("Mira")));
+        assert_eq!(h.book.teammate_behind(s.terminals[0]).unwrap().map(|t| t.name), Some("Mira".to_string()));
+        for other in [&h.air, &h.mini] {
+            assert!(other.team.kept_rules(&mira.id).unwrap().is_none(), "no session on this host names Mira");
+        }
     }
 
     /// X127, ADR 0017: the same for its channel chats, and what they cost

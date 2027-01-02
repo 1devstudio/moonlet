@@ -819,6 +819,9 @@ export interface Session {
   channel?: string | null;
   /** The teammate the user took this session over from (X131). */
   taken_from?: string | null;
+  /** The name of the teammate let go whose access this session keeps
+   *  (X127); empty when it cannot be read. */
+  let_go_name?: string | null;
   /** The tracker issue linked by hand or started from (X46). */
   task?: TaskRef | null;
   /** The user unlinked the task: no linking from the branch or PR either (X46). */

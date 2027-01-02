@@ -112,7 +112,7 @@ export function StartedByMark({ host, s }: { host: string; s: Session }) {
   const who = startedBy(s, team);
   if (!who) return null;
   return (
-    <span title={who.text} aria-label={who.text} className="flex shrink-0">
+    <span title={who.text} aria-label={who.text} className={`flex shrink-0${who.letGo ? " opacity-50" : ""}`}>
       <WorkspaceMark name={who.name} color={who.color} size={14} />
     </span>
   );
@@ -126,14 +126,20 @@ export function StartedByBar({ host, s }: { host: string; s: Session }) {
   return (
     <div aria-label={who.text} className="flex h-ui-34 shrink-0 items-center gap-2 border-b border-border px-4 ui-text-12 text-muted">
       <WorkspaceMark name={who.name} color={who.color} size={14} />
-      <span>
-        Started by <span className="font-medium text-fg">{who.name}</span>. {who.name} follows this session and may message it.
-      </span>
+      {who.letGo ? (
+        <span>{who.text}</span>
+      ) : (
+        <span>
+          Started by <span className="font-medium text-fg">{who.name}</span>. {who.name} follows this session and may message it.
+        </span>
+      )}
       <span className="flex-1" />
-      <Button size="sm" variant="ghost" onClick={() => openTeammate(host, who.id)}>
-        Open {who.name}
-      </Button>
-      <Button size="sm" title={`Make this session yours. ${who.name} stops following it.`} onClick={() => void takeOver(host, s)}>
+      {!who.letGo && (
+        <Button size="sm" variant="ghost" onClick={() => openTeammate(host, who.id)}>
+          Open {who.name}
+        </Button>
+      )}
+      <Button size="sm" title={who.letGo ? "Make this session yours, with your own access." : `Make this session yours. ${who.name} stops following it.`} onClick={() => void takeOver(host, s)}>
         Take over
       </Button>
     </div>

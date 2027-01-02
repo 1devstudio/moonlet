@@ -216,14 +216,21 @@ describe("an ask card (X141)", () => {
 });
 
 describe("a session a teammate started", () => {
-  const session = (teammate?: string) => ({ id: "s1", teammate }) as Session;
+  const session = (teammate?: string, let_go_name?: string) => ({ id: "s1", teammate, let_go_name }) as Session;
 
   it("says who started it, by name", () => {
-    expect(startedBy(session("t1"), [mate({})])).toEqual({ id: "t1", name: "Mira", color: "violet", initial: "M", text: "Started by Mira" });
+    expect(startedBy(session("t1"), [mate({})])).toEqual({ id: "t1", name: "Mira", color: "violet", initial: "M", text: "Started by Mira", letGo: false });
   });
 
-  it("is the user's own once the teammate is let go, and when no teammate started it", () => {
-    expect(startedBy(session("gone"), [mate({})])).toBeNull();
+  it("keeps saying so once the teammate is let go: the session keeps its access until taken over", () => {
+    expect(startedBy(session("gone", "Mira"), [])).toEqual({ id: "gone", name: "Mira", color: "grey", initial: "M", text: "Started by Mira, who was let go. It keeps Mira's access.", letGo: true });
+  });
+
+  it("names no one when the teammate let go cannot be read", () => {
+    expect(startedBy(session("gone", ""), [])).toEqual({ id: "gone", name: "a teammate", color: "grey", initial: "?", text: "Started by a teammate who was let go. Take this session over first.", letGo: true });
+  });
+
+  it("is the user's own when no teammate started it", () => {
     expect(startedBy(session(), [mate({})])).toBeNull();
   });
 });
