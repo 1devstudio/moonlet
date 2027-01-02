@@ -49,8 +49,7 @@ impl std::error::Error for CalledOff {}
 
 /// Says why a handoff was called off: to the app, and to `moonletd upgrade`,
 /// rather than have it wait for nothing.
-fn tell_why(daemon: &Daemon, e: &anyhow::Error) {
-    let Some(CalledOff(why)) = e.downcast_ref::<CalledOff>() else { return };
+fn tell_why(daemon: &Daemon, why: &str) {
     daemon.call_off(why);
     let file = failed_file(daemon.terminals.socket());
     if let Err(e) = std::fs::write(&file, why) {
@@ -134,8 +133,7 @@ pub async fn hand_off(daemon: Arc<Daemon>, binary: Option<PathBuf>) -> Result<()
 /// [`hand_off`] for a caller that already claimed the upgrade.
 pub async fn hand_off_claimed(daemon: Arc<Daemon>, binary: Option<PathBuf>) -> Result<()> {
     let result = hand_off_once(daemon.clone(), binary).await;
-    if let Err(e) = &result {
-        tell_why(&daemon, e);
+    if result.is_err() {
         // Terminal I/O may have been stopped for the export, and the chats'
         // agents for the handoff: keep serving.
         daemon.terminals.resume_io();
@@ -224,7 +222,6 @@ pub async fn hand_over(daemon: Arc<Daemon>, caller: u32) -> Result<(PathBuf, Str
         let receiver = Receiver::Caller { pid: caller, secret };
         let result = serve_handoff(daemon.clone(), listener, path, receiver).await;
         if let Err(e) = result {
-            tell_why(&daemon, &e);
             tracing::error!("hand-over to the daemon started at login failed, still serving: {e:#}");
             daemon.terminals.resume_io();
             daemon.chats.resume();
@@ -250,6 +247,18 @@ async fn serve_handoff(daemon: Arc<Daemon>, listener: UnixListener, path: PathBu
             let _ = child.wait();
         }
         let _ = std::fs::remove_file(&path);
+        // Said while `listener` is still open: the daemon that asked looks for
+        // the reason as soon as it closes. Once, though it keeps asking.
+        match receiver {
+            Receiver::Child(_) => tell_why(&daemon, &format!("{e:#}")),
+            Receiver::Caller { .. } => {
+                let why = format!("the takeover at login waits until every chat is saved: {e:#}");
+                if daemon.info().called_off.as_ref() != Some(&why) {
+                    tracing::warn!("{why}");
+                    tell_why(&daemon, &why);
+                }
+            }
+        }
         return Err(CalledOff(format!("{e:#}")).into());
     }
     let terminals = daemon.terminals.clone();

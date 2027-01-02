@@ -692,7 +692,7 @@ const calledOff = new Map<string, string>();
 function tellCalledOff(host: string, reason: string) {
   calledOff.set(host, reason);
   const label = get().hosts[host]?.label ?? host;
-  toast(`${label}: the restart or update was called off, and its daemon keeps running. ${reason}`, "error", undefined, { sticky: true });
+  toast(`${label}: the restart, update or takeover at login was called off, and its daemon keeps running. ${reason}`, "error", undefined, { sticky: true });
 }
 
 export async function loadHost(host: string, attempt = 0): Promise<void> {

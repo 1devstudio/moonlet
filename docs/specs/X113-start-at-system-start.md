@@ -51,6 +51,7 @@ A daemon started at boot can never read the user's login Keychain, before login 
 - [x] The terminals go only to the process that asked: the handoff socket accepts that process only (same uid as S3, same pid, still running the boot daemon's executable), and it must first send the one-time secret that only its `daemon.hand_over` reply carried. No automated test of a second process racing to connect: the checks sit before any terminal is sent.
 - [x] The taking daemon resumes chats from disk, as after S3, and a chat that waited for login sends its held messages to a new agent, in the login session. Tests: `a_chat_that_waited_for_login_is_answered_by_the_daemon_a_login_starts`, `a_chat_waits_for_login_and_the_daemon_a_login_starts_sends_its_message`.
 - [x] A takeover that fails leaves the boot daemon serving its terminals, and the login-session daemon exits 0, so launchd does not keep restarting it. The failure is logged on both sides. Test: `a_takeover_from_another_program_is_refused_and_the_boot_daemon_keeps_serving`.
+- [x] A takeover called off because a chat cannot be saved is asked for again every 10 s until it can be: the login-session daemon does not exit, the boot daemon keeps serving and says why in its log and in the app. Test: `a_takeover_called_off_for_an_unsaved_chat_happens_once_it_can_be_saved`.
 - [x] Terminals opened before login keep running in the boot daemon's context after the takeover: a command in them still cannot read the Keychain. New terminals can. No automated test: M13.
 
 ### The Settings switch

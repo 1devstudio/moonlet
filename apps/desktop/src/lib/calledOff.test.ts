@@ -47,7 +47,7 @@ beforeEach(async () => {
 });
 
 describe("a restart or update the daemon called off", () => {
-  const told = "studio-mini: the restart or update was called off, and its daemon keeps running. cannot save chat 3: No space left on device (os error 28)";
+  const told = "studio-mini: the restart, update or takeover at login was called off, and its daemon keeps running. cannot save chat 3: No space left on device (os error 28)";
 
   it("is shown when the app connects, once however often it reconnects", async () => {
     daemon.info = { called_off: "cannot save chat 3: No space left on device (os error 28)" };

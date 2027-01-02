@@ -358,7 +358,7 @@ export interface DaemonInfo {
   home: string;
   /** The daemon's data folder (`~/.moonlet` or `$MOONLET_HOME`); absent before X55. */
   data_dir?: string;
-  /** Why a restart or update of this daemon was last called off. */
+  /** Why a restart, update or takeover at login of this daemon was last called off. */
   called_off?: string;
 }
 

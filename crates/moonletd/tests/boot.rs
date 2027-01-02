@@ -10,7 +10,7 @@ use std::time::Duration;
 use moonlet_core::client::{Client, wait_for_socket};
 use moonlet_proto::Frame;
 use moonlet_proto::methods::{self, AttachResult, TerminalAttach, TerminalCreate};
-use moonlet_proto::types::{DaemonInfo, TerminalInfo};
+use moonlet_proto::types::{DaemonInfo, TerminalInfo, TerminalKind};
 
 struct Kill(Child);
 impl Drop for Kill {
@@ -444,5 +444,54 @@ async fn a_chat_waits_for_login_and_the_daemon_a_login_starts_sends_its_message(
     let mut c = Client::connect_app(&socket, &data).await.unwrap();
     let state: ChatState = c.request(methods::CHAT_STATE, serde_json::json!({"id": chat})).await.unwrap();
     assert!(state.queued.is_empty(), "{state:?}");
+    let _: bool = c.request(methods::DAEMON_SHUTDOWN, ()).await.unwrap();
+}
+
+/// A chat that cannot be saved calls the takeover at login off. The daemon a
+/// login starts asks again until it can be, so the chat does not wait for
+/// another login.
+#[tokio::test]
+async fn a_takeover_called_off_for_an_unsaved_chat_happens_once_it_can_be_saved() {
+    use moonlet_proto::types::ChatState;
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join(".moonlet");
+    std::fs::create_dir_all(&data).unwrap();
+    turn_boot(&data, true);
+    let mut boot = Kill(home_daemon(home.path(), &["daemon", "--boot"]).spawn().unwrap());
+    let socket = data.join("run/moonletd.sock");
+    info(&socket, &data).await;
+    let mut c = Client::connect_app(&socket, &data).await.unwrap();
+    let chat: TerminalInfo = c
+        .request(methods::TERMINAL_CREATE, TerminalCreate { cwd: home.path().display().to_string(), kind: TerminalKind::Agent, agent: Some("claude".into()), chat: true, ..Default::default() })
+        .await
+        .unwrap();
+    let _: serde_json::Value = c.request(methods::CHAT_SEND, serde_json::json!({"id": chat.id, "text": "hello before login", "images": []})).await.unwrap();
+    // As running out of descriptors would: the chat's saves fail from here.
+    let blocked = data.join(format!("chats/.{}.tmp", chat.id));
+    std::fs::create_dir_all(&blocked).unwrap();
+
+    let mut login = Kill(home_daemon(home.path(), &["daemon"]).spawn().unwrap());
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let why = loop {
+        if let Some(why) = info(&socket, &data).await.called_off {
+            break why;
+        }
+        assert!(std::time::Instant::now() < deadline, "the takeover was not called off");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(why.contains(&format!("cannot save chat {}", chat.id)), "{why}");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(login.0.try_wait().unwrap().is_none(), "the daemon started at login gave up");
+    assert!(why.starts_with("the takeover at login waits until every chat is saved: "), "{why}");
+    let state: ChatState = c.request(methods::CHAT_STATE, serde_json::json!({"id": chat.id})).await.unwrap();
+    assert_eq!(state.status, "waiting_for_login");
+    drop(c);
+
+    std::fs::remove_dir(&blocked).unwrap();
+    assert_eq!(exit_code(&mut boot.0), Some(0), "the boot daemon handed over");
+    assert!(file_holds(&home.path().join("claude-user"), "hello before login"), "the message reached Claude");
+    let log = std::fs::read_to_string(data.join("logs/moonletd.log")).unwrap();
+    assert!(log.contains("the takeover at login waits until every chat is saved"), "{log}");
+    let mut c = Client::connect_app(&socket, &data).await.unwrap();
     let _: bool = c.request(methods::DAEMON_SHUTDOWN, ()).await.unwrap();
 }
