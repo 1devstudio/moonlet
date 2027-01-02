@@ -24,7 +24,7 @@ The log
   - a question to another teammate (X131): "asked <name>: <text>", and its answer: "answered <name>: <text>";
   - a routine that runs (X132): "ran the routine <name>";
   - a task change it waits for the user to allow (X132): "asked you: <the ask's title>";
-  - the night's pass over its log (X133): "went through yesterday's log for its notes".
+  - the night's pass over its log (X133): "went through yesterday's log for its notes", or "went through its logs of the days missed for its notes" when it was asked for other days (X133).
 - [ ] A line is one line: line breaks and control characters become spaces, and it is cut at 160 characters with "…".
 - [ ] The log keeps the last 300 lines of the host, oldest first, across a restart. What a teammate that was let go did is not listed.
 - [ ] `team.activity` returns the log to the app. Another local process, a teammate's own `moonlet` among them, and a phone are refused.

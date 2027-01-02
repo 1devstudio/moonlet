@@ -69,7 +69,7 @@ export const mayEdit = (path: string, read: FileRead): boolean => editable(path)
 
 /** The line under the file a dialog shows. */
 export function fileNote(path: string, name: string): string {
-  if (path === "MEMORY.md") return `${name} updates this file every night at 3:00, from the day's log. Your edits are kept.`;
+  if (path === "MEMORY.md") return `${name} updates this file every night at 3:00, or when the Mac is next awake, from the day's log. Your edits are kept.`;
   if (path === "TEAM.md") return "Teammates do not write this file directly. Every night it gets what they noted in their logs as true for the whole team. You can edit it at any time.";
   return "";
 }

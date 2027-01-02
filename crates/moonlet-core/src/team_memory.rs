@@ -16,6 +16,9 @@ pub const LIMIT: usize = 2_500;
 pub const NIGHTS_KEPT: usize = 30;
 /// The hour of the night, in the host's time, memory is gone through.
 pub const NIGHT_HOUR: i64 = 3;
+/// The most days back whose logs a night goes through.
+pub const NIGHT_LOGS: u64 = 7;
+const DAY_MS: u64 = 86_400_000;
 /// The most of a day's log given to a new chat.
 const LOG_SHOWN: usize = 4_000;
 /// The most of the wiki's `index.md` given to a new chat.
@@ -2197,29 +2200,45 @@ fn set_aside(dir: &Path) -> Option<String> {
     (!ids.is_empty()).then(|| ids.iter().map(|id| format!("`../conflicts/{id}.md`")).collect::<Vec<_>>().join(", "))
 }
 
-/// Whether the teammate wrote a log on `day`.
-pub fn logged(dir: &Path, day: &str) -> bool {
-    !log_of(dir, day).trim().is_empty()
+/// The teammate's log of `day`; none when it wrote none, and an error when
+/// it cannot be read.
+pub fn log_of(dir: &Path, day: &str) -> Result<Option<String>> {
+    match read_text(&memory(dir), &format!("log/{day}.md")) {
+        Ok((text, _, _)) => Ok(Some(text).filter(|t| !t.trim().is_empty())),
+        Err(Unread::Missing) => Ok(None),
+        Err(_) => bail!("log/{day}.md cannot be read as text"),
+    }
 }
 
-/// The log of `day`.
-pub fn log_of(dir: &Path, day: &str) -> String {
-    read_or_empty(&memory(dir), &format!("log/{day}.md"))
-}
-
-/// The message that has a teammate go through `day`'s log at night.
-pub fn night_message(day: &str) -> String {
+/// The message that has a teammate go through its logs of `days`, oldest
+/// first, at night.
+pub fn night_message(days: &[String]) -> String {
+    let logs = days.iter().map(|d| format!("`memory/log/{d}.md`")).collect::<Vec<_>>().join(", ");
+    let (order, leave) = if days.len() > 1 { (", oldest first,", "the logs as they are") } else { ("", "the log as it is") };
     format!(
-        "Nightly notes\n\nGo through `memory/log/{day}.md` and update `memory/MEMORY.md`: add what stays true, drop what no longer is, \
-         one fact a line, {LIMIT} characters at most. Leave the log as it is. Then answer in one line what you changed."
+        "Nightly notes\n\nGo through {logs}{order} and update `memory/MEMORY.md`: add what stays true, drop what no longer is, \
+         one fact a line, {LIMIT} characters at most. Leave {leave}. Then answer in one line what you changed."
     )
 }
 
 /// The day whose night is due at `now`, `offset_s` seconds east of UTC:
-/// today, during the hour of the night, unless `done` is today already.
+/// today, from [`NIGHT_HOUR`] until midnight, unless `done` is today
+/// already, or tomorrow: done in a time zone further east.
 pub fn night_due(now: u64, offset_s: i64, done: Option<&str>) -> Option<String> {
-    let today = crate::routines::day(now, offset_s);
-    (local_hour(now, offset_s) == NIGHT_HOUR && done != Some(today.as_str())).then_some(today)
+    let [today, tomorrow] = [now, now + DAY_MS].map(|t| crate::routines::day(t, offset_s));
+    (local_hour(now, offset_s) >= NIGHT_HOUR && done != Some(today.as_str()) && done != Some(tomorrow.as_str())).then_some(today)
+}
+
+/// The days whose logs the night at `now` goes through, oldest first: each
+/// since the last night `done`, [`NIGHT_LOGS`] at most, and the day before
+/// alone when none was done or its day is still to come; and those of
+/// `left`, which an earlier night could not go through.
+pub fn night_logs(now: u64, offset_s: i64, done: Option<&str>, left: &std::collections::BTreeSet<String>) -> Vec<String> {
+    let mut days: Vec<String> = (1..=NIGHT_LOGS).rev().map(|n| crate::routines::day(now.saturating_sub(n * DAY_MS), offset_s)).collect();
+    let yesterday = days[days.len() - 1].clone();
+    let from = done.filter(|d| *d <= yesterday.as_str()).unwrap_or(&yesterday);
+    days.retain(|d| d.as_str() >= from || left.contains(d));
+    days
 }
 
 /// The hour of the day at `now`, `offset_s` seconds east of UTC.
@@ -2892,7 +2911,7 @@ mod tests {
         assert_eq!((o.logs, o.notes, o.nights, o.last_night), (vec![], vec![], vec![], None));
         assert_eq!(search(&dir, "token", 10), []);
         assert!(!prompt_section(&dir, Some(&shared.join("wiki")), "2026-12-04", "2026-12-03").contains("> token"));
-        assert!(!logged(&dir, "2026-12-04"));
+        assert!(log_of(&dir, "2026-12-04").is_err());
         assert!(restore(&dir, "2026-12-03", "2026-12-04").is_err());
 
         // MEMORY.md and TEAM.md as links: a write replaces the link and
@@ -3114,17 +3133,18 @@ mod tests {
     }
 
     #[test]
-    fn the_night_is_due_once_in_its_hour() {
+    fn the_night_is_due_once_a_day_from_three_until_midnight() {
         // 2026-12-04 08:00 UTC, in UTC: 03:00 is five hours before.
         let three = 1_796_371_200_000 - 5 * 3_600_000;
         assert_eq!(night_due(three, 0, None).as_deref(), Some("2026-12-04"));
         assert_eq!(night_due(three + 59 * 60_000, 0, Some("2026-12-03")).as_deref(), Some("2026-12-04"));
         assert_eq!(night_due(three, 0, Some("2026-12-04")), None, "done already");
         assert_eq!(night_due(three - 1, 0, None), None, "before three");
-        assert_eq!(night_due(three + 3_600_000, 0, None), None, "after four");
+        assert_eq!(night_due(three + 21 * 3_600_000 - 1, 0, None).as_deref(), Some("2026-12-04"), "until midnight");
+        assert_eq!(night_due(three + 21 * 3_600_000, 0, None), None, "past midnight");
         // One hour east, three at night is 02:00 UTC.
         assert_eq!(night_due(three - 3_600_000, 3600, None).as_deref(), Some("2026-12-04"));
-        assert_eq!(night_message("2026-12-03"), "Nightly notes\n\nGo through `memory/log/2026-12-03.md` and update `memory/MEMORY.md`: add what stays true, drop what no longer is, one fact a line, 2500 characters at most. Leave the log as it is. Then answer in one line what you changed.");
+        assert_eq!(night_message(&["2026-12-03".into()]), "Nightly notes\n\nGo through `memory/log/2026-12-03.md` and update `memory/MEMORY.md`: add what stays true, drop what no longer is, one fact a line, 2500 characters at most. Leave the log as it is. Then answer in one line what you changed.");
     }
 
     /// X142: every teammate's memory comes with its team's wiki, and a

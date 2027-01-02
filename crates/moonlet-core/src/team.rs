@@ -11,6 +11,17 @@ use moonlet_proto::methods::{TeamHire, TeamUpdate};
 use moonlet_proto::types::{Change, ChangeOp, HomeWait, TeamAsk, Teammate, WorkspaceColor};
 use serde::{Deserialize, Serialize};
 
+/// The days of each teammate's logs a night could not go through (X133):
+/// those whose `TEAM:` lines are not in `TEAM.md`, and those it was not
+/// asked to update its notes from.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DaysLeft {
+    pub team: std::collections::BTreeSet<String>,
+    pub notes: std::collections::BTreeSet<String>,
+}
+pub type NightLeft = std::collections::BTreeMap<String, DaysLeft>;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
@@ -46,6 +57,10 @@ struct Saved {
     /// The last night each workspace's memory was gone through (X133).
     #[serde(default)]
     nights: std::collections::BTreeMap<String, String>,
+    /// What each workspace's last night left for the next (X133), by
+    /// teammate id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    nights_left: std::collections::BTreeMap<String, NightLeft>,
     /// Each teammate's chat for a channel (ADR 0017).
     #[serde(default)]
     channel_chats: Vec<ChannelChat>,
@@ -469,9 +484,15 @@ impl Team {
         self.saved.lock().unwrap().nights.get(workspace).cloned()
     }
 
-    pub fn set_night(&self, workspace: &str, day: &str) -> Result<()> {
+    /// What that night left for the next.
+    pub fn night_left(&self, workspace: &str) -> NightLeft {
+        self.saved.lock().unwrap().nights_left.get(workspace).cloned().unwrap_or_default()
+    }
+
+    pub fn set_night(&self, workspace: &str, day: &str, left: NightLeft) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
         saved.nights.insert(workspace.to_string(), day.to_string());
+        saved.nights_left.insert(workspace.to_string(), left);
         self.save(&saved)
     }
 
