@@ -198,6 +198,8 @@ Team sync is not ready yet, so no release build can use it, and every host goes 
 
 **To unlock it:** the tests set aside as "team sync is not ready yet" pass, a change to a central host that is new to the account keeps every teammate's home and access, and `team_sync_available` says yes in a release build. A host that was locked then writes its own teammates to the log as team sync turns on for the first time, as "The first write" says.
 
+- A let-go that reaches a host together with a narrowing the host missed keeps, for that host's sessions, the rules of the teammate's row with the log's final access applied, or the narrower of the two.
+
 For the night (X133), to unlock it too:
 
 - A teammate that moved is asked for its nightly notes from the day its new home was confirmed.
