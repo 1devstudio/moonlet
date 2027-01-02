@@ -2712,6 +2712,230 @@ mod tests {
         assert_eq!(texts_set_aside(&studio), ["changed on lap"]);
     }
 
+    /// X142: a page made and then changed on one Mac while the next central
+    /// host was away stays a page of every wiki.
+    #[test]
+    fn a_page_made_and_changed_before_the_central_host_changes_stays_in_every_wiki() {
+        let (mut mini, (mut lap, mut air, before)) = members_of_mini();
+        for (text, at) in [("made", T0 + 1), ("changed", T0 + 2)] {
+            lap.write("team/new.md", text);
+            lap.round(&mut mini, at).unwrap();
+        }
+        let mut studio = now_central(before);
+        for at in [T0 + 4, T0 + 14] {
+            round_again(&mut lap, &mut studio, at).unwrap();
+            studio.own_round(at + 1);
+            round_again(&mut air, &mut studio, at + 2).unwrap();
+        }
+        assert_eq!([studio.page("team/new.md"), lap.page("team/new.md"), air.page("team/new.md")], some(["changed"; 3]));
+    }
+
+    /// X142: a page deleted over 30 days ago and written again on a Mac that
+    /// was away since is a page of every wiki.
+    #[test]
+    fn a_page_written_again_over_30_days_after_its_delete_is_in_every_wiki() {
+        let (mut mini, (mut lap, mut air, _)) = members_of_mini();
+        std::fs::remove_file(lap.shared().join("wiki/team/a.md")).unwrap();
+        lap.round(&mut mini, T0 + 1).unwrap();
+        air.round(&mut mini, T0 + 2).unwrap();
+        mini.own_round(T0 + 3);
+        let later = T0 + 31 * 86_400_000;
+        crate::synced_folder::prune(&mut mini.head, later);
+        air.write("team/a.md", "written again");
+        for at in [later, later + 10] {
+            air.round(&mut mini, at).unwrap();
+            mini.own_round(at + 1);
+            lap.round(&mut mini, at + 2).unwrap();
+        }
+        assert_eq!([mini.page("team/a.md"), lap.page("team/a.md"), air.page("team/a.md")], some(["written again"; 3]));
+    }
+
+    /// `page` removed for good on `c`, up to `at`.
+    fn purge_up_to(c: &mut Central, page: &str, at: u64) {
+        c.purges = Purges::new([Purge::new("wiki", "ws-1", page, stamp(at, 0, "studio"))]);
+        c.store.purge(&mut c.head, &c.purges, &BTreeSet::new()).unwrap();
+    }
+
+    /// lap made `team/new.md`, and changed it when `changed`, and air has
+    /// it, all while studio was away.
+    fn a_page_studio_never_had(changed: bool) -> (Central, Host, Host, Host) {
+        let (mut mini, (mut lap, mut air, studio)) = members_of_mini();
+        for (text, at) in [("made", T0 + 1), ("changed", T0 + 2)].into_iter().take(1 + usize::from(changed)) {
+            lap.write("team/new.md", text);
+            lap.round(&mut mini, at).unwrap();
+        }
+        air.round(&mut mini, T0 + 3).unwrap();
+        (mini, lap, air, studio)
+    }
+
+    /// X142: a purged page a Mac changed before it heard of the purge comes
+    /// back nowhere, on a central host that had it or never did, and not
+    /// 31 days later either.
+    #[test]
+    fn a_change_on_top_of_a_purged_page_brings_it_back_on_no_central_host() {
+        for later in [T0 + 20, T0 + 31 * 86_400_000] {
+            for (had, changed, edited) in [(true, false, true), (false, false, false), (false, false, true), (false, true, false), (false, true, true)] {
+                let page = if had { "team/a.md" } else { "team/new.md" };
+                let (mut lap, studio) = if had {
+                    let (lap, _, studio) = members_of_mini().1;
+                    (lap, studio)
+                } else {
+                    let (_, lap, _, studio) = a_page_studio_never_had(changed);
+                    (lap, studio)
+                };
+                let mut studio = now_central(studio);
+                purge_up_to(&mut studio, page, T0 + 10);
+                lap.purges = Some(Purges::default());
+                if edited {
+                    lap.write(page, "changed since");
+                }
+                crate::synced_folder::prune(&mut studio.head, later);
+                for at in [later, later + 10] {
+                    round_again(&mut lap, &mut studio, at).unwrap();
+                    studio.own_round(at + 1);
+                }
+                assert_eq!((studio.page(page), lap.page(page), texts_set_aside(&studio)), (None, None, vec![]), "had {had}, changed {changed}, edited {edited}, {later}");
+            }
+        }
+    }
+
+    /// X142: a page every host has is purged, and a Mac that has not heard
+    /// of it changes the page, once or again after a round that was cut
+    /// short before the purge or after it: the page comes back nowhere, and
+    /// that Mac's own copy goes.
+    #[test]
+    fn a_purged_page_changed_by_a_mac_that_has_not_heard_comes_back_on_no_host() {
+        let cuts = [None, Some((false, Cut::Stop(0))), Some((true, Cut::Stop(0))), Some((false, Cut::NoRoom(0))), Some((true, Cut::NoRoom(0)))];
+        for cut in cuts {
+            let (mut mini, (mut lap, mut air, _)) = members_of_mini();
+            lap.purges = Some(Purges::default());
+            // A page for lap to write, so the round has where to stop.
+            mini.write("team/other.md", "other");
+            mini.own_round(T0 + 1);
+            let purge = |mini: &mut Central| purge_up_to(mini, "team/a.md", T0 + 10);
+            let before = matches!(cut, Some((true, _)));
+            if !before {
+                purge(&mut mini);
+            }
+            lap.write("team/a.md", "v2");
+            if let Some((_, cut)) = cut {
+                lap.store.flush(T0 + 4).unwrap();
+                lap.cut = Some(cut);
+                let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap.round(&mut mini, T0 + 5).unwrap()));
+                assert_eq!(round.is_err(), matches!(cut, Cut::Stop(_)), "the round was cut short");
+                assert_eq!(lap.page("team/other.md"), None, "the round was cut short");
+                lap.cut = None;
+                if round.is_err() {
+                    (lap.mine, lap.seen) = load_mine(&lap.store, &mut lap.clock, T0 + 6).unwrap();
+                }
+                if before {
+                    purge(&mut mini);
+                }
+                if matches!(cut, Cut::NoRoom(_)) && !before {
+                    // That round took the page off its disk already, so there
+                    // is none to change again.
+                    assert_eq!(lap.page("team/a.md"), None);
+                } else {
+                    lap.write("team/a.md", "v3");
+                }
+            }
+            for at in [T0 + 20, T0 + 30] {
+                lap.round(&mut mini, at).unwrap();
+                mini.own_round(at + 1);
+                air.round(&mut mini, at + 2).unwrap();
+                assert_eq!([mini.page("team/a.md"), lap.page("team/a.md"), air.page("team/a.md")], [None, None, None], "{cut:?}");
+                assert_eq!(texts_set_aside(&mini), Vec::<String>::new(), "{cut:?}");
+                // Heard of by the second round.
+                lap.purges = None;
+            }
+            assert_eq!(lap.page("team/other.md").as_deref(), Some("other"));
+        }
+    }
+
+    /// X142: a Mac's change of a page is with the old central host alone, and
+    /// its next one is not sent yet, as the new one, which has the page as it
+    /// was before both, purges it. A purge is stamped as the daemon does it,
+    /// by the purging host's clock at that moment: the page comes back
+    /// nowhere.
+    #[test]
+    fn a_page_purged_on_a_new_central_host_with_an_older_text_of_it_comes_back_on_no_host() {
+        let (mut mini, (mut lap, _, studio)) = members_of_mini();
+        lap.write("team/a.md", "v2");
+        lap.round(&mut mini, T0 + 2).unwrap();
+        let v2 = mini.head.files["team/a.md"].stamp.clone();
+        lap.write("team/a.md", "v3");
+        let mut studio = now_central(studio);
+        assert_eq!(studio.page("team/a.md").as_deref(), Some("a\n"));
+        let through = studio.clock.stamp_now(T0 + 10);
+        assert!(through > v2);
+        studio.purges = Purges::new([Purge::new("wiki", "ws-1", "team/a.md", through)]);
+        studio.store.purge(&mut studio.head, &studio.purges, &BTreeSet::new()).unwrap();
+        lap.purges = Some(Purges::default());
+        for at in [T0 + 20, T0 + 30] {
+            round_again(&mut lap, &mut studio, at).unwrap();
+            studio.own_round(at + 1);
+            assert_eq!((studio.page("team/a.md"), lap.page("team/a.md"), texts_set_aside(&studio)), (None, None, vec![]));
+            lap.purges = None;
+        }
+    }
+
+    /// X142: the same on the central host's own disk, changed since its last
+    /// round of its own wiki, before the purge or after it.
+    #[test]
+    fn a_purged_page_changed_on_the_central_hosts_disk_comes_back_on_no_host() {
+        for before in [true, false] {
+            let (mut mini, (mut lap, _, _)) = members_of_mini();
+            if before {
+                mini.write("team/a.md", "v2");
+            }
+            purge_up_to(&mut mini, "team/a.md", T0 + 10);
+            if !before {
+                mini.write("team/a.md", "v2");
+            }
+            for at in [T0 + 20, T0 + 30] {
+                mini.own_round(at);
+                lap.round(&mut mini, at + 1).unwrap();
+                assert_eq!((mini.page("team/a.md"), lap.page("team/a.md"), texts_set_aside(&mini)), (None, None, vec![]), "changed before the purge: {before}");
+            }
+        }
+    }
+
+    /// X142: the same where the page came in before the purge was heard.
+    #[test]
+    fn a_purge_heard_after_a_page_came_in_removes_it() {
+        let (_, mut lap, _, studio) = a_page_studio_never_had(true);
+        let mut studio = now_central(studio);
+        round_again(&mut lap, &mut studio, T0 + 20).unwrap();
+        studio.own_round(T0 + 21);
+        assert_eq!(studio.page("team/new.md").as_deref(), Some("changed"));
+        purge_up_to(&mut studio, "team/new.md", T0 + 30);
+        assert!(!studio.head.files.contains_key("team/new.md"));
+        assert_eq!(texts_set_aside(&studio), Vec::<String>::new());
+    }
+
+    /// X142: a page made and deleted while the next central host was away
+    /// stays deleted, whichever Mac syncs first. Only while the Mac that
+    /// deleted it is away is it a page, as the central host knows no better.
+    #[test]
+    fn a_page_deleted_before_the_central_host_changes_stays_deleted_once_its_mac_syncs() {
+        for changed in [false, true] {
+            for order in [vec!["air", "lap"], vec!["lap", "air"], vec!["lap"]] {
+                let (mut mini, mut lap, mut air, studio) = a_page_studio_never_had(changed);
+                std::fs::remove_file(air.shared().join("wiki/team/new.md")).unwrap();
+                air.round(&mut mini, T0 + 5).unwrap();
+                let mut studio = now_central(studio);
+                for at in [T0 + 20, T0 + 30] {
+                    for name in &order {
+                        round_again(if *name == "air" { &mut air } else { &mut lap }, &mut studio, at).unwrap();
+                    }
+                    studio.own_round(at + 5);
+                }
+                let there = (order == ["lap"]).then(|| if changed { "changed" } else { "made" }.to_string());
+                assert_eq!((studio.page("team/new.md"), texts_set_aside(&studio)), (there, vec![]), "changed {changed}, {order:?}");
+            }
+        }
+    }
+
     /// X142: a page a former member, central host since before 0.2.22, could
     /// not write yet is written later too: its head, quiet for 30 days, is
     /// taken for no member's record, so its old text is not offered.

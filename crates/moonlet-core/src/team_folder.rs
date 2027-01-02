@@ -785,6 +785,10 @@ mod tests {
             authors: Authors,
             /// The workspace's teammates it lists.
             ids: Vec<String>,
+            /// Whether it has not heard of its central host's purges yet.
+            unheard: bool,
+            /// Whether its rounds are cut short once the offer is taken.
+            cut: bool,
         }
 
         impl Host {
@@ -792,7 +796,7 @@ mod tests {
                 let team = tempfile::tempdir().unwrap();
                 let store = Store::open(team.path(), "team", WS, &[WS.to_string()]).unwrap();
                 ensure_folders(team.path(), WS, &[ID.to_string()]).unwrap();
-                Host { team, store, mine: Manifest::new(), seen: Seen::new(), clock: Log::new(log), authors, ids: vec![ID.to_string()] }
+                Host { team, store, mine: Manifest::new(), seen: Seen::new(), clock: Log::new(log), authors, ids: vec![ID.to_string()], unheard: false, cut: false }
             }
 
             fn root(&self) -> &Path {
@@ -818,16 +822,20 @@ mod tests {
             /// after the round read its disk and before it takes the head.
             fn round_with(&mut self, c: &mut Central, at: u64, between: impl FnOnce(&Path)) -> anyhow::Result<Received> {
                 let ids = self.ids.clone();
+                let none = Purges::default();
                 let team = self.team.path().to_path_buf();
                 let disk = TeamDisk::new(&team, WS, &ids, at);
                 let mut member = Member { store: &mut self.store, place: &disk, seen: &mut self.seen };
-                let folder = Folder { kind: "team", workspace: WS, is_file: &TEAM.is_file, members: &c.members, purges: &c.purges, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &self.authors };
+                let folder = Folder { kind: "team", workspace: WS, is_file: &TEAM.is_file, members: &c.members, purges: if self.unheard { &none } else { &c.purges }, live_cap: LIVE_CAP, store_cap: STORE_CAP, authors: &self.authors };
                 let offer = offer_round(&mut member, &mut self.mine, &folder, &mut self.clock, at, false)?;
                 between(&team);
                 let got = {
-                    let folder = Folder { authors: &c.authors, ..folder };
+                    let folder = Folder { authors: &c.authors, purges: &c.purges, ..folder };
                     receive(&c.store, &mut c.head, &folder, self.clock.member(), &offer.bundle, &mut c.clock, at).map_err(|e| anyhow::anyhow!("{e:?}"))?
                 };
+                if self.cut {
+                    return Ok(got);
+                }
                 let fetched = bundle_head(&c.store, &c.head, &offer.have, &TEAM.is_file)?;
                 let (mine, _) = take_round(&mut member, &offer, &fetched, &folder, &mut self.clock, at)?;
                 self.mine = mine;
@@ -1393,6 +1401,31 @@ mod tests {
             assert_eq!(air.read(&a).as_deref(), Some("a note\n"));
         }
 
+        /// X127: a change of a let-go teammate's file, on top of one before,
+        /// brings nothing back: not with the same central host, and not with
+        /// one that never had the folder.
+        #[test]
+        fn a_change_of_a_let_go_teammates_file_brings_nothing_back() {
+            for known in [true, false] {
+                let (mut c, at) = (Central::new(), now());
+                let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+                let a = note("a.md");
+                book.write(&a, "one\n");
+                book.round_at(&mut c, at).unwrap();
+                book.write(&a, "two\n");
+                book.round_at(&mut c, at + 1).unwrap();
+                let had = c.head.files[&a].clone();
+                assert!(had.base.is_some());
+                if !known { c = Central::new(); }
+                c.authors.gone.insert(ID.to_string());
+                let any = Shape { max_depth: 99, max_files: 99_999, aside_dir: |_| "", folds_case: false };
+                let text = b"two\n".to_vec();
+                let sent = encode_bundle(&check_shaped([(a.clone(), had)].into(), &any, |_| true).unwrap(), &[(sha(&text), text)].into());
+                c.receive("book.bbbbbb", &sent).unwrap();
+                assert_eq!(c.paths().iter().filter(|p| !p.starts_with("gone/")).collect::<Vec<_>>(), Vec::<&String>::new(), "known {known}");
+            }
+        }
+
         #[test]
         fn a_member_that_takes_the_head_before_it_hears_of_a_let_go_keeps_the_teammates_files() {
             let (mut c, at) = (Central::new(), now());
@@ -1505,6 +1538,41 @@ mod tests {
             book.write(&note("after.md"), "after\n");
             book.round(&mut c).unwrap();
             assert_eq!(c.paths(), [note("after.md")]);
+        }
+
+        /// A file every host has is purged, and its teammate's home, which
+        /// has not heard of it, changes the file, once or again after a
+        /// round that was cut short: it comes back nowhere, and the home's
+        /// own copy goes.
+        #[test]
+        fn a_purged_team_file_changed_by_a_home_that_has_not_heard_comes_back_on_no_host() {
+            for twice in [false, true] {
+                let (mut c, at) = (Central::new(), now());
+                let mut book = Host::new("book.bbbbbb", authors("book", "book", &["book"]));
+                let mut air = Host::new("air.cccccc", authors("air", "book", &["book"]));
+                let secret = note("secret.md");
+                book.write(&secret, "v1\n");
+                book.round_at(&mut c, at).unwrap();
+                air.round_at(&mut c, at + 1).unwrap();
+                assert_eq!(air.read(&secret).as_deref(), Some("v1\n"));
+                purge(&mut c, &secret);
+                book.unheard = true;
+                book.write(&secret, "v2\n");
+                if twice {
+                    book.cut = true;
+                    book.round_at(&mut c, at + 2).unwrap();
+                    book.cut = false;
+                    assert_eq!(book.read(&secret).as_deref(), Some("v2\n"), "the round was cut short");
+                    book.write(&secret, "v3\n");
+                }
+                for at in [at + 3, at + 5] {
+                    book.round_at(&mut c, at).unwrap();
+                    air.round_at(&mut c, at + 1).unwrap();
+                    assert_eq!((c.paths(), book.read(&secret), air.read(&secret)), (vec![], None, None), "changed twice: {twice}");
+                    // Heard of by the second round.
+                    book.unheard = false;
+                }
+            }
         }
 
         /// A file a purge reaches that this host's record names no version
